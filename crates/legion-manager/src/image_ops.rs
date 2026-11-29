@@ -252,7 +252,7 @@ pub(crate) async fn node_images(
             }));
         }
 
-        if !matches!(op, "pull" | "push" | "remove" | "prune" | "prune-builds") {
+        if !CHANGES.contains(&op) {
             return Err(Status::invalid_argument(format!(
                 "unknown image operation {op:?}: expected list, pull, push, remove, prune or prune-builds"
             )));
@@ -976,11 +976,32 @@ fn same_image(named: &str, image: &Reference, digest: &str) -> bool {
     }
 }
 
+/// The image operations that change what nodes hold: the cluster API's
+/// and the gateway's (`POST /api/images`), which once lacked
+/// `prune-builds`, so the console's "Prune the build cache" always failed.
+pub(crate) const CHANGES: [&str; 5] = ["pull", "push", "remove", "prune", "prune-builds"];
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const PINNED: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000001";
+
+    #[test]
+    fn every_image_operation_the_console_sends_is_one_the_gateway_takes() {
+        let api = include_str!("../../legion-console/web/src/lib/api.ts");
+        let at = api.find("nodeImageOp: (body: {").expect("api.ts has nodeImageOp");
+        let line = api[at..].lines().nth(1).expect("its op line");
+        let sent: Vec<&str> = line
+            .split('\'')
+            .skip(1)
+            .step_by(2)
+            .collect();
+        assert!(!sent.is_empty(), "no operations read from {line:?}");
+        for op in sent {
+            assert!(CHANGES.contains(&op), "the console sends {op:?}, which the gateway refuses");
+        }
+    }
 
     fn pods() -> PodImages {
         let one = |who: &str, image: String| (who.to_owned(), vec![image]);

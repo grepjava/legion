@@ -3664,7 +3664,8 @@ struct NodeImageOpBody {
     secret: String,
 }
 
-/// `legion image pull|push|rm|prune`: mutates cached images on a node or across nodes.
+/// `legion image pull|push|rm|prune` and pruning the build cache: mutates
+/// cached images on a node or across nodes.
 async fn node_images_op(
     State(g): State<Gateway>,
     headers: HeaderMap,
@@ -3672,8 +3673,11 @@ async fn node_images_op(
     Json(body): Json<NodeImageOpBody>,
 ) -> Result<Response, Refused> {
     let channel = g.writer(&headers, &uri, None).await?;
-    if !matches!(body.op.as_str(), "pull" | "push" | "remove" | "prune") {
-        return Err(bad_request("op must be pull, push, remove or prune"));
+    if !crate::image_ops::CHANGES.contains(&body.op.as_str()) {
+        return Err(bad_request(format!(
+            "op must be one of {}",
+            crate::image_ops::CHANGES.join(", ")
+        )));
     }
     let r = ClusterClient::new(channel)
         .max_decoding_message_size(crate::MAX_MESSAGE)
