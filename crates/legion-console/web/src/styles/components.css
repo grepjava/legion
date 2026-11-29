@@ -1293,7 +1293,8 @@ th[aria-sort='ascending'] > button.sort-btn::after {
 .tree-switch button {
   flex: 1;
   min-height: 26px;
-  padding: 0.15rem 0.3rem;
+  padding: 0.15rem 0.25rem;
+  white-space: nowrap;
   border: none;
   border-radius: 5px;
   background: transparent;
