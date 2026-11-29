@@ -294,6 +294,12 @@ members are told their role only on nodes that read it.
 
 ### Web console
 
+- **Documentation, built in**: a Help section (side bar, the top bar's book,
+  F1 or `g h`) with a topic for every page, kind and concept: contents down
+  the left, what is on the page to the right, related and next topics, and
+  a search across all of them. F1 opens the topic for the page you are on.
+- **Prune the build cache works**: the gateway refused `prune-builds`, so
+  the Disk usage page's button always failed.
 - **`legion console login`'s link names the console as a browser reaches
   it,** said by the manager asked: single sign-on's `consoleUrl` when set,
   else the name on `--console-cert`, else the address it listens on, its
