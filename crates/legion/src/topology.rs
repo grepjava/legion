@@ -157,13 +157,63 @@ pub fn lines(ns: &Namespace) -> Vec<String> {
             .map(|v| match ns.volumes.iter().find(|o| o.metadata.name == v) {
                 None => format!("{v} (missing)"),
                 Some(o) if o.status["lost"].as_bool() == Some(true) => format!("{v} (lost)"),
-                Some(o) => match str_of(&o.status, &["node"]) {
-                    "" => v.to_owned(),
-                    node => format!("{v} on {node}"),
-                },
+                Some(o) => {
+                    let at = match str_of(&o.status, &["node"]) {
+                        "" => v.to_owned(),
+                        node => format!("{v} on {node}"),
+                    };
+                    // Its ZFS replica: a copy on another node.
+                    match str_of(&o.status, &["replica", "node"]) {
+                        "" => at,
+                        copy => format!("{at}, copy on {copy}"),
+                    }
+                }
             })
             .collect();
         field("volumes", volumes);
+
+        // A replicated database: its log streamed from the primary's task to
+        // each replica's.
+        let r = &status["replication"];
+        if let Some(primary) = r["primary"].as_str() {
+            let members = r["members"].as_object();
+            let task_of = |m: &str| -> String {
+                members
+                    .and_then(|ms| ms.get(m))
+                    .and_then(|x| x["task"].as_str())
+                    .unwrap_or(m)
+                    .to_owned()
+            };
+            let mut streams: Vec<String> = members
+                .into_iter()
+                .flatten()
+                .filter(|(m, x)| m.as_str() != primary && x["role"] == "replica")
+                .map(|(m, x)| {
+                    let to = task_of(m);
+                    if x["streaming"].as_bool() == Some(true) {
+                        let mode = if x["synchronous"].as_bool() == Some(true) {
+                            "sync"
+                        } else {
+                            "async"
+                        };
+                        let lag = x["lag"]["bytes"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| x["lag"]["bytes"].as_u64().map(|b| b.to_string()));
+                        match lag {
+                            Some(b) => format!("{to} streaming ({mode}, {b} B behind)"),
+                            None => format!("{to} streaming ({mode})"),
+                        }
+                    } else {
+                        format!("{to} not streaming")
+                    }
+                })
+                .collect();
+            streams.sort();
+            let mut line = vec![format!("primary {}", task_of(primary))];
+            line.extend(streams);
+            field("replication", line);
+        }
 
         let allowed: Vec<String> = ns
             .reach
@@ -364,14 +414,26 @@ mod tests {
                 "replicas": 2,
                 "pod": { "volumes": [{ "name": "data", "claim": { "size": "1Gi" } }] }
             }),
-            serde_json::json!({ "ready": 2, "desired": 2 }),
+            serde_json::json!({
+                "ready": 2, "desired": 2,
+                "replication": {
+                    "primary": "pg-0",
+                    "members": {
+                        "pg-0": { "task": "pg-0-1", "role": "primary" },
+                        "pg-1": {
+                            "task": "pg-1-1", "role": "replica", "streaming": true,
+                            "lag": { "bytes": "0" }
+                        }
+                    }
+                }
+            }),
         )];
         let volumes = [
             object(
                 Kind::Volume,
                 "data-pg-0",
                 Value::Null,
-                serde_json::json!({ "node": "n1" }),
+                serde_json::json!({ "node": "n1", "replica": { "node": "n3" } }),
             ),
             object(
                 Kind::Volume,
@@ -392,7 +454,8 @@ mod tests {
             lines(&ns),
             [
                 "pg  2/2 ready",
-                "  volumes       data-pg-0 on n1; data-pg-1 on n2"
+                "  volumes       data-pg-0 on n1, copy on n3; data-pg-1 on n2",
+                "  replication   primary pg-0-1; pg-1-1 streaming (async, 0 B behind)"
             ]
         );
     }
