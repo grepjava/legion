@@ -5,7 +5,8 @@
   // its load balancer addresses with the node holding each (`legion lb`),
   // followed, as CARP moves them on its own.
   import { followLoadBalancers, followReach, type Balancer, type ReachEdge } from '#lib/api.ts';
-  import { namespaces, session } from '#lib/session.svelte.ts';
+  import { HomeNamespace } from '#lib/home-namespace.svelte.ts';
+  import { session } from '#lib/session.svelte.ts';
   import { t } from '#lib/i18n.svelte.ts';
   import { Table } from '#lib/table.svelte.ts';
   import SortTh from '#lib/SortTh.svelte';
@@ -20,9 +21,12 @@
   let balancers: Balancer[] = $state([]);
   let error = $state('');
 
-  // The namespace picked in the sidebar, else the first the user has.
-  const mine = $derived(namespaces([]));
-  const namespace = $derived(chosen || session.namespace || mine[0] || 'default');
+  // The namespace typed here, else the one the top bar has, else the
+  // first the user may see that has Services (lib/home-namespace): the
+  // cluster admin, who has no namespaces of their own, always got
+  // `default`, as on Topology.
+  const home = new HomeNamespace(() => !chosen && !session.namespace);
+  const namespace = $derived(chosen || session.namespace || home.name);
 
   // Followed: read again as Services, Jobs, NetworkPolicies and
   // Namespaces change.
@@ -32,6 +36,7 @@
     services = [];
     jobs = [];
     edges = [];
+    if (!ns) return;
     return followReach(
       ns,
       (r) => {
@@ -48,6 +53,7 @@
   $effect(() => {
     const ns = namespace;
     balancers = [];
+    if (!ns) return;
     return followLoadBalancers(ns, (b) => (balancers = b));
   });
   const holders = (b: Balancer) => b.nodes.filter((n) => n.state === 'master').map((n) => n.node);
@@ -78,7 +84,7 @@
 </script>
 
 <header class="bar">
-  <h1>{t('Network: {namespace}', { namespace })}</h1>
+  <h1>{namespace ? t('Network: {namespace}', { namespace }) : t('Network')}</h1>
   <form
     class="inline"
     onsubmit={(e) => {
@@ -122,7 +128,7 @@
       {/each}
     </tbody>
   </table>
-{:else if !error}
+{:else if !error && namespace}
   <p class="empty">{t('No services in {namespace}.', { namespace })}</p>
 {/if}
 

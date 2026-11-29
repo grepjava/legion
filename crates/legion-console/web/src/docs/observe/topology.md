@@ -7,13 +7,13 @@ related: network/network, network/network-policies, network/routes, apps/service
 ---
 The Topology page draws one namespace as a graph. From left to right: the ways in from outside (Routes and published ports), the Services, the pods that run them (jails or bhyve VMs), and the Volumes they use. Arcs between Services show what may connect, as the nodes' packet filter (pf) enforces it, or the connections the nodes actually saw. Arrows show a replicated database's log streaming from its primary to its replicas, and, grouped by node, each Volume's copy on another node. A side panel lists one Service's pf rules, connections, addresses and Volumes.
 
-The map is live. It changes as Services, Tasks, Routes and Volumes change, as CARP moves an address, and as new connections are seen. You can also act from it: right-click anything for a menu, or drag a Service or Volume onto a node to move it there.
+The map is live. It changes as Services, Tasks, Routes and Volumes change, as CARP moves an address, and as new connections are seen. You can also act from it: right-click anything for a menu, or, with pods grouped by node, drag a Service or Volume onto a node to move it there.
 
 ## Opening it
 
 Click **Topology** in the **Observe** section of the side bar, or press **g** then **t**.
 
-The page shows the namespace chosen in the top bar. With **All I can see** chosen, it shows the first namespace you have a role in, or `default` (always `default` for the cluster admin). The heading says which: **Topology:** and the namespace's name. To look at another namespace without changing the top bar, type its name in **another namespace** and click **Show**. Clear the field and click **Show** to follow the top bar again.
+The page shows the namespace chosen in the top bar. With **All I can see** chosen, it shows the first namespace you may see that has Services: for the cluster admin, the first of every namespace; for others, the first they have a role in. If none has Services, it shows the first of them, or `default`. The heading says which: **Topology:** and the namespace's name. To look at another namespace without changing the top bar, type its name in **another namespace** (the field suggests the namespaces you may see) and click **Show**. Clear the field and click **Show** to follow the top bar again.
 
 ## What it shows
 
@@ -29,7 +29,7 @@ The page shows the namespace chosen in the top bar. With **All I can see** chose
 
 | Control | What it does |
 |---|---|
-| **Inspect PF rules for Service:** | A button for each Service. Click one to show it in the side panel and ring it on the map; click it again to clear. Until you pick one, the panel shows the first Service, without a ring. |
+| **Inspect PF rules for Service:** | A button for each Service. Click one to show it in the side panel and ring it on the map; click it again to clear. Clicking a Service's ring on the map does the same. Until you pick one, the panel shows the first Service, without a ring. |
 | **Group pods by:** **Service** or **Node** | Draws each Service's pods beside it, or in a box for each node. The choice is kept in your browser. |
 | **Arcs:** **Allowed** or **Seen** | Arcs for what may connect (the pf rules), or for the connections the nodes saw in the last minute and a half. **Seen** is the default. The choice is kept in your browser. |
 | Node colours | With pods grouped by Service and more than one node, a key of each node's colour. Each pod and Volume has a stripe in its node's colour. |
@@ -62,6 +62,8 @@ Each Service is a ring with an icon for its kind of workload. Under it: its name
 | Red ring | None of its Tasks are ready. |
 
 The small lamp at the ring's top right has the same colour. A dashed blue halo marks the Service shown in the side panel.
+
+Click a Service's ring to show it in the side panel; with the keyboard, focus it with **Tab** and press **Enter**. To open its page, double-click it, hold **Ctrl** (or **Cmd** on a Mac) as you click it, click its name at the top of the side panel, or choose **Open** in its menu.
 
 ### Pods
 
@@ -116,11 +118,11 @@ With pods grouped by node, a dashed arrow goes from each ZFS Volume with a repli
 
 ### The legend
 
-Under the map, the legend explains the colours: **Ready / Running**, **Starting / Partial** and **Failed / Lost**. It adds an entry for each other kind of line when one is drawn: **Volume on another node than its pod**, **Database log streamed, primary to replica (WAL)**, **Volume's copy on another node (ZFS replica)**, **Shown in the panel**, and the arcs in use.
+Under the map, the legend explains the colours: **Ready / Running**, **Starting / Partial** and **Failed / Lost**. It adds an entry for each other kind of line when one is drawn: **Volume on another node than its pod**, **Database log streamed, primary to replica (WAL)**, **Volume's copy on another node (ZFS replica)**, **Shown in the panel**, and the arcs in use. Its last entry says what a click does: a Service is shown in the panel, anything else opens its page.
 
 ### The side panel
 
-The panel shows one Service. On a narrow window it moves under the map.
+The panel shows one Service: the one you clicked on the map or picked with its button, else the first. On a narrow window it moves under the map.
 
 | Part | What it lists |
 |---|---|
@@ -137,15 +139,16 @@ The panel shows one Service. On a narrow window it moves under the map.
 
 ### How to move around the map
 
-- Drag an empty part of the map to pan it, as with a map.
+- Drag an empty part of the map to pan it, as with a map. With pods grouped by Service, dragging a Service or Volume pans the map too.
 - Hold **Ctrl** and turn the mouse wheel (or pinch) to zoom. Or use **−**, **+** and **Reset**.
-- Click a Route, port, Service, pod, Volume or node to open its page.
-- Hover over a line to see what it stands for.
+- Click a Service to show it in the side panel. Double-click it, or Ctrl+click it, to open its page.
+- Click a Route, port, pod, Volume or node to open its page.
+- Hover over the map to see what dragging does in the current grouping, and over a line to see what it stands for.
 
 ### How to see what may reach a Service
 
 1. Choose **Arcs:** **Allowed**.
-2. Click the Service's button after **Inspect PF rules for Service:**.
+2. Click the Service on the map, or its button after **Inspect PF rules for Service:**.
 3. Read **Inbound PF allow rules** and **Outbound PF allow rules** in the side panel.
 
 To change what may connect, edit the namespace's NetworkPolicies. See [NetworkPolicies](/docs/network/network-policies).
@@ -154,7 +157,7 @@ To change what may connect, edit the namespace's NetworkPolicies. See [NetworkPo
 
 1. Choose **Arcs:** **Seen**.
 2. Look at the solid arcs; wider ones carried more connections.
-3. Pick a Service and read **Connections seen** in the side panel for the other ends, ports and counts.
+3. Click a Service and read **Connections seen** in the side panel for the other ends, ports and counts.
 
 The leading manager asks every node for its connections every 10 seconds, and the map changes when they do.
 
@@ -196,7 +199,7 @@ What each entry does, and what it asks first:
 ### How to move a Service to another node
 
 1. Choose **Group pods by:** **Node**.
-2. Drag the Service's ring onto the node's box. A label follows the pointer with the Service's name and the node under it, and the node's box is outlined. Or right-click the Service, choose **Move to**, and pick the node.
+2. Drag the Service's ring onto the node's box. A label follows the pointer with the Service's name and the node under it, and the node's box is outlined. Only a node that is ready and active takes the drop, as in **Move to**. Or right-click the Service, choose **Move to**, and pick the node; that works in either grouping.
 3. The dialog says what happens and checks it first: which Tasks stop, which Volumes move from which node to which and how much data, and anything that would block the move.
 4. Click **Move**.
 
@@ -205,7 +208,7 @@ The Service is pinned to that node (its placement gets `node.name == NODE`, repl
 ### How to move a Volume to another node
 
 1. Choose **Group pods by:** **Node**.
-2. Drag the Volume's box onto the node's box, or right-click it and choose **Move to**.
+2. Drag the Volume's box onto the node's box (one that is ready and active), or right-click it and choose **Move to** in either grouping.
 3. Read the check in the dialog, then click **Move**.
 
 Its data is copied there; what uses it stops for the switch-over. Progress shows in the workbench's status line and **Activity** tab.
@@ -219,7 +222,7 @@ The copy is named after the Service and the node, for example `web-node2`, and i
 
 ## Permissions
 
-Anyone who may read the namespace can open the map. Menu entries that change a Service, Volume, Route or port need the `edit` or `admin` role in the namespace; without it they are disabled with the reason, and dragging does nothing. A node's **Activate**, **Pause**, **Drain** and **Lead** need the cluster admin. Only the cluster admin sees every node; others see only the nodes the namespace's pods run on.
+Anyone who may read the namespace can open the map. Menu entries that change a Service, Volume, Route or port need the `edit` or `admin` role in the namespace; without it they are disabled with the reason, and dragging a Service or Volume pans the map instead. Dragging onto a node needs the cluster admin too, as only the admin sees which nodes take tasks. A node's **Activate**, **Pause**, **Drain** and **Lead** need the cluster admin. Only the cluster admin sees every node; others see only the nodes the namespace's pods run on.
 
 ## Troubleshooting
 
@@ -230,6 +233,7 @@ Anyone who may read the namespace can open the map. Menu entries that change a S
 | **Connections: …** | The connections seen could not be followed. The rest of the map is still current. |
 | **Node … did not say its connections: …** | One node did not answer; its connections are missing from **Seen**. |
 | **No connections of these services seen in the last minute and a half.** | Nothing connected to or between the Services lately. |
-| Nothing happens when you drag a Service or Volume | Pods are grouped by Service, so there are no node boxes to drop on; or your role does not let you change the namespace. |
+| Dragging a Service or Volume pans the map | Pods are grouped by Service, so there are no node boxes to drop on (choose **Group pods by:** **Node**, or use **Move to** in its menu); or your role does not let you change the namespace. The map's hint says which. |
+| A drop on a node box does nothing | The node is not ready and active, so it takes no tasks. |
 | A red dotted line to a Volume | The Volume's data is on another node than the pod using it. Move the Volume, or the Service, so they are on one node. |
 | A dashed amber replication arrow | The replica is not streaming from the primary yet, for example while it is being copied. |

@@ -16,7 +16,9 @@
     type ReachEdge
   } from '#lib/api.ts';
   import { t, tn } from '#lib/i18n.svelte.ts';
-  import { cannotWrite, namespaces, session } from '#lib/session.svelte.ts';
+  import { goto } from '$app/navigation';
+  import { cannotWrite, session } from '#lib/session.svelte.ts';
+  import { HomeNamespace } from '#lib/home-namespace.svelte.ts';
   import ContextMenu, { type MenuItem } from '#lib/ContextMenu.svelte';
   import {
     moveService,
@@ -48,6 +50,8 @@
     X_TASK,
     X_VOL,
     conns,
+    canDragToNode,
+    canvasHint,
     containerPorts,
     currentTasks,
     isVm,
@@ -55,6 +59,7 @@
     memberRoles,
     nodeHealth,
     nodeNote,
+    plainClick,
     portShown,
     portWhere,
     ports,
@@ -74,10 +79,12 @@
   import TopologyInspector from '#lib/TopologyInspector.svelte';
   import TopologyServiceIcon from '#lib/TopologyServiceIcon.svelte';
 
-  const mine = $derived(namespaces([]));
   let chosen = $state('');
   let typed = $state('');
-  const namespace = $derived(chosen || session.namespace || mine[0] || 'default');
+  // The namespace picked here, else in the top bar, else the first the
+  // user may see that has Services (the admin's too: they got `default`).
+  const home = new HomeNamespace(() => !chosen && !session.namespace);
+  const namespace = $derived(chosen || session.namespace || home.name);
 
   let services: LObject[] = $state([]);
   let tasks: LObject[] = $state([]);
@@ -126,7 +133,10 @@
   let panning = $state(false);
   let press: { x: number; y: number; left: number; top: number; id: number } | null = null;
   // A Service or Volume pressed on is dragged instead: dropped on a node's
-  // band, it moves there, as its menu's Move to does (asked first).
+  // band, it moves there, as its menu's Move to does (asked first). Only
+  // with pods grouped by node, as only then are there node boxes to drop on
+  // (the hint offered it in either grouping), and only onto a node that
+  // takes tasks, as Move to offers.
   let drag: { kind: 'Service' | 'Volume'; name: string } | null = $state(null);
   let dragging = $state(false);
   let ghost = $state({ x: 0, y: 0 });
@@ -135,7 +145,7 @@
     if (e.button !== 0 || !canvas) return;
     const item = (e.target as Element).closest<HTMLElement | SVGElement>('[data-drag]');
     drag =
-      item && !cannotWrite(namespace)
+      item && dragToNode
         ? { kind: item.dataset.drag as 'Service' | 'Volume', name: item.dataset.name ?? '' }
         : null;
     press = { x: e.clientX, y: e.clientY, left: canvas.scrollLeft, top: canvas.scrollTop, id: e.pointerId };
@@ -152,7 +162,8 @@
       }
       ghost = { x: e.clientX, y: e.clientY };
       const under = document.elementFromPoint(e.clientX, e.clientY)?.closest<SVGElement>('[data-node]');
-      dropOn = under?.dataset.node ?? '';
+      const node = under?.dataset.node ?? '';
+      dropOn = scene.nodes.includes(node) ? node : '';
       return;
     }
     if (!panning) {
@@ -210,6 +221,7 @@
   $effect(() => {
     const ns = namespace;
     error = '';
+    if (!ns) return;
     const failed = (e: Error) => (error = e.message);
     const stops = [
       follow('Service', ns, (o) => (services = o), failed),
@@ -232,6 +244,7 @@
     const ns = namespace;
     seen = [];
     unanswered = [];
+    if (!ns) return;
     return followConnections(
       ns,
       (r) => {
@@ -247,11 +260,13 @@
   // addresses too, as CARP moves them.
   $effect(() => {
     const ns = namespace;
+    if (!ns) return;
     return followReach(ns, (r) => (edges = r.edges), (why) => (error = why), !!session.me?.all);
   });
   $effect(() => {
     const ns = namespace;
     balancers = [];
+    if (!ns) return;
     return followLoadBalancers(ns, (b) => (balancers = b));
   });
 
@@ -339,6 +354,7 @@
     services,
     tasks: activeTasks
   });
+  const dragToNode = $derived(canDragToNode(byNode, !cannotWrite(namespace), scene.nodes));
   let menu: { x: number; y: number; items: MenuItem[]; label: string } | null = $state(null);
   /** Right-click: the menu at the pointer. */
   function openMenu(e: MouseEvent, items: MenuItem[], label: string) {
@@ -483,10 +499,19 @@
   const inspectedSvc = $derived(
     services.find((s) => s.metadata.name === selectedService) ?? services[0] ?? null
   );
+  // A plain click on a Service (or Enter on it) shows it in the panel, as
+  // the legend says; a double click, a modifier click or its menu's Open
+  // opens its page. It navigated away before, so the panel changed only by
+  // the buttons above the map.
+  function pickService(e: MouseEvent, name: string) {
+    if (!plainClick(e)) return;
+    e.preventDefault();
+    selectedService = name;
+  }
 </script>
 
 <header class="bar">
-  <h1>{t('Topology: {namespace}', { namespace })}</h1>
+  <h1>{namespace ? t('Topology: {namespace}', { namespace }) : t('Topology')}</h1>
   <div class="controls">
     <button type="button" class="sm" aria-label={t('Zoom out')} title={t('Zoom out (Ctrl+wheel)')} onclick={() => zoomBy(-20)}>−</button>
     <span class="muted" aria-live="polite">{zoom}%</span>
@@ -499,7 +524,10 @@
         chosen = typed.trim();
       }}
     >
-      <input placeholder={t('another namespace')} bind:value={typed} aria-label={t('Namespace')} />
+      <input placeholder={t('another namespace')} bind:value={typed} aria-label={t('Namespace')} list="topology-namespaces" />
+      <datalist id="topology-namespaces">
+        {#each home.choices as n (n)}<option value={n}></option>{/each}
+      </datalist>
       <button>{t('Show')}</button>
     </form>
   </div>
@@ -514,6 +542,9 @@
 {#if services.length}
   <p class="sr-only">
     {t('What may reach what is listed on the')} <a href="/network">{t('Network')}</a> {t('page too.')}
+  </p>
+  <p class="sr-only" id="topology-service-keys">
+    {t('Enter shows the Service in the panel; the menu key or Shift+F10 opens its menu, whose Open opens its page.')}
   </p>
 
   <div class="topo-layout">
@@ -587,7 +618,7 @@
         onpointermove={panMove}
         onpointerup={panUp}
         onpointercancel={panUp}
-        title={t('Drag to move around; drag a Service or Volume onto a node to move it there; right-click for more')}
+        title={canvasHint(byNode, dragToNode)}
       >
         <svg
           class="topology"
@@ -849,6 +880,9 @@
               href={link('Service', s.metadata.name)}
               data-drag="Service"
               data-name={s.metadata.name}
+              onclick={(e) => pickService(e, s.metadata.name)}
+              ondblclick={() => goto(link('Service', s.metadata.name))}
+              aria-describedby="topology-service-keys"
               oncontextmenu={(e) => openMenu(e, serviceMenu(s, scene), t('Service {name}', { name: s.metadata.name }))}
               onkeydown={(e) => menuKey(e, () => serviceMenu(s, scene), t('Service {name}', { name: s.metadata.name }))}
               aria-label={t('Service {name} {note}', {
@@ -968,7 +1002,11 @@
         {:else}
           <span><span class="leg-reach"></span>{t('May connect, as the nodes enforce it')}</span>
         {/if}
-        <span>{t('Click any Service, Pod/VM, Route, Volume or node to drill down.')}</span>
+        <span
+          >{t(
+            'Click a Service to show it in the panel; double-click it or Ctrl+click it to open its page. Click a pod, Route, port, Volume or node to open its page.'
+          )}</span
+        >
       </div>
     </div>
 
@@ -985,7 +1023,7 @@
       />
     {/if}
   </div>
-{:else if !error}
+{:else if !error && namespace}
   <p class="empty">{t('No services in {namespace}.', { namespace })}</p>
 {/if}
 

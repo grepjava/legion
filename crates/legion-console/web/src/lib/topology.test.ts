@@ -5,7 +5,11 @@ import {
   BAND_GAP,
   BAND_HEAD,
   BAND_PAD,
+  canDragToNode,
+  canvasHint,
   currentTasks,
+  homeNamespace,
+  plainClick,
   HEADER_H,
   memberRoles,
   TASK_STEP,
@@ -205,5 +209,33 @@ describe('the topology', () => {
     expect(bands[0].top).toBe(HEADER_H);
     expect(bands[1].top).toBe(HEADER_H + h(2) + BAND_GAP);
     expect(bands[2].h).toBe(h(0));
+  });
+  it('shows the first namespace with Services, the admin too, else the first, else default', () => {
+    expect(homeNamespace(['a', 'b', 'shop'], ['shop', 'b'])).toBe('b');
+    expect(homeNamespace(['a', 'b'], [])).toBe('a');
+    // The admin's namespaces not listed yet, but their Services are.
+    expect(homeNamespace([], ['web', 'jax2'])).toBe('jax2');
+    expect(homeNamespace([], [])).toBe('default');
+  });
+
+  it('handles a plain click itself and leaves a modifier click to the link', () => {
+    const click = { button: 0, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false };
+    expect(plainClick(click)).toBe(true);
+    expect(plainClick({ ...click, ctrlKey: true })).toBe(false);
+    expect(plainClick({ ...click, metaKey: true })).toBe(false);
+    expect(plainClick({ ...click, shiftKey: true })).toBe(false);
+    expect(plainClick({ ...click, altKey: true })).toBe(false);
+    expect(plainClick({ ...click, button: 1 })).toBe(false);
+  });
+
+  it('drags onto a node only when there are node boxes and one may move there', () => {
+    expect(canDragToNode(true, true, ['n1'])).toBe(true);
+    expect(canDragToNode(false, true, ['n1'])).toBe(false);
+    expect(canDragToNode(true, false, ['n1'])).toBe(false);
+    expect(canDragToNode(true, true, [])).toBe(false);
+    // The hint offers the drag only when it works.
+    expect(canvasHint(true, true)).toMatch(/onto a node to move it there/);
+    expect(canvasHint(true, false)).not.toMatch(/onto a node/);
+    expect(canvasHint(false, false)).toMatch(/group pods by node/);
   });
 });

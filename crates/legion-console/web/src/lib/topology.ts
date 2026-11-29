@@ -281,6 +281,41 @@ export const portShown = (p: Published) => `${p.at === null ? p.what : `:${p.at}
 export const portWhere = (p: Published) =>
   p.at === null ? t('not published yet') : p.host ? t('on nodes running it') : t('on every node');
 
+/** The namespace a page of one namespace shows with **All I can see**
+ * chosen: the first of `mine` (the namespaces the user has a role in, or
+ * every one for the admin) that has Services, else the first of them, else
+ * `default`. `withServices` holds the namespaces that have Services, as far
+ * as they are known (empty when not). The admin's list was always empty,
+ * so the admin always saw `default`, whatever had Services. */
+export function homeNamespace(mine: string[], withServices: string[]): string {
+  const has = new Set(withServices);
+  return mine.find((n) => has.has(n)) ?? mine[0] ?? withServices.slice().sort()[0] ?? 'default';
+}
+
+/** A click that the page handles itself rather than following its link:
+ * the main button, no modifier (those open the link in a new tab or
+ * window, as the browser does). */
+export function plainClick(e: Pick<MouseEvent, 'button' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>) {
+  return e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
+}
+
+/** Whether a Service or Volume may be dragged onto a node: only with the
+ * pods grouped by node (the node boxes are the drop targets), with the
+ * right to change the namespace, and with a node that takes tasks. */
+export function canDragToNode(byNode: boolean, writable: boolean, nodes: string[]) {
+  return byNode && writable && nodes.length > 0;
+}
+
+/** The map's hint, saying what dragging does as it is now. */
+export function canvasHint(byNode: boolean, dragToNode: boolean) {
+  if (dragToNode) {
+    return t('Drag to move around; drag a Service or Volume onto a node to move it there; right-click for more');
+  }
+  return byNode
+    ? t('Drag to move around; right-click for more')
+    : t('Drag to move around; group pods by node to drag a Service or Volume onto a node; right-click for more');
+}
+
 /** Each row's top, from the heights of those before it. */
 export function tops(heights: number[]): number[] {
   const out: number[] = [];
