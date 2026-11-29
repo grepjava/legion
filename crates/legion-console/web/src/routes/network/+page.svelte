@@ -4,7 +4,7 @@
   // source's egress, decided by the API (`legion reach`), not here; and
   // its load balancer addresses with the node holding each (`legion lb`),
   // followed, as CARP moves them on its own.
-  import { api, followLoadBalancers, type Balancer, type ReachEdge } from '#lib/api.ts';
+  import { followLoadBalancers, followReach, type Balancer, type ReachEdge } from '#lib/api.ts';
   import { namespaces, session } from '#lib/session.svelte.ts';
   import { t } from '#lib/i18n.svelte.ts';
   import { Table } from '#lib/table.svelte.ts';
@@ -15,6 +15,7 @@
   let chosen = $state('');
   let typed = $state('');
   let services: string[] = $state([]);
+  let jobs: string[] = $state([]);
   let edges: ReachEdge[] = $state([]);
   let balancers: Balancer[] = $state([]);
   let error = $state('');
@@ -23,18 +24,25 @@
   const mine = $derived(namespaces([]));
   const namespace = $derived(chosen || session.namespace || mine[0] || 'default');
 
+  // Followed: read again as Services, Jobs, NetworkPolicies and
+  // Namespaces change.
   $effect(() => {
     const ns = namespace;
     error = '';
     services = [];
+    jobs = [];
     edges = [];
-    api
-      .reach(ns)
-      .then((r) => {
+    return followReach(
+      ns,
+      (r) => {
         services = r.services;
+        jobs = r.jobs ?? [];
         edges = r.edges;
-      })
-      .catch((e) => (error = e.message));
+        error = '';
+      },
+      (why) => (error = why),
+      !!session.me?.all
+    );
   });
 
   $effect(() => {
@@ -55,9 +63,15 @@
     sortBy: 'service'
   });
 
-  const sources = $derived(['', ...services]);
-  const cell = (from: string, to: string) => {
-    const e = edges.find((x) => x.from === from && x.to === to);
+  // Rows: other namespaces, each service, then each Job, which sends but
+  // has no address to be reached at.
+  const sources = $derived([
+    { name: '', job: false },
+    ...services.map((name) => ({ name, job: false })),
+    ...jobs.map((name) => ({ name, job: true }))
+  ]);
+  const cell = (from: { name: string; job: boolean }, to: string) => {
+    const e = edges.find((x) => x.from === from.name && !!x.from_job === from.job && x.to === to);
     if (!e) return null;
     return e.all_ports ? 'all' : e.ports.map((p) => `${p.port}/${p.protocol}`).join(', ');
   };
@@ -78,7 +92,7 @@
 </header>
 <p class="muted">
   {t(
-    "What each source may reach of each service, on which of its tasks' ports: the namespace's isolation and its NetworkPolicies, ingress and egress, as the nodes enforce them."
+    "What each source may reach of each service, on which of its tasks' ports: the namespace's isolation and its NetworkPolicies, ingress and egress, as the nodes enforce them. Jobs send only: they have rows, not columns."
   )}
 </p>
 {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -92,9 +106,14 @@
       </tr>
     </thead>
     <tbody>
-      {#each sources as from (from)}
+      {#each sources as from (`${from.job}:${from.name}`)}
         <tr>
-          <th scope="row">{#if from}<a href="/k/Service/{namespace}/{from}">{from}</a>{:else}<span class="muted">{t('other namespaces')}</span>{/if}</th>
+          <th scope="row"
+            >{#if from.job}<a href="/k/Job/{namespace}/{from.name}">{t('Job {name}', { name: from.name })}</a
+              >{:else if from.name}<a href="/k/Service/{namespace}/{from.name}">{from.name}</a>{:else}<span class="muted"
+                >{t('other namespaces')}</span
+              >{/if}</th
+          >
           {#each services as to (to)}
             {@const c = cell(from, to)}
             <td class={c === null ? 'no' : c === 'all' ? 'all' : 'some'}>{c === 'all' ? t('all') : (c ?? '—')}</td>

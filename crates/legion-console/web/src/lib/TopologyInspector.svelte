@@ -29,7 +29,8 @@
   const name = $derived(service.metadata.name as string);
   const link = (kind: string, n: string) => `/k/${kind}/${namespace}/${n}`;
   const inbound = $derived(edges.filter((e) => e.to === name));
-  const outbound = $derived(edges.filter((e) => e.from === name));
+  // A Job of the same name is not this service.
+  const outbound = $derived(edges.filter((e) => e.from === name && !e.from_job));
   const seenInbound = $derived(seen.filter((e) => e.to.kind === 'service' && e.to.name === name));
   const seenOutbound = $derived(
     seen.filter(
@@ -51,8 +52,8 @@
   <h3>{t('Inbound PF allow rules')}</h3>
   {#if inbound.length}
     <ul class="plain mono">
-      {#each inbound as e (`${e.from}->${e.to}`)}
-        <li>← {e.from || t('other namespaces')}: {ports(e)}</li>
+      {#each inbound as e (`${e.from_job ? 'job:' : ''}${e.from}->${e.to}`)}
+        <li>← {e.from_job ? t('Job {name}', { name: e.from }) : e.from || t('other namespaces')}: {ports(e)}</li>
       {/each}
     </ul>
   {:else}

@@ -44,7 +44,7 @@ What decides a cell:
 - **Ingress** rules of the policies that select the destination service. They let more sources in.
 - **Egress** rules of the policies that select the source service. Once a policy gives `egress`, the source may send only what its egress rules allow.
 
-The matrix is read when the page opens and when you change the namespace. It does not update on its own. Reload the page after changing a policy.
+The matrix follows the cluster: it is read again whenever the namespace's Services, Jobs or NetworkPolicies change, or (for the cluster admin) a Namespace's isolation. A Job has a row of its own, labelled **Job NAME**: its tasks send under its egress rules, but nothing reaches a Job by an address, so it has no column.
 
 ### Load balancer addresses
 
@@ -77,7 +77,7 @@ Or pick the namespace in the side bar.
 ### How to let one service reach another
 
 1. Write a NetworkPolicy that selects the destination and lets the source in. See [Network policies](/docs/network/network-policies).
-2. Apply it, then reload the Network page to see the new cell.
+2. Apply it. The Network page shows the new cell within a second or so.
 
 ### How to find which node holds a load balancer address
 

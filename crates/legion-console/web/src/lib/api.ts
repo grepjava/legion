@@ -116,7 +116,7 @@ export const api = {
   availability: (namespace = '') => call<HaReport>('GET', `/api/availability${q(namespace)}`),
   /** What may reach what among a namespace's services, as `legion reach`. */
   reach: (namespace: string) =>
-    call<{ services: string[]; edges: ReachEdge[] }>('GET', `/api/reach${q(namespace)}`),
+    call<Reach>('GET', `/api/reach${q(namespace)}`),
 
   // Writes, as the user, each checked by the API as the CLI's are.
   manifest: (kind: string, namespace: string, name: string) =>
@@ -509,8 +509,10 @@ export interface Balancer {
 }
 
 export interface ReachEdge {
-  /** A service of the namespace; empty for other namespaces' tasks. */
+  /** A service or Job of the namespace; empty for other namespaces' tasks. */
   from: string;
+  /** `from` is a Job's tasks (a Job and a service may share a name). */
+  from_job?: boolean;
   to: string;
   all_ports: boolean;
   ports: { protocol: string; port: number }[];
@@ -1156,6 +1158,52 @@ export function followLoadBalancers(
     (e) => update(e.balancers),
     failed
   );
+}
+
+/** What may reach what in a namespace (`legion reach`): its services, its
+ * Jobs (sources alone) and the edges between. */
+export type Reach = { services: string[]; jobs?: string[]; edges: ReachEdge[] };
+
+/** A namespace's reach, followed: read at once, then again whenever what
+ * decides it changes: its Services' and Jobs' labels and specs, its
+ * NetworkPolicies, and (`namespaces`, for who may list them) the
+ * Namespaces' isolation. The Network page read it once and went stale. */
+export function followReach(
+  namespace: string,
+  update: (r: Reach) => void,
+  failed: (why: string) => void,
+  namespaces = false
+): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const read = () =>
+    api
+      .reach(namespace)
+      .then((r) => stopped || update(r))
+      .catch((e) => stopped || failed((e as Error).message));
+  // Only a change to what decides reach reads it again, not each status.
+  const seen = new Map<string, string>();
+  const changed = (kind: string) => (objects: LObject[]) => {
+    const now = JSON.stringify(objects.map((o) => [o.metadata.name, o.metadata.labels, o.spec]));
+    const before = seen.get(kind);
+    seen.set(kind, now);
+    if (before === undefined || before === now) return;
+    clearTimeout(timer);
+    timer = setTimeout(read, 400);
+  };
+  const quiet = () => {};
+  const stops = [
+    follow('Service', namespace, changed('Service'), quiet),
+    follow('Job', namespace, changed('Job'), quiet),
+    follow('NetworkPolicy', namespace, changed('NetworkPolicy'), quiet),
+    ...(namespaces ? [follow('Namespace', '', changed('Namespace'), quiet)] : [])
+  ];
+  read();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    stops.forEach((s) => s());
+  };
 }
 
 /** The connections a namespace's tasks open or answer, followed: at once,

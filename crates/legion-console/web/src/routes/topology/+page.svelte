@@ -4,7 +4,7 @@
   // VIPs, and ZFS/NFS/iSCSI Volumes with zoom controls and click-to-inspect
   // packet filter rules.
   import {
-    api,
+    followReach,
     bytes,
     follow,
     followConnections,
@@ -242,16 +242,12 @@
       (why) => (seenError = why)
     );
   });
-  // Reach is read again when services change; the CARP addresses are
-  // followed, as CARP moves them.
-  const names = $derived(services.map((s) => s.metadata.name).join(','));
+  // Reach is followed (read again as Services, Jobs, NetworkPolicies and
+  // Namespaces change: a policy's change left it stale); the CARP
+  // addresses too, as CARP moves them.
   $effect(() => {
     const ns = namespace;
-    void names;
-    api
-      .reach(ns)
-      .then((r) => (edges = r.edges))
-      .catch((e) => (error = e.message));
+    return followReach(ns, (r) => (edges = r.edges), (why) => (error = why), !!session.me?.all);
   });
   $effect(() => {
     const ns = namespace;
@@ -281,7 +277,7 @@
   const published = $derived(publishedPorts(services));
   const outside = $derived(edges.filter((e) => e.from === '' && svcRow.has(e.to)));
   const between = $derived(
-    edges.filter((e) => e.from !== '' && e.from !== e.to && svcRow.has(e.from) && svcRow.has(e.to))
+    edges.filter((e) => e.from !== '' && !e.from_job && e.from !== e.to && svcRow.has(e.from) && svcRow.has(e.to))
   );
   // What the nodes saw: between two services, and into each from anything
   // but another of them.

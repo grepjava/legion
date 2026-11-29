@@ -1156,7 +1156,7 @@
   "Warnings": "",
   "What": "",
   "What and how to fix": "",
-  "What each source may reach of each service, on which of its tasks' ports: the namespace's isolation and its NetworkPolicies, ingress and egress, as the nodes enforce them.": "",
+  "What each source may reach of each service, on which of its tasks' ports: the namespace's isolation and its NetworkPolicies, ingress and egress, as the nodes enforce them. Jobs send only: they have rows, not columns.": "",
   "What happened": "",
   "What legion doctor finds on each node, asked of its agent. Nothing on the nodes is changed here; where pf is not set up, the fix is shown for review, to run on the node.": "",
   "What may reach what is listed on the": "",
