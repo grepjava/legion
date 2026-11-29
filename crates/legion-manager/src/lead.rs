@@ -21,17 +21,18 @@ use tonic::Status;
 use crate::api::ApiService;
 use crate::raft_net::connect_lazy;
 
-/// Heartbeats and elections back on when dropped, as this manager was.
+/// Heartbeats and elections back on when dropped, as this manager was
+/// (elections as [`crate::elections::Elections`] allows: never for a
+/// witness, nor while a majority is out of reach).
 struct Restore {
     raft: legion_store::Raft,
-    witness: bool,
+    elections: std::sync::Arc<crate::elections::Elections>,
 }
 
 impl Drop for Restore {
     fn drop(&mut self) {
         self.raft.runtime_config().heartbeat(true);
-        // A witness never stands.
-        self.raft.runtime_config().elect(!self.witness);
+        self.elections.handing_over(false);
     }
 }
 
@@ -74,10 +75,10 @@ pub(crate) async fn hand_over(
 
     let hush = api.store.hush();
     raft.runtime_config().heartbeat(false);
-    raft.runtime_config().elect(false);
+    api.elections.handing_over(true);
     let restore = Restore {
         raft: raft.clone(),
-        witness: api.witness,
+        elections: api.elections.clone(),
     };
     tracing::info!(
         to,

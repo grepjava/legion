@@ -28,6 +28,7 @@ mod backups;
 pub mod controller;
 mod diagnostics;
 mod dispatcher;
+mod elections;
 mod events;
 mod exports;
 mod history;
@@ -91,8 +92,8 @@ pub struct ManagerConfig {
     pub raft: openraft::Config,
     /// `None` serves and calls plaintext: for tests.
     pub tls: Option<Tls>,
-    /// How often agents send heartbeats; a node silent for three periods is
-    /// suspect, and for eight down. [`HEARTBEAT_PERIOD`] unless testing.
+    /// How often agents send heartbeats; a node silent for five periods is
+    /// suspect, and for `legion_api::node::DOWN_AFTER_HEARTBEATS` down. [`HEARTBEAT_PERIOD`] unless testing.
     pub heartbeat: std::time::Duration,
     /// Whether to run the controllers while leading; off only in tests that
     /// write tasks themselves.
@@ -166,7 +167,9 @@ pub(crate) fn no_quorum() -> tonic::Status {
 /// the heartbeat interval as the timeout of each replication call, so it
 /// must exceed the slowest round trip between managers (with TLS and a
 /// disk write); at 250 ms a 225 ms link never kept a leader. Elections
-/// then come after 5 to 10 s of silence, close to Swarm's default.
+/// then come after 10 to 20 s of silence: a LAN stalling for a few seconds
+/// (Wi-Fi, seen 2026-11-29) keeps its leader. A manager that cannot reach
+/// a majority does not stand at all (`elections.rs`).
 /// Snapshot chunks stay well under the gRPC message limit after JSON
 /// encoding.
 ///
@@ -183,8 +186,8 @@ pub fn default_raft_config() -> openraft::Config {
     openraft::Config {
         cluster_name: "legion".into(),
         heartbeat_interval: 1000,
-        election_timeout_min: 5000,
-        election_timeout_max: 10_000,
+        election_timeout_min: 10_000,
+        election_timeout_max: 20_000,
         snapshot_policy: openraft::SnapshotPolicy::LogsSinceLast(10_000),
         snapshot_max_chunk_size: SNAPSHOT_CHUNK,
         install_snapshot_timeout: SNAPSHOT_CHUNK_TIME.as_millis() as u64,
@@ -494,6 +497,7 @@ impl Manager {
             insecure_registries: self.insecure_registries.clone().into(),
             witness: self.witness,
             handing_over: Default::default(),
+            elections: elections::Elections::new(self.store.raft.clone(), self.witness),
             leaving: Default::default(),
         };
         let stop = Some(api.closing.clone());
@@ -506,6 +510,12 @@ impl Manager {
         let keeping = {
             let api = api.clone();
             supervised("keeping", stop.clone(), move || history::run(api.clone()))
+        };
+        let standing = {
+            let api = api.clone();
+            supervised("elections", stop.clone(), move || {
+                elections::run(api.elections.clone(), api.id, api.closing.clone())
+            })
         };
         let silence = {
             let (api, heard) = (api.clone(), self.heard.clone());
@@ -690,6 +700,7 @@ impl Manager {
         ended("names", names).await;
         ended("keeping", keeping).await;
         ended("silence", silence).await;
+        ended("elections", standing).await;
         ended("mirroring", mirroring).await;
         ended("alerting", alerting).await;
         ended("notifying", notifying).await;

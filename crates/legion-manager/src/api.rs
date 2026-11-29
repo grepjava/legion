@@ -86,6 +86,8 @@ pub struct ApiService {
     /// and while a manager leaves the membership: one at a time, for this
     /// manager (not the process: tests run several in one).
     pub(crate) handing_over: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// What keeps this manager from standing for election.
+    pub(crate) elections: std::sync::Arc<crate::elections::Elections>,
     pub(crate) leaving: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
