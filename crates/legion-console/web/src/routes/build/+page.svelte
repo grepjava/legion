@@ -17,6 +17,9 @@
   let step = $state<1 | 2 | 3 | 4>(1);
   let target = $state<'jail' | 'vm'>('jail');
   let vmAction = $state<'build' | 'deploy'>('build');
+  $effect(() => {
+    if (paramService) vmAction = 'build';
+  });
 
   let selectedNamespace = $state('');
   let selectedService = $state('');
@@ -334,16 +337,20 @@
           <strong>{t('Build VM OCI image')}</strong>
           <span class="muted">{t('Build from Git source or a Containerfile producing /disk.img.')}</span>
         </button>
-        <button
-          type="button"
-          class="choice-card"
-          class:selected={vmAction === 'deploy'}
-          aria-pressed={vmAction === 'deploy'}
-          onclick={() => (vmAction = 'deploy')}
-        >
-          <strong>{t('Deploy existing VM image')}</strong>
-          <span class="muted">{t('Launch a bhyve VM Service from an existing /disk.img OCI image.')}</span>
-        </button>
+        <!-- Opened for a Service, the Builder makes it a new image: it
+             offered to deploy another Service beside it. -->
+        {#if !paramService}
+          <button
+            type="button"
+            class="choice-card"
+            class:selected={vmAction === 'deploy'}
+            aria-pressed={vmAction === 'deploy'}
+            onclick={() => (vmAction = 'deploy')}
+          >
+            <strong>{t('Deploy existing VM image')}</strong>
+            <span class="muted">{t('Launch a bhyve VM Service from an existing /disk.img OCI image.')}</span>
+          </button>
+        {/if}
       </div>
     {/if}
 

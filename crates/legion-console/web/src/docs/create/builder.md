@@ -27,7 +27,7 @@ The steps are buttons at the top. You can go back to any step; a later step open
 
 ### Step 2: Source
 
-For a VM, first choose **Build VM OCI image** or **Deploy existing VM image**.
+For a VM, first choose **Build VM OCI image** or **Deploy existing VM image**. Opened for a Service (its **Build a new image** button), the wizard only builds: it makes that Service a new image, and offers no deploy of another.
 
 To build, choose the source type:
 
