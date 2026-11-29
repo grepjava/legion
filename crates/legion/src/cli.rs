@@ -1475,6 +1475,8 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
                 .map(|e| {
                     let from = if e.from.is_empty() {
                         "(other namespaces)".to_owned()
+                    } else if e.from_job {
+                        format!("job/{}", e.from)
                     } else {
                         e.from.clone()
                     };

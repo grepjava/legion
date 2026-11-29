@@ -280,9 +280,12 @@ pub fn may_send(
 /// or some of the ports the destination names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reach {
-    /// A service of the namespace; `None` for the tasks of every other
-    /// namespace.
+    /// A service or Job of the namespace; `None` for the tasks of every
+    /// other namespace.
     pub from: Option<String>,
+    /// `from` is a Job's tasks, not a service's (a Job and a service may
+    /// share a name).
+    pub from_job: bool,
     pub to: String,
     pub all_ports: bool,
     /// The destination's ports (its tasks'), when not all.
@@ -303,14 +306,24 @@ pub fn reach(policies: &Policies, endpoints: &[ServiceEndpoints], ns: &str) -> V
     // Other namespaces' tasks: labelled by nothing this namespace's rules
     // name (a rule naming one other namespace allows only that one), and
     // limited in what they send by their own policies, not these.
-    let mut sources: Vec<(Option<&str>, &str, &BTreeMap<String, String>)> = vec![(None, "", &none)];
+    let mut sources: Vec<(Option<&str>, bool, &str, &BTreeMap<String, String>)> =
+        vec![(None, false, "", &none)];
     sources.extend(
         services
             .iter()
-            .map(|s| (Some(s.name.as_str()), ns, &s.labels)),
+            .map(|s| (Some(s.name.as_str()), false, ns, &s.labels)),
+    );
+    // A Job's tasks send too, under their own egress: sources, though no
+    // address of theirs is to be reached (the console's matrix had no row
+    // for them).
+    sources.extend(
+        endpoints
+            .iter()
+            .filter(|e| e.namespace == ns && e.job)
+            .map(|j| (Some(j.name.as_str()), true, ns, &j.labels)),
     );
     let mut out = Vec::new();
-    for (from, from_ns, labels) in sources {
+    for (from, from_job, from_ns, labels) in sources {
         let egress = from.and_then(|_| egress_rules(policies, ns, labels));
         let allowed = |to: &ServiceEndpoints, protocol: Protocol, port: u16| {
             may_reach(policies, from_ns, labels, to, protocol, port)
@@ -331,6 +344,7 @@ pub fn reach(policies: &Policies, endpoints: &[ServiceEndpoints], ns: &str) -> V
             if all_ports || !ports.is_empty() {
                 out.push(Reach {
                     from: from.map(str::to_owned),
+                    from_job,
                     to: to.name.clone(),
                     all_ports,
                     ports,
@@ -379,7 +393,12 @@ mod tests {
         };
         let mut elsewhere = svc("api", 8080);
         elsewhere.namespace = "bank".into();
-        let endpoints = [svc("web", 80), svc("db", 5432), elsewhere];
+        // A Job, named as a service is: a source alone, kept apart.
+        let mut job = svc("db", 0);
+        job.job = true;
+        job.ports.clear();
+        job.labels = [("app".to_owned(), "nightly".to_owned())].into();
+        let endpoints = [svc("web", 80), svc("db", 5432), elsewhere, job];
         let policies = Policies {
             isolation: BTreeMap::new(),
             policies: vec![
@@ -396,15 +415,19 @@ mod tests {
         };
         let got: Vec<_> = reach(&policies, &endpoints, "shop")
             .into_iter()
-            .map(|r| (r.from, r.to, r.all_ports, r.ports))
+            .map(|r| (r.from, r.from_job, r.to, r.all_ports, r.ports))
             .collect();
         let s = |v: &str| Some(v.to_owned());
         assert_eq!(
             got,
             [
-                (None, "web".to_owned(), false, vec![(Protocol::Tcp, 80)]),
-                (s("web"), "web".to_owned(), true, vec![]),
-                (s("web"), "db".to_owned(), true, vec![]),
+                (None, false, "web".to_owned(), false, vec![(Protocol::Tcp, 80)]),
+                (s("web"), false, "web".to_owned(), true, vec![]),
+                (s("web"), false, "db".to_owned(), true, vec![]),
+                // The Job reaches what the namespace's own tasks may; it is
+                // reached by nothing (no column of its own).
+                (s("db"), true, "web".to_owned(), true, vec![]),
+                (s("db"), true, "db".to_owned(), true, vec![]),
             ]
         );
 
@@ -415,7 +438,7 @@ mod tests {
         };
         let from: Vec<_> = reach(&open, &endpoints, "shop")
             .into_iter()
-            .filter(|r| r.all_ports)
+            .filter(|r| r.all_ports && !r.from_job)
             .map(|r| (r.from, r.to))
             .collect();
         assert_eq!(

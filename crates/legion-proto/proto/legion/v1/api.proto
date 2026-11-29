@@ -600,6 +600,9 @@ message ReachResponse {
   repeated string services = 1;
   // One per source and destination that it may reach on some port.
   repeated ReachEdge edges = 2;
+  // The namespace's Jobs, in name order: sources only, as nothing reaches
+  // a Job by an address.
+  repeated string jobs = 3;
 }
 
 message DryRunRequest {
@@ -688,6 +691,8 @@ message ReachEdge {
   bool all_ports = 3;
   // The service's ports it may reach (its tasks' ports), when not all.
   repeated ReachPort ports = 4;
+  // `from` is a Job, not a service.
+  bool from_job = 5;
 }
 
 message ConnectionsRequest {

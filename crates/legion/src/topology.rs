@@ -218,12 +218,14 @@ pub fn lines(ns: &Namespace) -> Vec<String> {
         let allowed: Vec<String> = ns
             .reach
             .iter()
-            .filter(|e| e.to == name && e.from != name)
+            .filter(|e| e.to == name && (e.from != name || e.from_job))
             .map(|e| {
                 let from = if e.from.is_empty() {
-                    "(other namespaces)"
+                    "(other namespaces)".to_owned()
+                } else if e.from_job {
+                    format!("job/{}", e.from)
                 } else {
-                    e.from.as_str()
+                    e.from.clone()
                 };
                 let ports = if e.all_ports {
                     "all ports".to_owned()
@@ -353,15 +355,26 @@ mod tests {
             ),
             object(Kind::Volume, "spare", Value::Null, Value::Null),
         ];
-        let reach = [pb::ReachEdge {
-            from: "web".into(),
-            to: "db".into(),
-            all_ports: false,
-            ports: vec![pb::ReachPort {
-                protocol: "tcp".into(),
-                port: 5432,
-            }],
-        }];
+        let reach = [
+            pb::ReachEdge {
+                from: "web".into(),
+                to: "db".into(),
+                all_ports: false,
+                ports: vec![pb::ReachPort {
+                    protocol: "tcp".into(),
+                    port: 5432,
+                }],
+                from_job: false,
+            },
+            // A Job named as the Service is: still said, as a Job.
+            pb::ReachEdge {
+                from: "db".into(),
+                to: "db".into(),
+                all_ports: true,
+                ports: vec![],
+                from_job: true,
+            },
+        ];
         let end = |kind: &str, name: &str| {
             Some(pb::ConnectionEnd {
                 kind: kind.into(),
@@ -390,7 +403,7 @@ mod tests {
             [
                 "db  0/1 ready, paused",
                 "  ports         5432/tcp",
-                "  may reach it  web 5432/tcp",
+                "  may reach it  web 5432/tcp; job/db all ports",
                 "",
                 "web  2/2 ready",
                 "  ports         80/tcp, published :30080 on every node",

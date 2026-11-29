@@ -1936,10 +1936,17 @@ impl Cluster for ApiService {
             .map(|e| e.name.clone())
             .collect();
         services.sort();
+        let mut jobs: Vec<String> = endpoints
+            .iter()
+            .filter(|e| e.namespace == namespace && e.job)
+            .map(|e| e.name.clone())
+            .collect();
+        jobs.sort();
         let edges = legion_api::policy::reach(&policies, &endpoints, &namespace)
             .into_iter()
             .map(|r| pb::ReachEdge {
                 from: r.from.unwrap_or_default(),
+                from_job: r.from_job,
                 to: r.to,
                 all_ports: r.all_ports,
                 ports: r
@@ -1956,7 +1963,11 @@ impl Cluster for ApiService {
                     .collect(),
             })
             .collect();
-        Ok(Response::new(pb::ReachResponse { services, edges }))
+        Ok(Response::new(pb::ReachResponse {
+            services,
+            edges,
+            jobs,
+        }))
     }
 
     async fn connections(

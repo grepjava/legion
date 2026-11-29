@@ -190,7 +190,7 @@ unless `--keep` or a step failed.
 - `legion usage [TASK] [-n <NS>] [--range <DUR>] [-o <table|yaml|json>]` (the last hour as the leader sampled it, every 15 s; with `--range`, up to `30d`, from what every manager keeps in its data directory: a sample a minute within a day, every 15 minutes beyond, kept across a change of leader)
 - `legion quota [-n <NS>]`
 - `legion audit [FILTERS]` (cluster admin only)
-- `legion reach [-n <NS>]` (evaluate NetworkPolicy reachability matrix)
+- `legion reach [-n <NS>]` (evaluate NetworkPolicy reachability matrix; a Job, which sends but is not reached, is a source written `job/NAME`)
 - `legion connections [-n <NS>]` (the connections the nodes' pf saw, by service and port)
 - `legion topology [-n <NS>]` (each service with its ports, Routes, tasks, Volumes, what may reach it and what was seen)
 - `legion load-balancers [-n <NS>]` (CARP holders and states)
