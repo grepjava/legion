@@ -105,6 +105,10 @@ members are told their role only on nodes that read it.
   at a time, so the object appears only once complete; a part failing on
   the way is sent again, and an upload left unfinished is aborted at the
   next run. The console's Backup targets page adds and changes them.
+- **Images built or loaded on a node (`localhost/`) are never pruned.**
+  An image unused for an hour was removed, which a registry image survives
+  (it is pulled again) but a local one does not: a database's replica
+  placed on a node later found its image gone and could not start.
 - **A Volume received from another node mounts under a root with no
   mountpoint** (`--zfs-root` on a dataset with `mountpoint=none`): a move's
   switch-over, a restore and a rollback failed with "no mountpoint set",
