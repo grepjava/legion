@@ -57,7 +57,7 @@ Press **Ctrl+K**, type `theme` or `density`, and choose the entry. **Compact** d
 
 ## Keyboard shortcuts
 
-Press **?** on any page, or click the question mark in the top bar, to see the keyboard shortcuts. The list shows the general keys (**Ctrl+K**, **?**, **/**, **[**, **Alt** with the arrows) and the **g** chords that go to a page, such as **g** then **t** for Topology. Close it with **Close**, **Escape** or a click outside it. Every shortcut is listed in [Keyboard shortcuts](/docs/reference/shortcuts).
+Press **?** on any page, or click the question mark in the top bar and choose **Keyboard shortcuts**, to see the keyboard shortcuts. The list shows the general keys (**Ctrl+K**, **?**, **/**, **[**, **Alt** with the arrows) and the **g** chords that go to a page, such as **g** then **t** for Topology. Close it with **Close**, **Escape** or a click outside it. Every shortcut is listed in [Keyboard shortcuts](/docs/reference/shortcuts).
 
 ## Permissions
 

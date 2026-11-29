@@ -6,9 +6,18 @@
   import type { Snippet } from 'svelte';
   import { MoreHorizontal } from '@lucide/svelte';
   import Ico from './Ico.svelte';
+  import type { IconComponent } from './icons.ts';
   import { t } from '#lib/i18n.svelte.ts';
 
-  let { label, children }: { label?: string; children: Snippet } = $props();
+  // `bar`: drawn as the top bar's icon buttons are, its icon alone (the
+  // help menu), rather than a row's small "More".
+  let {
+    label,
+    children,
+    icon = MoreHorizontal,
+    bar = false,
+    title
+  }: { label?: string; children: Snippet; icon?: IconComponent; bar?: boolean; title?: string } = $props();
   let el: HTMLDetailsElement | undefined = $state();
   // Placed on the page, not in the row, so a table's scrolling box does not
   // clip it: under the button, its right edges lined up.
@@ -36,9 +45,9 @@
 
 <svelte:window onclick={onWindowClick} onkeydown={onKey} onresize={close} onscrollcapture={close} />
 
-<details class="row-menu" bind:this={el} ontoggle={placed}>
-  <summary class="button sm" aria-label={label ?? t('More actions')}
-    ><Ico icon={MoreHorizontal} size={15} /><span aria-hidden="true">{t('More')}</span></summary
+<details class="row-menu" class:bar bind:this={el} ontoggle={placed}>
+  <summary class="button sm" aria-label={label ?? t('More actions')} {title}
+    ><Ico {icon} size={bar ? 18 : 15} />{#if !bar}<span aria-hidden="true">{t('More')}</span>{/if}</summary
   >
   <!-- An action chosen closes the menu; what it opens takes the focus. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -52,8 +61,9 @@
     position: relative;
     display: inline-block;
   }
-  /* Drawn as the row's other small buttons are. */
-  summary {
+  /* Drawn as the row's other small buttons are; in the top bar, as its
+     buttons are (the kit's `button sm`). */
+  .row-menu:not(.bar) > summary {
     list-style: none;
     display: inline-flex;
     align-items: center;
@@ -66,9 +76,13 @@
     border-radius: 7px;
     background: var(--panel);
   }
-  summary:hover,
-  .row-menu[open] > summary {
+  .row-menu:not(.bar) > summary:hover,
+  .row-menu[open]:not(.bar) > summary {
     background: var(--surface2);
+  }
+  summary {
+    list-style: none;
+    cursor: pointer;
   }
   summary::-webkit-details-marker {
     display: none;
@@ -93,6 +107,11 @@
     border-color: transparent;
     background: transparent;
     text-align: left;
+  }
+  /* A key that does the same, at the item's right. */
+  .row-menu-items :global(kbd) {
+    margin-left: auto;
+    padding-left: 1rem;
   }
   .row-menu-items :global(button:hover:not(:disabled)),
   .row-menu-items :global(a.button:hover) {

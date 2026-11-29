@@ -39,10 +39,13 @@
   import { drafts } from '#lib/drafts.svelte.ts';
   import ResourceTree from '#lib/ResourceTree.svelte';
   import DocsTree from '#lib/DocsTree.svelte';
+  import RowMenu from '#lib/RowMenu.svelte';
   import { kindIcon, pageIcon, type IconComponent } from '#lib/icons.ts';
   import {
     BookOpen,
     CircleQuestionMark,
+    Keyboard,
+    Library,
     GripVertical,
     MonitorCog,
     Moon,
@@ -722,21 +725,17 @@
         <span class="sr-only">{t('Color theme: {now}', { now: themeName(session.theme) })}</span>
       </button>
 
-      <a class="button sm" href={helpHref} aria-keyshortcuts="F1" title={t('Help on this page (F1)')}>
-        <Ico icon={BookOpen} size={18} />
-        <span class="sr-only">{t('Help on this page')}</span>
-      </a>
-
-      <button
-        type="button"
-        class="sm"
-        aria-keyshortcuts="Shift+?"
-        title={t('Keyboard shortcuts (?)')}
-        onclick={() => (helpOpen = true)}
-      >
-        <Ico icon={CircleQuestionMark} size={18} />
-        <span class="sr-only">{t('Keyboard shortcuts')}</span>
-      </button>
+      <!-- Help, one button: this page's topic in the Codex, the keyboard's
+           shortcuts, the Codex itself. -->
+      <RowMenu bar icon={CircleQuestionMark} label={t('Help')} title={t('Help')}>
+        <a class="button" href={helpHref} aria-keyshortcuts="F1"
+          ><Ico icon={BookOpen} size={15} />{t('Help on this page')} <kbd>F1</kbd></a
+        >
+        <button type="button" aria-keyshortcuts="Shift+?" onclick={() => (helpOpen = true)}
+          ><Ico icon={Keyboard} size={15} />{t('Keyboard shortcuts')} <kbd>?</kbd></button
+        >
+        <a class="button" href="/docs"><Ico icon={Library} size={15} />{t('Open the Codex')}</a>
+      </RowMenu>
     </header>
 
     <div class="shell" class:side-hidden={!sideShown} class:narrow-open={narrow && sideShown}>

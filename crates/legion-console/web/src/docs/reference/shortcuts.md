@@ -14,6 +14,7 @@ These work on every page once you are signed in. Apart from **Ctrl+K**, they do 
 |---|---|
 | **Ctrl+K** (or **Cmd+K**) | Opens or closes the [command palette](/docs/start/command-palette): jump to a page or object, or run an action. Works even in a field. |
 | **?** | Shows the list of keyboard shortcuts. |
+| **F1** | Opens this page's topic in the Codex. Works even in a field. |
 | **/** | Puts the cursor in the page's filter or search box, with its text selected. If the page has none, in the side bar's **Filter menu…** box. |
 | **[** | Hides or shows the side bar. |
 
@@ -33,6 +34,7 @@ Press **g**, let go, then press the second key within about a second.
 | **g** then **s** | Stacks |
 | **g** then **d** | Deploy |
 | **g** then **y** | Apply YAML |
+| **g** then **h** | The Codex |
 | **g** then **c** | Operations (the cluster admin only) |
 
 ## Reordering

@@ -27,7 +27,7 @@ Two kinds of banner can appear above the top bar.
 | **Pin** | Pins the page you are on to the side bar, or unpins it. The star is filled while the page is pinned. |
 | **Jump or run…** (**Ctrl+K**) | Opens the [command palette](/docs/start/command-palette). |
 | Theme button (moon, sun or monitor) | Changes the colour theme. Each click goes to the next of **Dark**, **Light** and **System** (which follows your operating system). Hover over it to see the theme now and the next one. |
-| Keyboard shortcuts button (a question mark) | Opens the list of [keyboard shortcuts](/docs/reference/shortcuts). The shortcut is **?**. |
+| Help button (a question mark) | A menu: **Help on this page** opens this page's topic in the Codex (**F1** does too), **Keyboard shortcuts** the list of [keyboard shortcuts](/docs/reference/shortcuts) (**?**), and **Open the Codex** its first page. |
 
 Your name, the language and **Sign out** are at the foot of the side bar, not in the top bar. See [The foot of the side bar](#the-foot-of-the-side-bar).
 
