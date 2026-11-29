@@ -185,6 +185,33 @@ const SESSION_MANAGERS: Duration = Duration::from_secs(5);
 /// How long a call to a manager may take before the agent tries another.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How often an agent away from its home manager tries it again.
+const HOME_RETRY: Duration = Duration::from_secs(30);
+
+/// How long that try may take: a home manager still down delays the
+/// heartbeat by this, once every [`HOME_RETRY`], never fails it.
+const HOME_PROBE: Duration = Duration::from_secs(3);
+
+/// Whether a heartbeat should go to the home manager first: the agent is
+/// away from it, the cluster still lists it, and it was last tried
+/// [`HOME_RETRY`] ago or never. Without this an agent that failed over
+/// once (its own manager restarting) stayed on the other manager for
+/// good, so a manager node's own agent reached the cluster through
+/// another host: seen 2026-11-29, the leader's node judged down whenever
+/// that host's Wi-Fi stalled, and its pods that must not run twice
+/// stopped.
+fn home_due(
+    managers: &[String],
+    at: usize,
+    home: &str,
+    tried: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    managers.get(at).is_some_and(|m| m != home)
+        && managers.iter().any(|m| m == home)
+        && tried.is_none_or(|t| now.duration_since(t) >= HOME_RETRY)
+}
+
 /// Largest dispatcher message, matching the managers' limit.
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 
@@ -218,6 +245,12 @@ pub struct CaAdvice {
 struct Conn {
     managers: Vec<String>,
     at: usize,
+    /// The manager the agent started with: on a manager node its own, on a
+    /// worker the first it was given. After a failover the agent goes back
+    /// to it once it answers again (see [`home_due`]).
+    home: String,
+    /// When a heartbeat last tried `home` while away from it.
+    home_tried: Option<std::time::Instant>,
     /// Bumped on every switch, so concurrent failures switch only once.
     generation: u64,
     channel: Channel,
@@ -244,6 +277,8 @@ impl GrpcControl {
             node: node.to_owned(),
             tls,
             conn: Arc::new(Mutex::new(Conn {
+                home: managers[0].clone(),
+                home_tried: None,
                 managers,
                 at: 0,
                 generation: 0,
@@ -357,6 +392,34 @@ impl GrpcControl {
                 conn.managers = managers;
                 conn.at = 0;
             }
+        }
+    }
+
+    /// A channel to the home manager when a heartbeat should try it first
+    /// ([`home_due`]), noting the try.
+    fn home_channel(&self) -> Option<Channel> {
+        let mut conn = self.conn.lock().unwrap();
+        let now = std::time::Instant::now();
+        if !home_due(&conn.managers, conn.at, &conn.home, conn.home_tried, now) {
+            return None;
+        }
+        conn.home_tried = Some(now);
+        connect(&conn.home, self.tls.as_ref()).ok()
+    }
+
+    /// Back on the home manager, through `channel`, which just answered.
+    fn go_home(&self, channel: Channel) {
+        let mut conn = self.conn.lock().unwrap();
+        let Some(at) = conn.managers.iter().position(|m| *m == conn.home) else {
+            return;
+        };
+        tracing::info!(manager = %conn.home, "back on this node's own manager");
+        conn.at = at;
+        conn.generation += 1;
+        conn.channel = channel;
+        conn.home_tried = None;
+        if let Some(tls) = &self.tls {
+            conn.cert = tls.cert_and_key().0;
         }
     }
 
@@ -854,9 +917,28 @@ impl Control for GrpcControl {
             lacks_json: lacks.and_then(|l| serde_json::to_vec(&l).ok()),
             host_json: host.and_then(|h| serde_json::to_vec(&h).ok()),
         };
-        let resp = self
-            .call(|mut c| async move { c.heartbeat(req).await })
-            .await?;
+        let home = match self.home_channel() {
+            Some(channel) => {
+                let mut c = DispatcherClient::new(channel.clone())
+                    .max_decoding_message_size(MAX_MESSAGE)
+                    .max_encoding_message_size(MAX_MESSAGE);
+                match tokio::time::timeout(HOME_PROBE, c.heartbeat(req.clone())).await {
+                    Ok(Ok(resp)) => {
+                        self.go_home(channel);
+                        Some(resp.into_inner())
+                    }
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        let resp = match home {
+            Some(resp) => resp,
+            None => {
+                self.call(|mut c| async move { c.heartbeat(req).await })
+                    .await?
+            }
+        };
         self.set_managers(resp.managers);
         self.role.send_if_modified(|now| {
             let changed = *now != resp.role;
@@ -881,5 +963,38 @@ impl Control for GrpcControl {
 
     fn scrub_every_days(&self) -> Option<u32> {
         Some(self.scrub_days.load(std::sync::atomic::Ordering::Relaxed)).filter(|d| *d > 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn an_agent_away_from_its_own_manager_goes_back_to_it() {
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let managers = list(&["10.0.0.1:7470", "10.0.0.2:7470", "10.0.0.3:7470"]);
+        let now = Instant::now();
+        // On its own manager: nothing to do.
+        assert!(!home_due(&managers, 0, "10.0.0.1:7470", None, now));
+        // Away: tried at once, then not again for HOME_RETRY.
+        assert!(home_due(&managers, 1, "10.0.0.1:7470", None, now));
+        assert!(!home_due(
+            &managers,
+            1,
+            "10.0.0.1:7470",
+            Some(now),
+            now + Duration::from_secs(5)
+        ));
+        assert!(home_due(
+            &managers,
+            1,
+            "10.0.0.1:7470",
+            Some(now),
+            now + HOME_RETRY
+        ));
+        // A home the cluster no longer lists (a manager removed): stay.
+        assert!(!home_due(&managers, 1, "10.0.0.9:7470", None, now));
     }
 }
