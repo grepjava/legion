@@ -25,6 +25,35 @@ fn str_of<'v>(v: &'v Value, path: &[&str]) -> &'v str {
         .unwrap_or_default()
 }
 
+/// The Volumes a Service's pods mount: those it names, and a stateful
+/// one's claims, a Volume per claim and wanted ordinal (its members' own
+/// data, which this listed as no service's before).
+fn mounted(s: &Object) -> Vec<String> {
+    let name = s.metadata.name.as_str();
+    let ordinals = if str_of(&s.spec, &["mode"]) == "stateful" {
+        s.spec["replicas"].as_u64().unwrap_or(1) as u32
+    } else {
+        0
+    };
+    s.spec["pod"]["volumes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|v| {
+            if let Some(named) = v["volume"]["name"].as_str() {
+                vec![named.to_owned()]
+            } else if v["claim"].is_object() {
+                let claim = v["name"].as_str().unwrap_or_default();
+                (0..ordinals)
+                    .map(|n| legion_api::service::claim_volume(claim, name, n))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
+}
+
 /// The lines `legion topology` prints, a block for each service.
 pub fn lines(ns: &Namespace) -> Vec<String> {
     let mut services: Vec<&Object> = ns.services.iter().collect();
@@ -122,11 +151,9 @@ pub fn lines(ns: &Namespace) -> Vec<String> {
         tasks.sort();
         field("tasks", tasks);
 
-        let volumes: Vec<String> = spec["pod"]["volumes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v["volume"]["name"].as_str())
+        let volumes: Vec<String> = mounted(s)
+            .iter()
+            .map(String::as_str)
             .map(|v| match ns.volumes.iter().find(|o| o.metadata.name == v) {
                 None => format!("{v} (missing)"),
                 Some(o) if o.status["lost"].as_bool() == Some(true) => format!("{v} (lost)"),
@@ -196,17 +223,12 @@ pub fn lines(ns: &Namespace) -> Vec<String> {
         out.push(String::new());
     }
     // Volumes no service uses, so none above names them.
-    let used: std::collections::BTreeSet<&str> = ns
-        .services
-        .iter()
-        .flat_map(|s| s.spec["pod"]["volumes"].as_array().into_iter().flatten())
-        .filter_map(|v| v["volume"]["name"].as_str())
-        .collect();
+    let used: std::collections::BTreeSet<String> = ns.services.iter().flat_map(mounted).collect();
     let mut unused: Vec<&str> = ns
         .volumes
         .iter()
         .map(|v| v.metadata.name.as_str())
-        .filter(|v| !used.contains(v))
+        .filter(|v| !used.contains(*v))
         .collect();
     unused.sort();
     if !unused.is_empty() {
@@ -328,6 +350,49 @@ mod tests {
                 "  seen in       (outside) 80/tcp via published x3",
                 "",
                 "volumes no service uses: spare",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stateful_services_members_show_their_own_volumes() {
+        let services = [object(
+            Kind::Service,
+            "pg",
+            serde_json::json!({
+                "mode": "stateful",
+                "replicas": 2,
+                "pod": { "volumes": [{ "name": "data", "claim": { "size": "1Gi" } }] }
+            }),
+            serde_json::json!({ "ready": 2, "desired": 2 }),
+        )];
+        let volumes = [
+            object(
+                Kind::Volume,
+                "data-pg-0",
+                Value::Null,
+                serde_json::json!({ "node": "n1" }),
+            ),
+            object(
+                Kind::Volume,
+                "data-pg-1",
+                Value::Null,
+                serde_json::json!({ "node": "n2" }),
+            ),
+        ];
+        let ns = Namespace {
+            services: &services,
+            tasks: &[],
+            routes: &[],
+            volumes: &volumes,
+            reach: &[],
+            seen: None,
+        };
+        assert_eq!(
+            lines(&ns),
+            [
+                "pg  2/2 ready",
+                "  volumes       data-pg-0 on n1; data-pg-1 on n2"
             ]
         );
     }
