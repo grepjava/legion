@@ -28,11 +28,13 @@ pub struct Event {
     pub owner: String,
 }
 
-/// The kinds events are worked out for.
-pub const KINDS: [Kind; 6] = [
+/// The kinds events are worked out for. A CronJob's are its runs: a Job
+/// started, or a run skipped and why (its page had no Events before).
+pub const KINDS: [Kind; 7] = [
     Kind::Task,
     Kind::Service,
     Kind::Job,
+    Kind::CronJob,
     Kind::Node,
     Kind::Volume,
     Kind::Build,
@@ -87,6 +89,11 @@ impl Summary {
                 s.message = text(&status["update"]["message"]);
             }
             Kind::Job => s.state = text(&status["state"]),
+            Kind::CronJob => {
+                // The Job of its latest run, and why a run was skipped.
+                s.state = text(&status["lastJob"]);
+                s.generation = o.metadata.generation;
+            }
             Kind::Build => s.state = text(&status["phase"]),
             Kind::Node => {
                 s.state = text(&status["state"]);
@@ -174,6 +181,17 @@ pub fn changes(
             }
             if a.update != b.update && !a.update.is_empty() {
                 out.push((format!("Rollout{}", reason(&a.update)), a.message.clone()));
+            }
+        }
+        Kind::CronJob => {
+            if a.generation > b.generation {
+                out.push(("Changed".into(), format!("generation {}", a.generation)));
+            }
+            if a.state != b.state && !a.state.is_empty() {
+                out.push(("Ran".into(), format!("Job {}", a.state)));
+            }
+            if a.message != b.message && !a.message.is_empty() {
+                out.push(("Skipped".into(), a.message.clone()));
             }
         }
         Kind::Job | Kind::Build => {
@@ -359,5 +377,25 @@ mod tests {
         );
         let c = Object::new(Kind::Config, "shop", "c", serde_json::json!({}));
         assert!(Summary::of(&c).is_none());
+    }
+
+    #[test]
+    fn a_cron_job_runs_and_skips() {
+        let mut cj = Object::new(Kind::CronJob, "shop", "nightly", serde_json::json!({}));
+        cj.status = serde_json::json!({ "lastSchedule": "2026-11-30T02:00:00Z" });
+        let first = Summary::of(&cj).unwrap();
+        cj.status["lastJob"] = "nightly-29400000".into();
+        let ran = Summary::of(&cj).unwrap();
+        assert_eq!(
+            reasons(changes(Kind::CronJob, Some(&first), Some(&ran))),
+            ["Ran: Job nightly-29400000"]
+        );
+        cj.status["message"] = "the namespace allows no more Jobs".into();
+        let skipped = Summary::of(&cj).unwrap();
+        assert_eq!(
+            reasons(changes(Kind::CronJob, Some(&ran), Some(&skipped))),
+            ["Skipped: the namespace allows no more Jobs"]
+        );
+        assert!(changes(Kind::CronJob, Some(&skipped), Some(&skipped)).is_empty());
     }
 }
