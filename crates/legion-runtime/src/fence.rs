@@ -43,8 +43,14 @@ pub fn monotonic_ms() -> u64 {
 }
 
 /// Renews the lease at `path`: answered until `until_ms` on the monotonic
-/// clock. Written aside and renamed, so a reader never sees half of it.
+/// clock. Written aside and renamed, so a reader never sees half of it. Its
+/// directory is made if missing: the daemon's run directory is made with
+/// the first pod, so a node's first heartbeats had no lease to write (the
+/// lab's adopt test read none, 2026-11-29).
 pub fn renew(path: &Path, until_ms: u64) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let aside = path.with_extension("new");
     std::fs::write(&aside, format!("{until_ms}\n"))?;
     std::fs::rename(&aside, path)
@@ -83,6 +89,10 @@ mod tests {
         // Unreadable is as none.
         std::fs::write(&lease, "garbage").unwrap();
         assert!(!expired(&lease, u64::MAX));
+        // Its directory not made yet: renewed all the same.
+        let deeper = dir.path().join("run/lease");
+        renew(&deeper, 7_000).unwrap();
+        assert_eq!(until(&deeper), Some(7_000));
     }
 
     #[test]
