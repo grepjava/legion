@@ -46,11 +46,11 @@
 
 </script>
 
-<svelte:head><title>{topic ? `${topic.title} · ` : ''}{t('Documentation')} · Legion</title></svelte:head>
+<svelte:head><title>{topic ? `${topic.title} · ` : ''}{t('Codex')} · Legion</title></svelte:head>
 
 <div class="docs-head">
   <nav class="crumbs" aria-label={t('Breadcrumb')}>
-    <a href="/docs">{t('Documentation')}</a>
+    <a href="/docs">{t('Codex')}</a>
     {#if topic && topic.id !== HOME}
       <span aria-hidden="true">›</span>
       <a href="/docs/{toc.find((s) => s.key === topic.section)?.topics[0]?.id ?? HOME}">{sectionTitle(topic.section)}</a>

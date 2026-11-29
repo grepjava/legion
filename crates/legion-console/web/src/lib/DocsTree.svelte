@@ -40,7 +40,7 @@
 
 <nav class="docs-tree" aria-label={t('Documentation contents')}>
   <a class="docs-home" href="/docs" class:here={here === HOME} aria-current={here === HOME ? 'page' : undefined}
-    >{t('Documentation')}</a
+    >{t('Codex')}</a
   >
   {#if failed}
     <p class="error">{failed}</p>
