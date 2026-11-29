@@ -8,6 +8,7 @@ import {
   BadgeCheck,
   Bell,
   BellRing,
+  BookOpen,
   Box,
   Boxes,
   Cable,
@@ -102,7 +103,8 @@ const pages: Record<string, IconComponent> = {
   '/audit': ScrollText,
   '/settings': Settings,
   '/clusters': Globe,
-  '/plugins': Puzzle
+  '/plugins': Puzzle,
+  '/docs': BookOpen
 };
 
 /** A workbench tab's icon, by what it shows. */
@@ -134,5 +136,6 @@ export function pageIcon(href: string): IconComponent {
   if (kind) return kindIcon(kind);
   const path = href.split(/[?#]/)[0];
   if (path.startsWith('/plugins/')) return Puzzle;
+  if (path.startsWith('/docs')) return BookOpen;
   return pages[path] ?? (href.startsWith('http') ? ExternalLink : Pin);
 }

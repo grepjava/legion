@@ -40,6 +40,7 @@
   import ResourceTree from '#lib/ResourceTree.svelte';
   import { kindIcon, pageIcon, type IconComponent } from '#lib/icons.ts';
   import {
+    BookOpen,
     CircleQuestionMark,
     GripVertical,
     MonitorCog,
@@ -114,11 +115,20 @@
   // `g` then a key for a page (CHORDS).
   let chordAt = 0;
   let helpOpen = $state(false);
+  // The documentation's topic for this page (the docs page finds it).
+  const helpHref = $derived(
+    page.url.pathname.startsWith('/docs') ? '/docs' : `/docs?for=${encodeURIComponent(page.url.pathname)}`
+  );
   function onGlobalKey(e: KeyboardEvent) {
     if (!session.me || page.url.pathname === '/login') return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       session.paletteOpen = !session.paletteOpen;
+      return;
+    }
+    if (e.key === 'F1') {
+      e.preventDefault();
+      goto(helpHref);
       return;
     }
     if (session.paletteOpen || helpOpen || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -523,7 +533,8 @@
         ]
       },
       { key: 'network', label: t('Network'), items: [pageItem('/network', t('Network')), ...kindsIn('network')] },
-      { key: 'config', label: t('Configuration and access'), items: kindsIn('config') }
+      { key: 'config', label: t('Configuration and access'), items: kindsIn('config') },
+      { key: 'help', label: t('Help'), items: [{ ...pageItem('/docs', t('Documentation')), prefix: true }] }
     ]
       .map((g) => ({ ...g, items: shown(g.items) }))
       .filter((g) => g.items.length);
@@ -691,6 +702,11 @@
         <Ico icon={session.theme === 'dark' ? Moon : session.theme === 'light' ? Sun : MonitorCog} size={18} />
         <span class="sr-only">{t('Color theme: {now}', { now: themeName(session.theme) })}</span>
       </button>
+
+      <a class="button sm" href={helpHref} aria-keyshortcuts="F1" title={t('Help on this page (F1)')}>
+        <Ico icon={BookOpen} size={18} />
+        <span class="sr-only">{t('Help on this page')}</span>
+      </a>
 
       <button
         type="button"

@@ -11,6 +11,7 @@
     { key: 's', to: '/stacks' },
     { key: 'd', to: '/deploy' },
     { key: 'y', to: '/apply' },
+    { key: 'h', to: '/docs' },
     { key: 'c', to: '/cluster', admin: true }
   ];
 </script>
@@ -41,6 +42,7 @@
     '/stacks': t('Stacks'),
     '/deploy': t('Deploy'),
     '/apply': t('Apply YAML'),
+    '/docs': t('Documentation'),
     '/cluster': t('Operations')
   });
 </script>
@@ -63,6 +65,8 @@
       <dd>{t('Jump to a page or object, or run an action')}</dd>
       <dt><kbd>?</kbd></dt>
       <dd>{t('These shortcuts')}</dd>
+      <dt><kbd>F1</kbd></dt>
+      <dd>{t("Help on this page, in the documentation")}</dd>
       <dt><kbd>/</kbd></dt>
       <dd>{t("The page's filter or search")}</dd>
       <dt><kbd>[</kbd></dt>
