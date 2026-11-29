@@ -25,7 +25,7 @@ The page has the inputs on one side and the objects on the other.
 | Field | What it is |
 |---|---|
 | **Stack** | The stack's name. Every object made is labelled `legion.stack: <stack>`. Required. |
-| **Namespace** | The namespace to deploy in. Empty: a namespace of the stack's name. |
+| **Namespace** | The namespace to deploy in. Empty: for the cluster admin, a namespace of the stack's name; for anyone else, the namespace chosen at the top, or the only one you may change. The hint beside the field says which. |
 | **Variables** | A field for each `${NAME}` the file uses, with its default as the placeholder. `(required)` marks one with no default. |
 | Compose file | The file. Paste it, or drop a file on it. |
 | **Save as a template** | **Name**, **In namespace** and **Save**: keeps the file as a template. |
@@ -54,7 +54,7 @@ For what each compose key becomes, see `docs/COMPOSE.md` in the Legion source.
 1. Open **Create** > **Import compose**.
 2. Paste the compose file in the editor, or drop it there.
 3. Type the **Stack** name, for example `site`.
-4. Leave **Namespace** empty to deploy into a namespace of the stack's name, or type another.
+4. Leave **Namespace** empty to deploy into the namespace its hint names, or type another.
 5. Fill in the **Variables**.
 6. Read the warnings and the objects.
 7. Choose **Show changes** to check with the server.
@@ -97,10 +97,10 @@ This file has one variable, `IMAGE`, with a default. It becomes a Service `web` 
 | What | Role needed |
 |---|---|
 | Convert and look at the objects | Any signed-in user |
-| **Show changes** and **Deploy** | `edit` or `admin` in the target namespace (the one typed, or the stack's name), or the cluster admin |
+| **Show changes** and **Deploy** | `edit` or `admin` in the target namespace (the one typed, or the one the empty field stands for), or the cluster admin |
 | **Save** a template | `edit` or `admin` in the namespace typed under **In namespace** |
 
-With **Namespace** empty, the target is a namespace named as the stack, where you may have no role. A user of one namespace should type that namespace in **Namespace**.
+With **Namespace** empty, a user deploys into the namespace they work in. Type another to deploy there.
 
 ## Troubleshooting
 

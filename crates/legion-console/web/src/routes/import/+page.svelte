@@ -8,7 +8,7 @@
   import { api, compose, templates, type ApplyResult, type ComposeVariable } from '#lib/api.ts';
   import Diff from '#lib/Diff.svelte';
   import { t } from '#lib/i18n.svelte.ts';
-  import { cannotWrite, session } from '#lib/session.svelte.ts';
+  import { cannotWrite, namespaces, session } from '#lib/session.svelte.ts';
   import { toYaml } from '#lib/yaml.ts';
 
   let text = $state('');
@@ -106,7 +106,18 @@
     return () => clearTimeout(timer);
   });
 
-  const target = $derived(namespace.trim() || stack.trim());
+  // Left empty, the stack's own namespace, as `legion stack deploy` makes
+  // it, for the cluster admin; for anyone else, the one they work in
+  // (chosen above, else their only one they may change): a user with a
+  // role in one namespace was sent to one named after the stack and
+  // refused.
+  const own = $derived.by(() => {
+    if (session.me?.all) return '';
+    if (session.namespace && !cannotWrite(session.namespace)) return session.namespace;
+    const mine = namespaces([]).filter((n) => !cannotWrite(n));
+    return mine.length === 1 ? mine[0] : '';
+  });
+  const target = $derived(namespace.trim() || own || stack.trim());
   const why = $derived(cannotWrite(target));
 
   async function run(dryRun: boolean) {
@@ -161,8 +172,9 @@
   <div class="side">
     <label>{t('Stack')} <input bind:value={stack} aria-label={t('Stack')} placeholder="site" /></label>
     <label
-      >{t('Namespace')} <span class="muted">{t("(empty: the stack's name)")}</span>
-      <input bind:value={namespace} aria-label={t('Namespace')} placeholder={stack} />
+      >{t('Namespace')}
+      <span class="muted">{own ? t('(empty: {namespace})', { namespace: own }) : t("(empty: the stack's name)")}</span>
+      <input bind:value={namespace} aria-label={t('Namespace')} placeholder={own || stack} />
     </label>
     {#if variables.length}
       <fieldset>
