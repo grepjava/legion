@@ -48,7 +48,7 @@ export interface Status {
   version: number;
   protocol: number;
   /** Each manager; a witness votes, runs no tasks and never leads. */
-  members: { id: string; addr: string; voter: boolean; witness?: boolean }[];
+  members: { id: string; addr: string; voter: boolean; witness?: boolean; name?: string }[];
   /** This manager is a witness. */
   witness?: boolean;
   /** The leader by name, empty if none or not known yet. */

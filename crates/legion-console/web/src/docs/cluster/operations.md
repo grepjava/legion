@@ -121,7 +121,7 @@ What is done where:
 | Prefer a manager as leader | Label its Node `legion.lead=true`. |
 | Add a manager or a witness | `legion join` on the new machine, with a manager token from this page. |
 | Remove a manager | Drain it, then **Delete** on its Node page. |
-| Remove a witness | `legion delete node NAME` from the CLI: a witness has no Node page. |
+| Remove a witness | **Remove** beside it on the Overview's **Managers** card, or `legion delete node NAME` from the CLI: a witness has no Node page. |
 | Find single points of failure | The [Availability](/availability) page, or `legion ha`. |
 
 ### Upgrading

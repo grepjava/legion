@@ -40,7 +40,7 @@ service legion start
 - A witness has no Node, so it is not on the Nodes page. The Overview's **Managers** tile marks it `witness`.
 - The managers open the connections to a witness; it opens none. So it may sit where it reaches no manager, such as a small server on the internet, as long as the managers reach it. Such a witness cannot serve clients: point the CLI, the console and agents at the full managers.
 - A cluster needs two managers that may lead. Three voters of which only one is a full manager survive losing the witness, but not that manager.
-- A witness whose machine is gone for good is removed by name: `legion delete node NAME`. Join its replacement first, so the cluster never drops to two voters.
+- A witness whose machine is gone for good is removed by name: **Remove** beside it on the Overview's **Managers** card, or `legion delete node NAME`. Join its replacement first, so the cluster never drops to two voters.
 
 ## Elections
 

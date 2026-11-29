@@ -46,7 +46,7 @@ Each card has a figure, a line saying what it means, and a link to where more is
 | Card | What it shows | Who sees it |
 |---|---|---|
 | **Nodes** | How many nodes are ready out of all of them, and the names of those not ready. Links to **All nodes**. | The cluster admin. |
-| **Managers** | **Leader elected** or **No leader**, how many managers there are, the Raft term and the store version, and each manager's address with tags: **leader**, **learner** (not yet voting), **witness** (votes, runs no Tasks, never leads). For the cluster admin it links to **Operations**. | Everyone. |
+| **Managers** | **Leader elected** or **No leader**, how many managers there are, the Raft term and the store version, and each manager's address with tags: **leader**, **learner** (not yet voting), **witness** (votes, runs no Tasks, never leads). For the cluster admin it links to **Operations**, and a witness has a **Remove** button: it asks for the witness's name typed, then takes it out of the managers, as `legion delete node NAME` does. | Everyone. |
 | **Availability** | How many single points of failure were found: risks, warnings, or **No single point of failure**, with the first finding. Links to **What and how to fix** on [Availability](/docs/observe/availability). | Everyone, once the check has answered. |
 | **Workloads** | How many Services there are, how many Tasks run, how many are in each other state, and how many Volumes. Red when a Task failed. Links to **Services**. | Everyone. |
 | **CPU** | For the cluster admin: the share of the nodes' CPU for Tasks that Tasks use now, in cores. For others: the CPU the Tasks you can see use, in percent of one CPU. | Everyone. |

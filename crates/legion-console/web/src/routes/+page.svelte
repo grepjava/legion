@@ -3,6 +3,8 @@
   // thing it has (nodes, managers, workloads, CPU, memory, storage, pool
   // I/O, network); their history over a range picked; each node's share used;
   // CARP addresses; tasks needing attention and those running; quotas.
+  import { ask } from '#lib/confirm.svelte.ts';
+  import { toast } from '#lib/toast.svelte.ts';
   import {
     alertHref,
     api,
@@ -228,6 +230,26 @@
   });
   const pct = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 100) : 0);
 
+  /** Takes a witness out of the cluster, as `legion delete node NAME`
+   * does: it has no Node, so no page of its own to do it from. */
+  async function removeWitness(name: string) {
+    if (
+      !(await ask(
+        t('Remove witness {name}? It leaves the managers: it votes no more and its certificate is refused. To come back it has to join again.', {
+          name
+        }),
+        { action: t('Remove'), danger: true, typed: name }
+      ))
+    )
+      return;
+    try {
+      await api.remove('Node', '', name);
+      toast(t('Witness {name} removed', { name }));
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+  }
+
   function dockLogs(task: LObject) {
     const ns = task.metadata.namespace ?? '';
     openWorkbench({
@@ -364,6 +386,10 @@
             {#if m.id === status.leader}<span class="tag">{t('leader')}</span>{/if}
             {#if !m.voter}<span class="tag">{t('learner')}</span>{/if}
             {#if m.witness}<span class="tag">{t('witness')}</span>{/if}
+            {#if m.witness && m.name && session.me?.all}
+              <!-- A witness has no Node to delete it from: here, by name. -->
+              <button type="button" class="sm danger" onclick={() => removeWitness(m.name!)}>{t('Remove')}</button>
+            {/if}
           </li>
         {/each}
       </ul>
