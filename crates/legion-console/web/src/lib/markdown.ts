@@ -16,7 +16,35 @@ export type Block =
   | { t: 'quote'; children: Block[] }
   | { t: 'ul' | 'ol'; items: Inline[][] }
   | { t: 'pre'; text: string }
+  | { t: 'table'; head: Inline[][]; align: Align[]; rows: Inline[][][] }
   | { t: 'hr' };
+
+export type Align = 'left' | 'center' | 'right' | '';
+
+/** A heading's anchor: its text in lower case, other than letters and
+ * digits made dashes. */
+export function slug(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/** An inline run's plain text, its marks dropped. */
+export function plain(xs: Inline[]): string {
+  return xs.map((x) => (x.t === 'text' || x.t === 'code' ? x.text : plain(x.children))).join('');
+}
+
+// A table row's cells: `| a | b |`, the outer bars optional, `\|` a bar
+// in a cell.
+const cells = (line: string) =>
+  line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/(?<!\\)\|$/, '')
+    .split(/(?<!\\)\|/)
+    .map((c) => c.trim().replace(/\\\|/g, '|'));
+const isDivider = (line: string) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(line);
 
 /** A link's target if it may be followed; null otherwise. */
 export function safeHref(href: string): string | null {
@@ -124,6 +152,21 @@ export function parse(source: string): Block[] {
       endPara();
       blocks.push({ t: 'hr' });
       i++;
+      continue;
+    }
+    if (line.includes('|') && i + 1 < lines.length && isDivider(lines[i + 1])) {
+      endPara();
+      const head = cells(line);
+      const align = cells(lines[i + 1]).map((c): Align =>
+        c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : c.startsWith(':') ? 'left' : ''
+      );
+      i += 2;
+      const rows: Inline[][][] = [];
+      while (i < lines.length && lines[i].includes('|') && !/^\s*$/.test(lines[i])) {
+        const row = cells(lines[i++]);
+        rows.push(head.map((_, c) => inline(row[c] ?? '')));
+      }
+      blocks.push({ t: 'table', head: head.map(inline), align, rows });
       continue;
     }
     if (/^\s*>/.test(line)) {
