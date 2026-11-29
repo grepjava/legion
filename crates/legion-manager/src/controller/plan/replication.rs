@@ -27,6 +27,10 @@ pub const FRESH: Duration = Duration::from_secs(15);
 const REPLICATES: u32 = 4;
 /// Positions and lag alone are written at most this often.
 const WRITE_EVERY: Duration = Duration::from_secs(30);
+/// How long the preferred primary must have been a healthy replica caught
+/// up with the primary before a switchover hands it back: a member back
+/// from a restart settles first, and one that flaps never takes over.
+pub const PREFERRED_SETTLE: Duration = Duration::from_secs(60);
 
 fn wall_ms() -> i64 {
     std::time::SystemTime::now()
@@ -172,6 +176,67 @@ pub(super) fn pass(
                 });
                 memory.unhealthy_since.remove(&uid);
             }
+        }
+    }
+
+    // The member the Service prefers as primary (`legion.primary`): once
+    // it has been a healthy replica, streaming and as far as the healthy
+    // primary for PREFERRED_SETTLE, a planned switchover hands it back, as
+    // `legion replication switchover --to` would.
+    let preferred = s
+        .object
+        .metadata
+        .labels
+        .get(legion_api::replication::LABEL_PRIMARY)
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|p| *p < n && Some(*p) != primary_ord);
+    let ready = preferred.filter(|p| {
+        let primary = primary_ord.and_then(status_of);
+        let replica = status_of(*p);
+        match (primary, replica) {
+            (Some(pr), Some(re)) => {
+                pr.role == Role::Primary
+                    && pr.healthy
+                    && re.role == Role::Replica
+                    && re.healthy
+                    && re.streaming
+                    && match (re.position, pr.position) {
+                        (Some(a), Some(b)) => a >= b,
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
+    });
+    match ready {
+        Some(p) if st.change.is_none() => {
+            let since = *memory
+                .preferred_ready_since
+                .entry(uid.clone())
+                .or_insert(now);
+            if now >= since + PREFERRED_SETTLE {
+                memory.preferred_ready_since.remove(&uid);
+                st.change = Some(Change {
+                    kind: ChangeKind::Switchover,
+                    from: st.primary.clone(),
+                    to: None,
+                    reason: format!(
+                        "{} is the preferred primary ({})",
+                        member(svc, p),
+                        legion_api::replication::LABEL_PRIMARY
+                    ),
+                    started: wall_ms(),
+                    force: false,
+                    fence: fence_of(primary_ord),
+                    target: Some(member(svc, p)),
+                });
+                memory.unhealthy_since.remove(&uid);
+            } else {
+                plan.wake_at(since + PREFERRED_SETTLE);
+            }
+        }
+        _ => {
+            memory.preferred_ready_since.remove(&uid);
         }
     }
 

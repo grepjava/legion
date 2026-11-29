@@ -5489,6 +5489,75 @@ fn a_switchover_promotes_the_member_asked_for_once_it_has_caught_up() {
     assert!(w.faults.is_empty(), "{:?}", w.faults);
 }
 
+/// A Service preferring a member as primary (`legion.primary`) gets it
+/// back by a planned switchover, once that member has been a healthy
+/// replica as far as the primary for PREFERRED_SETTLE; never while it is
+/// behind, and nothing more once it leads.
+#[test]
+fn a_preferred_primary_is_handed_back_once_it_has_caught_up_for_a_while() {
+    use legion_api::replication::{ChangeKind, LABEL_PRIMARY};
+    let mut w = World::new();
+    database(&mut w, DATABASE);
+    w.members_say(1, |_| 500, &[]);
+    w.settle();
+    assert_eq!(w.replication("pg").primary.as_deref(), Some("pg-0"));
+    let prefer = |w: &mut World, ordinal: &str| {
+        let s = w
+            .services
+            .iter_mut()
+            .find(|s| s.object.metadata.name == "pg")
+            .unwrap();
+        s.object
+            .metadata
+            .labels
+            .insert(LABEL_PRIMARY.to_owned(), ordinal.to_owned());
+    };
+    prefer(&mut w, "1");
+
+    // Behind the primary: never handed over, however long.
+    for _ in 0..3 {
+        w.members_say(1, |i| if i == 1 { 400 } else { 500 }, &[]);
+        w.settle();
+        w.advance(60);
+    }
+    w.members_say(1, |i| if i == 1 { 400 } else { 500 }, &[]);
+    w.settle();
+    assert!(w.replication("pg").change.is_none());
+
+    // Caught up: not at once, but once settled.
+    w.members_say(1, |_| 500, &[]);
+    w.settle();
+    assert!(
+        w.replication("pg").change.is_none(),
+        "not before it settled"
+    );
+    w.advance(61);
+    w.members_say(1, |_| 500, &[]);
+    w.settle();
+    let st = w.replication("pg");
+    let c = st
+        .change
+        .as_ref()
+        .expect("a switchover to the preferred member");
+    assert_eq!(c.kind, ChangeKind::Switchover);
+    assert_eq!(c.target.as_deref(), Some("pg-1"));
+    assert!(c.reason.contains("preferred"), "{}", c.reason);
+
+    // It takes over; preferred and leading, nothing more is asked.
+    w.members_say(1, |_| 500, &[0]);
+    w.settle();
+    assert_eq!(w.replication("pg").primary.as_deref(), Some("pg-1"));
+    w.members_say(2, |_| 600, &[]);
+    w.settle();
+    w.advance(120);
+    w.members_say(2, |_| 600, &[]);
+    w.settle();
+    let st = w.replication("pg");
+    assert!(st.change.is_none());
+    assert_eq!(st.primary.as_deref(), Some("pg-1"));
+    assert!(w.faults.is_empty(), "{:?}", w.faults);
+}
+
 /// A member's task carries its role from the moment it is made, as its
 /// agent may start it before the next pass; a node too old to read it gets
 /// none.

@@ -16,6 +16,14 @@ use crate::volume::Failover;
 pub const PLUGIN_DIR: &str = "/usr/local/libexec/legion/replication";
 pub const PLUGIN_MOUNT: &str = "/.legion/replication";
 
+/// Label of a replicated Service naming, by ordinal, the member it prefers
+/// as primary (`legion.primary: "0"`). Once that member has been a
+/// healthy replica, streaming and caught up with the primary, for a while,
+/// the leader starts a switchover back to it: after a failover the primary
+/// returns to the machine meant for it. A label, which managers before
+/// ignore, so setting it never breaks a rolling upgrade.
+pub const LABEL_PRIMARY: &str = "legion.primary";
+
 /// The Service's `replication`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

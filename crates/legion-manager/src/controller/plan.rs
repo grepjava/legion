@@ -209,6 +209,10 @@ pub struct Memory {
     pub unhealthy_since: BTreeMap<String, Instant>,
     /// When each replicated Service's status (by uid) was last written.
     pub replication_written: BTreeMap<String, Instant>,
+    /// Since when each replicated Service's preferred primary (by uid,
+    /// `legion.primary`) has been a healthy replica caught up with the
+    /// primary it does not replace yet.
+    pub preferred_ready_since: BTreeMap<String, Instant>,
 }
 
 #[derive(Debug, Default)]
