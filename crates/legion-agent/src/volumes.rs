@@ -737,6 +737,24 @@ pub(crate) async fn keep_quotas<C: Control>(
     }
 }
 
+/// Mounts `dataset`. A root with no mountpoint of its own (`mountpoint=none`,
+/// as one made only to hold others) leaves nothing to inherit, which can't
+/// be mounted: it goes where ZFS would put a dataset by default. Every
+/// mount of a Volume goes through here: one received from another node (a
+/// move, a restore) inherits as one made here does, and failed alike
+/// (seen 2026-11-29: a move's switch-over stuck on "no mountpoint set").
+pub(crate) fn mount(sys: &dyn Sys, dataset: &str) -> Result<(), String> {
+    let listed = sys.zfs_list(dataset).map_err(|e| e.to_string())?;
+    if listed
+        .iter()
+        .any(|d| d.name == dataset && d.mountpoint.is_none())
+    {
+        sys.zfs_set(dataset, "mountpoint", &format!("/{dataset}"))
+            .map_err(|e| e.to_string())?;
+    }
+    sys.zfs_mount(dataset).map_err(|e| e.to_string())
+}
+
 /// Creates the dataset if needed, keeps its quota in line with the spec and
 /// returns where it is mounted.
 pub(crate) fn zfs(sys: &dyn Sys, dataset: &str, spec: &VolumeSpec) -> Result<String, String> {
@@ -746,19 +764,9 @@ pub(crate) fn zfs(sys: &dyn Sys, dataset: &str, spec: &VolumeSpec) -> Result<Str
         None => &[],
     };
     sys.zfs_create(dataset, props).map_err(|e| e.to_string())?;
-    // A root with no mountpoint of its own leaves nothing to inherit, which
-    // can't be mounted: it goes where ZFS would put a dataset by default.
-    let listed = sys.zfs_list(dataset).map_err(|e| e.to_string())?;
-    if listed
-        .iter()
-        .any(|d| d.name == dataset && d.mountpoint.is_none())
-    {
-        sys.zfs_set(dataset, "mountpoint", &format!("/{dataset}"))
-            .map_err(|e| e.to_string())?;
-    }
     keep_quota(sys, dataset, spec)?;
     // One received from another node may not be mounted yet.
-    sys.zfs_mount(dataset).map_err(|e| e.to_string())?;
+    mount(sys, dataset)?;
     // A move's two snapshots: the move is over, the Volume being used
     // here (received, or kept by a move given up). Only a full copy's is
     // one still under way.
@@ -845,6 +853,25 @@ mod tests {
         assert_eq!(
             zfs(&sys, &dataset, &spec).unwrap(),
             "/tank/legion/volumes/shop/db"
+        );
+    }
+
+    /// A dataset received from another node (a move's switch-over, a
+    /// restore) under a root with no mountpoint: mounted where ZFS would
+    /// put it, as one made here is.
+    #[test]
+    fn a_received_volume_under_a_root_with_no_mountpoint_mounts() {
+        let sys = legion_sys::FakeSys::new();
+        sys.zfs_create("tank/legion", &[("mountpoint", "none")])
+            .unwrap();
+        let dataset = dataset("tank/legion", "shop", "db");
+        sys.zfs_create(&dataset, &[]).unwrap();
+        mount(&sys, &dataset).unwrap();
+        let listed = sys.zfs_list(&dataset).unwrap();
+        let d = listed.iter().find(|d| d.name == dataset).unwrap();
+        assert_eq!(
+            d.mountpoint.as_deref(),
+            Some("/tank/legion/volumes/shop/db")
         );
     }
 

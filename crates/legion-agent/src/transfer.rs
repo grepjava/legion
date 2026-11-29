@@ -286,7 +286,7 @@ pub(crate) fn restore(
                 .map_err(|e| e.to_string())?;
         }
     }
-    sys.zfs_mount(ds).map_err(|e| e.to_string())
+    crate::volumes::mount(sys, ds)
 }
 
 /// Snapshots dataset `ds` and writes it to `out`: all of it, or with
@@ -369,7 +369,7 @@ fn take(
     .map_err(|e| e.to_string())?;
     if last {
         let _guard = lock.blocking_lock();
-        sys.zfs_mount(ds).map_err(|e| e.to_string())?;
+        crate::volumes::mount(sys, ds)?;
     }
     Ok(())
 }
@@ -797,7 +797,7 @@ fn snapshot_op(
         "rollback" => {
             sys.zfs_rollback(&format!("{ds}@{name}"))
                 .map_err(|e| e.to_string())?;
-            sys.zfs_mount(ds).map_err(|e| e.to_string())?;
+            crate::volumes::mount(sys, ds)?;
         }
         "delete" => sys
             .zfs_destroy(&format!("{ds}@{name}"), false)
