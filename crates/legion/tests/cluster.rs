@@ -277,11 +277,23 @@ fn app_updates_and_survives_losing_a_node() {
                 &["alerts"],
             ] {
                 let out = lab.legion(args, &[]);
-                eprintln!("=== legion {}
-{}{}", args.join(" "), text(&out.stdout), text(&out.stderr));
+                eprintln!(
+                    "=== legion {}\n{}{}",
+                    args.join(" "),
+                    text(&out.stdout),
+                    text(&out.stderr)
+                );
             }
             lab.daemon_logs(
-                &["WARN", "ERROR", "readiness", "pf", "probe", "majority", "down"],
+                &[
+                    "WARN",
+                    "ERROR",
+                    "readiness",
+                    "pf",
+                    "probe",
+                    "majority",
+                    "down",
+                ],
                 80,
             );
             for t in lab.list("tasks", "shop") {
