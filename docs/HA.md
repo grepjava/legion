@@ -129,6 +129,23 @@ new leader counts nodes' silence from when it took over, and running tasks
 carry on. A witness can't be named; the leader comes back as a follower,
 able to lead again later.
 
+**A preferred leader.** Leadership otherwise stays wherever the last
+election left it: after the machine meant to lead restarts (a deploy, a
+reboot), another manager leads for good. Label that manager's node
+
+```sh
+legion node label ryzen legion.lead=true
+```
+
+and the leader, not preferred itself, hands leadership to it as `legion
+node lead` does, once it has been ready, voting and caught up with the log
+for a minute (checked every 15 s; a failed handover is tried again after
+5 minutes). So a manager back from a restart settles first, and one that
+comes and goes never takes over. Of several preferred managers, the first
+by name that is ready. A witness never leads, labelled or not. A label,
+which managers from before ignore, so setting it never breaks a rolling
+upgrade.
+
 **Demoting or removing a manager** is checked first, as a drain is: the
 console's confirmation and `legion node demote` (`--dry-run` to only
 look) say what it leaves the managers with: an election if it leads (about
@@ -190,7 +207,10 @@ A ZFS Volume's data is on the node that holds it. If that node is lost:
   does.
 - **A database** is better replicated by itself: a primary and a replica,
   each a stateful service with its own Volume on its own node, with no
-  copy lost.
+  copy lost. After a failover the primary stays where it went; label the
+  Service `legion.primary: "0"` (the ordinal of the member meant to lead)
+  and, once that member has been a healthy replica, streaming and as far as
+  the primary for a minute, a planned switchover hands it back.
 
 NFS and iSCSI Volumes live off the nodes, as available as what serves
 them.

@@ -1862,6 +1862,14 @@ How it was built, where it differs from the outline below:
   update just replaced) is waited for, not passed over. With no other
   member running, the primary is stopped as before. A rolling update takes the primary's slot last.
   Eviction by a `NoExecute` taint stays immediate.
+- **A preferred primary** (2026-11-29): a replicated Service labelled
+  `legion.primary: "<ordinal>"` gets that member back as primary. Once it
+  has been a healthy replica, streaming and as far as the healthy primary
+  for `PREFERRED_SETTLE` (60 s, `Memory.preferred_ready_since`; a new
+  leader counts anew), the replication pass starts a planned switchover to
+  it, as `legion replication switchover --to` would; never while it is
+  behind. A label, not a field: managers from before ignore it. The
+  managers' own counterpart is the node label `legion.lead` (HA.md).
 - **The console** has the Replication tab, alerts and metrics described
   below; the stalled alert is a change of primary under way over 3
   minutes, as a failed failover keeps waiting rather than giving up.
