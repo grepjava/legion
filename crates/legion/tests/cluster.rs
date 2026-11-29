@@ -259,11 +259,32 @@ fn app_updates_and_survives_losing_a_node() {
         assert!(out.status.success(), "{}", text(&out.stderr));
     }
     wait("n3 down", 120, || lab.node_state("n3") == "down");
-    wait("the app back on n1 and n2", 300, || {
+    let back = || {
         lab.app_ready()
             && !lab.placed("shop", "web").contains(&"n3".to_owned())
             && !lab.placed("shop", "api").contains(&"n3".to_owned())
-    });
+    };
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while !back() {
+        if Instant::now() >= deadline {
+            // What the cluster says, to tell why: the nodes, the services'
+            // counts, the tasks and Raft, and what the daemons logged.
+            for args in [
+                &["list", "nodes"][..],
+                &["list", "services", "-n", "shop"],
+                &["list", "tasks", "-n", "shop"],
+                &["status"],
+                &["alerts"],
+            ] {
+                let out = lab.legion(args, &[]);
+                eprintln!("=== legion {}
+{}{}", args.join(" "), text(&out.stdout), text(&out.stderr));
+            }
+            lab.daemon_logs(&["WARN", "ERROR", "leader", "elect", "down", "majority"], 60);
+            panic!("timed out waiting for the app back on n1 and n2");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
     let recovered = Instant::now();
     std::thread::sleep(Duration::from_secs(10));
     let results = load.finish();
