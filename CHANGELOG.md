@@ -316,6 +316,26 @@ members are told their role only on nodes that read it.
 - **Deleting a Namespace says what it does**: its settings go, what is in
   it stays. **Import** deploys into the user's own namespace when none is
   typed.
+- **The Codex**: the documentation in the side bar's Codex tab, beside
+  Pages, Namespaces and Nodes; one help button in the top bar (this page's
+  topic, F1; the keyboard's shortcuts; the Codex), which opens the page's
+  topic (it opened the Codex's home).
+- **The command palette lists every page**, each with what it is for and
+  its `g` chord.
+- **Reach is followed**: the Network page's matrix and Topology's rules
+  are read again as Services, Jobs, NetworkPolicies and Namespaces change.
+  A Job is a source of its own (`legion reach` writes it `job/NAME`).
+- **A CronJob's page lists its runs and has Events** (Ran, Skipped).
+- **A witness can be removed from the console**, on the Overview's
+  Managers card.
+- **A Volume's move shows on its page**, and snapshots, backups and moves
+  are offered only for Volumes the managers take them for. A Route's
+  details give its path, port, TLS and certificate.
+- **Bulk delete of Volumes, Namespaces and Nodes asks for their names**,
+  not their count.
+- With **All I can see**, Topology and Network show a namespace that has
+  Services (the cluster admin always got `default`); a click on a Service
+  in Topology shows it in the side panel.
 - **`legion console login`'s link names the console as a browser reaches
   it,** said by the manager asked: single sign-on's `consoleUrl` when set,
   else the name on `--console-cert`, else the address it listens on, its
