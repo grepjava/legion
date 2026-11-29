@@ -3295,6 +3295,9 @@ impl ApiService {
         let m = self.store.raft.metrics().borrow().clone();
         let membership = m.membership_config.membership();
         let witnesses = crate::managers::witnesses(&self.store).unwrap_or_default();
+        // Each by name too: a witness has no Node, so the console had no
+        // name to remove one by.
+        let names = crate::managers::names(&self.store).unwrap_or_default();
         let members = membership
             .nodes()
             .map(|(id, node)| pb::Member {
@@ -3302,6 +3305,11 @@ impl ApiService {
                 addr: node.addr.clone(),
                 voter: membership.voter_ids().any(|v| v == *id),
                 witness: witnesses.contains(id) || (*id == self.id && self.witness),
+                name: if *id == self.id {
+                    self.name.clone()
+                } else {
+                    names.get(id).cloned().unwrap_or_default()
+                },
             })
             .collect();
         Ok(StatusResponse {

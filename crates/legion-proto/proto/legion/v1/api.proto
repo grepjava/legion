@@ -1218,4 +1218,6 @@ message Member {
   bool voter = 3;
   // A witness, as it said when the leader learned its name.
   bool witness = 4;
+  // Its name, as `legion delete node` takes it; empty if not learned yet.
+  string name = 5;
 }

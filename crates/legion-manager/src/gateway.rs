@@ -817,7 +817,7 @@ fn status_json(s: &pb::StatusResponse) -> serde_json::Value {
         .iter()
         .map(|m| {
             serde_json::json!({
-                "id": m.id.to_string(), "addr": m.addr, "voter": m.voter, "witness": m.witness,
+                "id": m.id.to_string(), "addr": m.addr, "voter": m.voter, "witness": m.witness, "name": m.name,
             })
         })
         .collect();
