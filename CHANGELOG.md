@@ -120,6 +120,13 @@ members are told their role only on nodes that read it.
 
 ### High availability
 
+- **A preferred leader and a preferred primary.** Label a manager's node
+  `legion.lead=true` and the leader hands leadership to it once it has been
+  ready and caught up for a minute: after a restart of the machine meant to
+  lead, it leads again. Label a replicated Service `legion.primary: "0"`
+  and, once that member has been a healthy replica as far as the primary
+  for a minute, a planned switchover makes it primary again after a
+  failover. Labels, so managers from before ignore them.
 - **Tolerant of a stalling network.** A node is `down` after 40 s of
   silence (20 heartbeats; 16 s before) and `suspect` after 10 s (6 s), and
   its agent stops its pods that must not run twice by the leader's count,
