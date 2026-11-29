@@ -472,6 +472,15 @@ pub(super) fn pass(
         if plan.actions.iter().any(|a| a.key() == key) {
             continue;
         }
+        // Made before the Service replicated: its container has no plugin
+        // mounted and its data was never prepared, so told its role in
+        // place it could never answer (seen 2026-11-29: a database made
+        // replicated stayed forming until stopped and started by hand).
+        // Stopped: its replacement is made a member, told its role at once.
+        if t.spec.replication.is_none() && t.status.state == TaskState::Running {
+            plan.actions.push(stop(t));
+            continue;
+        }
         let mut o = t.object.clone();
         o.spec["replication"] = serde_json::to_value(&want).expect("serialises");
         plan.actions

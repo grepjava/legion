@@ -5489,6 +5489,45 @@ fn a_switchover_promotes_the_member_asked_for_once_it_has_caught_up() {
     assert!(w.faults.is_empty(), "{:?}", w.faults);
 }
 
+/// A stateful Service made replicated while it runs: its task from before
+/// has no plugin mounted and was never prepared, so it is replaced, not
+/// told its role in place, and every member then runs as one.
+#[test]
+fn a_service_made_replicated_replaces_its_task_from_before() {
+    let mut w = World::new();
+    database(
+        &mut w,
+        &DATABASE.replace("replicas: 3", "replicas: 1").replace(
+            "replication: { plugin: postgres, failoverAfter: 10s }\n",
+            "",
+        ),
+    );
+    let before: Vec<String> = w
+        .tasks
+        .iter()
+        .filter(|t| active_running(t))
+        .map(|t| t.object.metadata.name.clone())
+        .collect();
+    assert_eq!(before.len(), 1);
+    assert!(w.tasks.iter().all(|t| t.spec.replication.is_none()));
+
+    w.service("pg", &DATABASE.replace("replicas: 3", "replicas: 2"));
+    w.settle();
+    let members: Vec<&Task> = w.tasks.iter().filter(|t| active_running(t)).collect();
+    assert_eq!(members.len(), 2, "{:?}", w.running());
+    assert!(
+        members.iter().all(|t| t.spec.replication.is_some()),
+        "every member runs as one"
+    );
+    assert!(
+        !members
+            .iter()
+            .any(|t| before.contains(&t.object.metadata.name)),
+        "the task from before was replaced"
+    );
+    assert_eq!(w.roles("pg").get(&0).map(String::as_str), Some("primary"));
+}
+
 /// A Service preferring a member as primary (`legion.primary`) gets it
 /// back by a planned switchover, once that member has been a healthy
 /// replica as far as the primary for PREFERRED_SETTLE; never while it is
