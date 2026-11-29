@@ -14,7 +14,13 @@
   const byId = new Map(topics.map((tp) => [tp.id, tp]));
   const sectionTitle = (key: string) => toc.find((s) => s.key === key)?.title ?? key;
 
-  const id = $derived(page.params.topic?.replace(/\/+$/, '') || HOME);
+  // The help button and F1 come with `?for=/the/page`: that page's topic,
+  // shown as it is. A redirect to it was undone by the console writing the
+  // namespace into the address just after, which left the Codex's home.
+  const forPath = $derived(page.url.searchParams.get('for'));
+  const forTopic = $derived(forPath === null ? null : topicFor(topics, forPath));
+  const notFound = $derived(forPath !== null && !forTopic ? forPath : '');
+  const id = $derived(forTopic?.id ?? (page.params.topic?.replace(/\/+$/, '') || HOME));
   const topic = $derived(byId.get(id) ?? null);
   const query = $derived(page.url.searchParams.get('q') ?? '');
   const hits = $derived(search(topics, query));
@@ -24,15 +30,6 @@
   // The console pages it documents that can be opened as they are.
   const opens = $derived((topic?.pages ?? []).filter((p) => !p.includes('*')));
 
-  // The help button: the topic for the page it was pressed on.
-  const forPath = $derived(page.url.searchParams.get('for'));
-  let notFound = $state('');
-  $effect(() => {
-    if (forPath === null) return;
-    const found = topicFor(topics, forPath);
-    notFound = found ? '' : forPath;
-    goto(`/docs/${found?.id ?? HOME}`, { replaceState: true });
-  });
 
   let typed = $state('');
   $effect(() => {
