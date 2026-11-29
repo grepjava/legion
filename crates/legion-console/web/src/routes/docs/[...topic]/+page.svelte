@@ -1,7 +1,7 @@
 <script lang="ts">
   // The console's documentation, as an information centre: the contents
-  // down the left, the topic in the middle with what is on it to the
-  // right, a search across every topic above. `?for=/path` opens the
+  // in the side bar's Docs tab (lib/DocsTree.svelte), the topic with what
+  // is on it to its right, a search across every topic above. `?for=/path` opens the
   // topic for a console page (the top bar's help button), `?q=` searches.
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
@@ -44,12 +44,6 @@
     goto(q ? `/docs/${id}?q=${encodeURIComponent(q)}` : `/docs/${id}`);
   }
 
-  // Sections the reader closed; the current topic's stays open.
-  let closed: string[] = $state([]);
-  const toggle = (key: string, e: Event) => {
-    const open = (e.currentTarget as HTMLDetailsElement).open;
-    closed = open ? closed.filter((k) => k !== key) : [...new Set([...closed, key])];
-  };
 </script>
 
 <svelte:head><title>{topic ? `${topic.title} · ` : ''}{t('Documentation')} · Legion</title></svelte:head>
@@ -71,22 +65,6 @@
 </div>
 
 <div class="docs">
-  <nav class="docs-toc" aria-label={t('Contents')}>
-    {#each toc as s (s.key)}
-      <details open={!closed.includes(s.key) || s.key === topic?.section} ontoggle={(e) => toggle(s.key, e)}>
-        <summary>{s.title}</summary>
-        <ul>
-          {#each s.topics as tp (tp.id)}
-            <li>
-              <a href="/docs/{tp.id}" class:here={tp.id === topic?.id} aria-current={tp.id === topic?.id ? 'page' : undefined}
-                >{tp.title}</a
-              >
-            </li>
-          {/each}
-        </ul>
-      </details>
-    {/each}
-  </nav>
 
   <article class="docs-body">
     {#if notFound}
@@ -179,11 +157,10 @@
   }
   .docs {
     display: grid;
-    grid-template-columns: 15rem minmax(0, 1fr) 13rem;
+    grid-template-columns: minmax(0, 1fr) 13rem;
     gap: 1.5rem;
     align-items: start;
   }
-  .docs-toc,
   .docs-on {
     position: sticky;
     top: 4rem;
@@ -191,37 +168,11 @@
     overflow-y: auto;
     font-size: 0.88rem;
   }
-  .docs-toc summary {
-    cursor: pointer;
-    font-weight: 600;
-    padding: 0.3rem 0;
-  }
-  .docs-toc ul,
   .docs-on ul,
   .hits {
     list-style: none;
     margin: 0;
     padding: 0;
-  }
-  .docs-toc ul {
-    margin: 0 0 0.4rem 0.5rem;
-    border-left: 1px solid var(--line);
-  }
-  .docs-toc a {
-    display: block;
-    padding: 0.18rem 0.6rem;
-    color: inherit;
-    text-decoration: none;
-    border-left: 2px solid transparent;
-    margin-left: -1px;
-  }
-  .docs-toc a:hover {
-    color: var(--primary);
-  }
-  .docs-toc a.here {
-    color: var(--primary);
-    border-left-color: var(--primary);
-    font-weight: 600;
   }
   .docs-on li {
     padding: 0.15rem 0;
@@ -274,21 +225,12 @@
     font-size: 0.82rem;
     margin-left: 0.4rem;
   }
-  @media (max-width: 1200px) {
-    .docs {
-      grid-template-columns: 14rem minmax(0, 1fr);
-    }
-    .docs-on {
-      display: none;
-    }
-  }
-  @media (max-width: 760px) {
+  @media (max-width: 1100px) {
     .docs {
       grid-template-columns: minmax(0, 1fr);
     }
-    .docs-toc {
-      position: static;
-      max-height: none;
+    .docs-on {
+      display: none;
     }
   }
 </style>

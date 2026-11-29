@@ -38,6 +38,7 @@
   import Ico from '#lib/Ico.svelte';
   import { drafts } from '#lib/drafts.svelte.ts';
   import ResourceTree from '#lib/ResourceTree.svelte';
+  import DocsTree from '#lib/DocsTree.svelte';
   import { kindIcon, pageIcon, type IconComponent } from '#lib/icons.ts';
   import {
     BookOpen,
@@ -202,6 +203,24 @@
   beforeNavigate(({ from }) => {
     if (from && mainCol) scrolls.set(from.url.href, mainCol.scrollTop);
   });
+  // The documentation's pages show its contents in the side bar, in its
+  // Docs tab, and leaving them puts back the tab that was showing.
+  let treeBeforeDocs: TreeMode | null = null;
+  // On going in or out only: a tab chosen meanwhile stays chosen.
+  const inDocs = $derived(page.url.pathname.startsWith('/docs'));
+  $effect(() => {
+    const going = inDocs;
+    untrack(() => {
+      if (going && prefs.tree !== 'docs') {
+        treeBeforeDocs = prefs.tree;
+        setTree('docs');
+      } else if (!going && treeBeforeDocs && prefs.tree === 'docs') {
+        setTree(treeBeforeDocs);
+        treeBeforeDocs = null;
+      }
+    });
+  });
+
   afterNavigate(({ type, to }) => {
     narrowOpen = false;
     const top = (type === 'popstate' && to && scrolls.get(to.url.href)) || 0;
@@ -731,7 +750,7 @@
           aria-label={t('Filter menu')}
         />
         <div class="tree-switch" role="radiogroup" aria-label={t('The side bar shows')}>
-          {#each [{ id: 'pages', label: t('Pages') }, { id: 'namespace', label: t('Namespaces') }, ...(session.me.all ? [{ id: 'node', label: t('Nodes') }] : [])] as m (m.id)}
+          {#each [{ id: 'pages', label: t('Pages') }, { id: 'namespace', label: t('Namespaces') }, ...(session.me.all ? [{ id: 'node', label: t('Nodes') }] : []), { id: 'docs', label: t('Docs') }] as m (m.id)}
             <button
               type="button"
               role="radio"
@@ -741,7 +760,9 @@
             >
           {/each}
         </div>
-        {#if prefs.tree !== 'pages' && (prefs.tree !== 'node' || session.me.all)}
+        {#if prefs.tree === 'docs'}
+          <DocsTree filter={navQuery} />
+        {:else if prefs.tree !== 'pages' && (prefs.tree !== 'node' || session.me.all)}
           <ResourceTree mode={prefs.tree === 'node' ? 'node' : 'namespace'} filter={navQuery} />
         {:else}
         <nav aria-label={t('Console')}>

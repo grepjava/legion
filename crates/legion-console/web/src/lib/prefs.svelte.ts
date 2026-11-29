@@ -19,9 +19,9 @@ const KEYS = {
   treeOpen: 'legion.tree-open'
 } as const;
 
-/** What the side bar shows: its pages, or the cluster's objects as a tree
- * by namespace or by node. */
-export type TreeMode = 'pages' | 'namespace' | 'node';
+/** What the side bar shows: its pages, the cluster's objects as a tree
+ * by namespace or by node, or the documentation's contents. */
+export type TreeMode = 'pages' | 'namespace' | 'node' | 'docs';
 
 /** How many pages the recent list keeps. */
 export const RECENT_MAX = 8;
@@ -54,7 +54,7 @@ const isRefs = (v: unknown): v is PageRef[] =>
 const isStrings = (v: unknown): v is string[] =>
   Array.isArray(v) && v.every((x) => typeof x === 'string');
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
-const isMode = (v: unknown): v is TreeMode => v === 'pages' || v === 'namespace' || v === 'node';
+const isMode = (v: unknown): v is TreeMode => v === 'pages' || v === 'namespace' || v === 'node' || v === 'docs';
 
 const hasStorage = typeof localStorage !== 'undefined';
 
