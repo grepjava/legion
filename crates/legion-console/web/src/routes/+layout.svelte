@@ -7,6 +7,7 @@
   import {
     api,
     consoleSettings,
+    follow,
     followActivity,
     followAlerts,
     followStatus,
@@ -92,16 +93,50 @@
           .catch(() => {
             session.plugins = [];
           });
-        if (session.me.all) {
-          const ns = await api.list('Namespace');
-          adminNamespaces = ns.objects.map((o) => o.metadata.name).sort();
-        }
       } catch {
         // Not signed in: whenSignedOut took the user to sign in.
       } finally {
         ready = true;
       }
     })();
+  });
+
+  // The admin's namespaces, followed: one made after sign-in was missing
+  // from the picker until a reload.
+  $effect(() => {
+    if (!session.me?.all) return;
+    return follow(
+      'Namespace',
+      '',
+      (all) => (adminNamespaces = all.map((o) => o.metadata.name).sort()),
+      () => {}
+    );
+  });
+
+  // Who the user is and their roles, read again when the tab comes back
+  // into view and every minute: a role a new RoleBinding gives reached an
+  // open console only after a reload. (A role taken away ends its watches
+  // at once, saying so.)
+  $effect(() => {
+    if (!session.me) return;
+    const again = () => {
+      if (document.visibilityState !== 'visible') return;
+      api
+        .me()
+        .then((me) => {
+          const was = session.me;
+          if (!was) return;
+          if (JSON.stringify([me.all, me.namespaces, me.role]) !== JSON.stringify([was.all, was.namespaces, was.role]))
+            session.me = { ...was, all: me.all, namespaces: me.namespaces, role: me.role };
+        })
+        .catch(() => {});
+    };
+    const every = setInterval(again, 60_000);
+    document.addEventListener('visibilitychange', again);
+    return () => {
+      clearInterval(every);
+      document.removeEventListener('visibilitychange', again);
+    };
   });
 
   // Raft's leader, term and store version for the top bar, as they
