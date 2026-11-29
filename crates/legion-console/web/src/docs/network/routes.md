@@ -1,0 +1,132 @@
+---
+title: Routes
+summary: List and inspect the Routes that send HTTP and HTTPS requests for a host and path to a Service.
+pages: /k/Route, /k/Route/*
+order: 20
+related: network/network, network/network-policies, apps/services, config/secrets, observe/topology, create/apply
+---
+A **Route** sends HTTP requests for a host and a path to a Service of its namespace. Every node started with `--ingress-listen` runs a proxy that serves the Routes. With `--ingress-tls-listen`, it serves HTTPS too.
+
+A Route has these fields:
+
+| Field | What it does |
+|---|---|
+| `host` | The request's host, in lower case, without a port. `*.example.org` matches any one label in front of `example.org`. |
+| `path` | A path prefix of whole segments, `/` by default. `/shop` matches `/shop` and `/shop/cart`, not `/shopping`. |
+| `service` | A Service of the Route's namespace. |
+| `port` | The Service's port. Needed when the Service has more than one TCP port. |
+| `tls.secret` | A Secret of the namespace holding the certificate chain and private key in PEM, for HTTPS. |
+| `tls.acme` | Have the leader get and renew the certificate from an ACME authority (Let's Encrypt by default), validated over HTTP on port 80. |
+
+A request goes to the Route that matches its host with the longest path. An exact host wins over a wildcard. The proxy then sends it to the Service's ready tasks in turn. The backend sees the client in `X-Forwarded-For`.
+
+## Opening it
+
+- In the side bar, choose **Network**, then **Routes**.
+- On the [Topology](/topology) page, open a Route's menu and choose **Open**.
+
+The list is at `/k/Route`. A Route's page is at `/k/Route/<namespace>/<name>`.
+
+## What it shows
+
+### The list
+
+| Column | What it shows |
+|---|---|
+| **Name** | The Route's name, linked to its page. |
+| **Namespace** | Its namespace. |
+| **Host** | The host it serves. |
+| **Service** | The Service it sends requests to. |
+| **TLS** | **yes** when it serves HTTPS, else `—`. |
+
+The filter takes words, which match names, and labels as `key=value`, `key!=value` or `!key`. The count beside it reads "n of total, live": the list updates as Routes change. Click a heading to sort. Open a row with its arrow to see what happened to it **Lately**. Tick rows to delete several at once.
+
+### A Route's page
+
+The **Details** tab shows notes on the Route, then **Host**, **Service**, **TLS**, **Version**, **UID** and **Labels**. You can add and remove labels there.
+
+The **YAML** tab shows the whole Route, including its `path` and `port`. For a Route with `tls.acme`, its `status.acme` says when the certificate expires (`notAfter`), or why the last order failed (`error`) and when the next try is (`retryAt`).
+
+**Edit YAML** opens the Route in [Apply YAML](/docs/create/apply). **Delete** deletes it.
+
+A Service's page lists its Routes as links under **Open**, as `http://host/path`, or `https://` for a Route with TLS.
+
+## Tasks
+
+### How to create a Route
+
+1. On the empty list, choose **Write one**, or open [Apply YAML](/apply).
+2. Write the Route and apply it:
+
+```yaml
+apiVersion: legion/v1
+kind: Route
+metadata:
+  name: shop
+  namespace: shop
+spec:
+  host: shop.example.org
+  path: /
+  service: web
+  port: 8080
+```
+
+### How to serve a Route over HTTPS
+
+With a certificate you have, put the chain and the key in a Secret of the namespace, then name it:
+
+```yaml
+apiVersion: legion/v1
+kind: Route
+metadata:
+  name: shop
+  namespace: shop
+spec:
+  host: shop.example.org
+  service: web
+  tls:
+    secret: shop-cert
+```
+
+To have the leader get the certificate from Let's Encrypt, add `acme`:
+
+```yaml
+  tls:
+    secret: shop-cert
+    acme:
+      email: ops@example.org
+```
+
+Applying a Route with `acme` accepts the authority's terms. The host's name must lead to a node serving port 80. A `*.` host cannot get a certificate this way.
+
+### How to change a Route
+
+1. Open the Route's page and choose **Edit YAML**.
+2. Change it and apply.
+
+### How to delete a Route
+
+1. On its page, choose **Delete**, and confirm "Delete Route shop/shop?".
+2. Or tick it in the list and choose **Delete**.
+
+The host is no longer routed to the Service.
+
+## Permissions
+
+Any role in a namespace lets you see its Routes. Creating, changing, labelling and deleting them needs the `edit` or `admin` role in the namespace, or cluster admin. Otherwise the buttons are disabled, with the reason, for example "Read only: your role in shop is view."
+
+## Troubleshooting
+
+**"No Routes here yet."** No Route is in this namespace. Choose **Write one** to make one.
+
+**Requests get 404.** No Route matches the request's host and path. Check the host, in lower case and without a port, and the path prefix.
+
+**Requests get 503.** The Service has no ready task.
+
+**Requests get 502 or 504.** A task does not answer, or did not answer within 5 seconds.
+
+**The HTTPS handshake fails.** The node has no certificate for the host. Check that the Secret holds a certificate and a key in PEM. If nodes are labelled `legion.ingress=true`, only those nodes can read certificates, so HTTPS works only on them.
+
+**The ACME certificate does not arrive.** Read `status.acme.error` on the **YAML** tab. After a failure the leader waits 10 minutes, then twice as long each time, up to a day. A changed Route is tried again at once.
+
+**Applying is refused because another namespace has the host.** A host, and a `*.` host covering it, belong to one namespace's Routes.
