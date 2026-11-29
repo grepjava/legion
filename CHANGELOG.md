@@ -300,6 +300,22 @@ members are told their role only on nodes that read it.
   a search across all of them. F1 opens the topic for the page you are on.
 - **Prune the build cache works**: the gateway refused `prune-builds`, so
   the Disk usage page's button always failed.
+- **The console asks for the role the API does**: `admin` to change
+  RoleBindings, `edit` to read Secrets (the list says which namespaces it
+  leaves out), and Operations' buttons are disabled for anyone but the
+  cluster admin; they were enabled, and refused.
+- **Scale** is not offered for a global Service (a task per node) or an
+  autoscaled one (its autoscaler sets the count); Topology moves no Service
+  to the node it is on.
+- **A stateful Service's Volumes are in use**: the Volumes page counted
+  them detached and let them be deleted.
+- **The Overview says when a list cannot be read**, rather than look empty.
+- **Removing, stopping or starting a stack tries every object** and names
+  those that failed, in the console and `legion stack`; it stopped at the
+  first.
+- **Deleting a Namespace says what it does**: its settings go, what is in
+  it stays. **Import** deploys into the user's own namespace when none is
+  typed.
 - **`legion console login`'s link names the console as a browser reaches
   it,** said by the manager asked: single sign-on's `consoleUrl` when set,
   else the name on `--console-cert`, else the address it listens on, its
