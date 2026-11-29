@@ -5005,6 +5005,7 @@ These work on every page once you are signed in. Apart from **Ctrl+K**, they do 
 |---|---|
 | **Ctrl+K** (or **Cmd+K**) | Opens or closes the [command palette](/docs/start/command-palette): jump to a page or object, or run an action. Works even in a field. |
 | **?** | Shows the list of keyboard shortcuts. |
+| **F1** | Opens this page's topic in the Codex. Works even in a field. |
 | **/** | Puts the cursor in the page's filter or search box, with its text selected. If the page has none, in the side bar's **Filter menu…** box. |
 | **[** | Hides or shows the side bar. |
 
@@ -5024,6 +5025,7 @@ Press **g**, let go, then press the second key within about a second.
 | **g** then **s** | Stacks |
 | **g** then **d** | Deploy |
 | **g** then **y** | Apply YAML |
+| **g** then **h** | The Codex |
 | **g** then **c** | Operations (the cluster admin only) |
 
 ## Reordering
@@ -5152,7 +5154,7 @@ Press **Ctrl+K**, type \`theme\` or \`density\`, and choose the entry. **Compact
 
 ## Keyboard shortcuts
 
-Press **?** on any page, or click the question mark in the top bar, to see the keyboard shortcuts. The list shows the general keys (**Ctrl+K**, **?**, **/**, **[**, **Alt** with the arrows) and the **g** chords that go to a page, such as **g** then **t** for Topology. Close it with **Close**, **Escape** or a click outside it. Every shortcut is listed in [Keyboard shortcuts](/docs/reference/shortcuts).
+Press **?** on any page, or click the question mark in the top bar and choose **Keyboard shortcuts**, to see the keyboard shortcuts. The list shows the general keys (**Ctrl+K**, **?**, **/**, **[**, **Alt** with the arrows) and the **g** chords that go to a page, such as **g** then **t** for Topology. Close it with **Close**, **Escape** or a click outside it. Every shortcut is listed in [Keyboard shortcuts](/docs/reference/shortcuts).
 
 ## Permissions
 
@@ -5342,7 +5344,7 @@ Two kinds of banner can appear above the top bar.
 | **Pin** | Pins the page you are on to the side bar, or unpins it. The star is filled while the page is pinned. |
 | **Jump or run…** (**Ctrl+K**) | Opens the [command palette](/docs/start/command-palette). |
 | Theme button (moon, sun or monitor) | Changes the colour theme. Each click goes to the next of **Dark**, **Light** and **System** (which follows your operating system). Hover over it to see the theme now and the next one. |
-| Keyboard shortcuts button (a question mark) | Opens the list of [keyboard shortcuts](/docs/reference/shortcuts). The shortcut is **?**. |
+| Help button (a question mark) | A menu: **Help on this page** opens this page's topic in the Codex (**F1** does too), **Keyboard shortcuts** the list of [keyboard shortcuts](/docs/reference/shortcuts) (**?**), and **Open the Codex** its first page. |
 
 Your name, the language and **Sign out** are at the foot of the side bar, not in the top bar. See [The foot of the side bar](#the-foot-of-the-side-bar).
 
