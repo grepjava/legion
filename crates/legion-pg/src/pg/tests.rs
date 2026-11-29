@@ -271,6 +271,30 @@ track_commit_timestamp setting:       off\n";
         .expect("rewound");
     assert!(single < rewind, "recovered before the rewind");
 
+    // The same data on the primary's own timeline is a copy of it taken as
+    // it ran (a seed, a restored backup): recovered as a standby, which
+    // replays the primary's log, never on its own, which would write a
+    // record the primary does not have.
+    std::fs::remove_file(s.data.join("standby.signal")).ok();
+    let mut h = Fake::default();
+    h.on("pg_controldata", true, crashed, "");
+    h.on(
+        "IDENTIFY_SYSTEM",
+        true,
+        "7300000000000000001|1|0/3000060|\n",
+        "",
+    );
+    let out = handle(
+        "prepare",
+        &request(&s, 1, Some(0), Some(Role::Replica)),
+        &mut h,
+    )
+    .unwrap();
+    assert!(out.contains("\"none\""), "{out}");
+    assert!(!h.ran("--single"), "{:?}", h.ran);
+    assert!(!h.ran("pg_rewind"), "{:?}", h.ran);
+    assert!(s.data.join("standby.signal").exists());
+
     // A primary named on data that ran: no single-user mode at all.
     let mut h = Fake::default();
     h.on("pg_controldata", true, crashed, "");

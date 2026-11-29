@@ -1093,7 +1093,18 @@ impl<H: Host> Pg<'_, H> {
                     ),
                 ));
             }
-            if ran_as_primary(&local.state) || local.timeline != timeline {
+            // A copy of the primary's data on the primary's own timeline (a
+            // seed, a member's Volume restored from a backup) taken as it
+            // ran: crash recovery here would end with a checkpoint record of
+            // its own, at the very place the primary, recovering the same
+            // log, wrote another, and pg_rewind, on one timeline, finds
+            // nothing to rewind, so the copy could never follow (seen
+            // 2026-11-29, seeding replicas from ZFS: "record with incorrect
+            // prev-link"). As a standby it replays the same log, then the
+            // primary's. An old primary always has a timeline of its own:
+            // the replica promoted over it started a new one.
+            let copy_of_primary = local.state == "in production" && local.timeline == timeline;
+            if !copy_of_primary && (ran_as_primary(&local.state) || local.timeline != timeline) {
                 // pg_rewind needs a target stopped cleanly, which a
                 // standby's signal would refuse.
                 let _ = std::fs::remove_file(self.data.join("standby.signal"));

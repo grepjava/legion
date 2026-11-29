@@ -355,7 +355,12 @@ member's next restart (`legion restart`).
   - With existing data, it compares system identifiers
     (`pg_controldata` with `IDENTIFY_SYSTEM`). A different one is
     `diverged`. A timeline that forked from the primary's is repaired by
-    `pg_rewind`; a failed rewind is `diverged`.
+    `pg_rewind`; a failed rewind is `diverged`. Data that stopped as it
+    ran as primary on the primary's own timeline is a copy of the primary
+    (a seed, a member's Volume restored from a backup), not an old primary,
+    which always has a timeline of its own: it recovers as a standby,
+    replaying the primary's log. Crash recovery of its own would end with a
+    record the primary never wrote, which no rewind on one timeline undoes.
   - It then writes `standby.signal`, and `primary_conninfo` with
     `application_name` set to the member's name, used for synchronous
     standbys.
