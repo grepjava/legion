@@ -13,7 +13,9 @@ import {
   seenSummary,
   serviceHealth,
   tops,
-  volumeUses
+  volumeReplica,
+  volumeUses,
+  walLinks
 } from './topology.ts';
 
 const svc = (name: string, spec: object = {}, status?: object): LObject =>
@@ -85,6 +87,41 @@ describe('the topology', () => {
       { service: 'pg', volume: 'data-pg-0', slot: 0 },
       { service: 'pg', volume: 'data-pg-1', slot: 1 }
     ]);
+  });
+
+  it('draws a replicated database streaming its log from the primary to each replica', () => {
+    const pg = svc(
+      'pg',
+      { mode: 'stateful' },
+      {
+        replication: {
+          primary: 'pg-0',
+          members: {
+            'pg-0': { task: 'pg-0-4', role: 'primary' },
+            'pg-1': { task: 'pg-1-18', role: 'replica', streaming: true, lag: { bytes: '0' } },
+            'pg-2': { task: 'pg-2-1', role: 'replica', streaming: false },
+            'pg-3': { role: 'unknown' }
+          }
+        }
+      }
+    );
+    expect(walLinks([pg, svc('web')])).toEqual([
+      { service: 'pg', from: 'pg-0-4', to: 'pg-1-18', streaming: true, synchronous: false, lagBytes: 0 },
+      { service: 'pg', from: 'pg-0-4', to: 'pg-2-1', streaming: false, synchronous: false, lagBytes: null }
+    ]);
+    // No primary named yet: nothing drawn.
+    expect(walLinks([svc('pg', {}, { replication: { members: {} } })])).toEqual([]);
+  });
+
+  it("says where a Volume's replica is", () => {
+    const vol = (status: object) => ({ metadata: { name: 'data' }, status }) as unknown as LObject;
+    expect(volumeReplica(vol({ node: 'n1', replica: { node: 'n2', state: 'ready', takenMs: 5 } }))).toEqual({
+      node: 'n2',
+      state: 'ready',
+      at: 5
+    });
+    expect(volumeReplica(vol({ node: 'n1' }))).toBeNull();
+    expect(volumeReplica(undefined)).toBeNull();
   });
 
   it('sums connections seen between shown Services and into each from outside', () => {

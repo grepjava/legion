@@ -5,6 +5,7 @@
   // packet filter rules.
   import {
     api,
+    bytes,
     follow,
     followConnections,
     followLoadBalancers,
@@ -63,7 +64,9 @@
     svcNote,
     taskHealth,
     tops,
+    volumeReplica,
     volumeUses,
+    walLinks,
     width,
     type Band
   } from '#lib/topology.ts';
@@ -384,6 +387,35 @@
     const at: string = tk.spec?.node ?? '';
     return driver === 'zfs' && on && at && on !== at && !v?.status?.migration ? on : '';
   };
+  // A replicated database's log, from its primary's pod to each replica's,
+  // along the pods' right side: both must be shown.
+  const wal = $derived(walLinks(services).filter((w) => taskPos.has(w.from) && taskPos.has(w.to)));
+  const walPath = (from: number, to: number) => {
+    const x = X_TASK + TASK_W;
+    const bulge = Math.min(70, 22 + Math.abs(to - from) / 3);
+    return `M ${x} ${from} C ${x + bulge} ${from}, ${x + bulge} ${to}, ${x + 6} ${to}`;
+  };
+  const walTitle = (w: (typeof wal)[number]) =>
+    w.streaming
+      ? t('{from} streams its log to {to} ({mode}), {lag} behind', {
+          from: w.from,
+          to: w.to,
+          mode: w.synchronous ? t('synchronous') : t('asynchronous'),
+          lag: w.lagBytes === null ? '?' : bytes(w.lagBytes)
+        })
+      : t('{to} is not streaming from {from} yet', { from: w.from, to: w.to });
+  // Each ZFS Volume's copy on another node, to that node's box when the
+  // pods are grouped by node.
+  const copies = $derived(
+    byNode
+      ? volumeNames.flatMap((name) => {
+          const r = volumeReplica(volumes.find((v) => v.metadata.name === name));
+          const b = r && bands.find((b) => b.node === r.node);
+          return r && b ? [{ name, node: r.node, state: r.state, at: r.at, y0: y(volRow.get(name)!), y1: b.top + 14 }] : [];
+        })
+      : []
+  );
+  const ago = (ms: number | null) => (ms === null ? '' : `${Math.max(0, Math.round((Date.now() - ms) / 1000))} s`);
   // Lines to each Volume: from each pod using it, or from the service
   // itself while it has none.
   const volLinks = $derived(
@@ -431,6 +463,8 @@
     const v = volumes.find((v) => v.metadata.name === name);
     if (!v) return t('missing');
     if (v.status?.lost) return t('lost');
+    const r = volumeReplica(v);
+    if (v.status?.node && r) return t('on {node}, copy on {replica}', { node: v.status.node, replica: r.node });
     return v.status?.node ? t('Volume on {node}', { node: v.status.node }) : t('Volume');
   };
   // What a task shows on its second line, and so what its link is named
@@ -568,6 +602,12 @@
             <!-- Sized in user units: a wide arc's would grow with it. -->
             <marker id="arrow-seen" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto">
               <path d="M0,0 L8,4 L0,8 z" class="head seen" />
+            </marker>
+            <marker id="arrow-wal" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+              <path d="M0,0 L8,4 L0,8 z" class="head wal" />
+            </marker>
+            <marker id="arrow-copy" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+              <path d="M0,0 L8,4 L0,8 z" class="head copy" />
             </marker>
           </defs>
 
@@ -707,6 +747,36 @@
               d="M {l.x0} {l.y0} C {l.x0 + 30} {l.y0}, {X_VOL - 30} {l.y1}, {X_VOL} {l.y1}"
             >
               {#if l.title}<title>{l.title}</title>{/if}
+            </path>
+          {/each}
+
+          <!-- A replicated database's log, primary pod -> replica pod. -->
+          {#each wal as w (`${w.from}>${w.to}`)}
+            <path
+              class="edge wal"
+              class:waiting={!w.streaming}
+              d={walPath(taskPos.get(w.from)!, taskPos.get(w.to)!)}
+              marker-end="url(#arrow-wal)"
+            >
+              <title>{walTitle(w)}</title>
+            </path>
+          {/each}
+
+          <!-- A ZFS Volume -> the node holding its copy. -->
+          {#each copies as c (c.name)}
+            <path
+              class="edge copy"
+              d="M {X_VOL} {c.y0} C {X_VOL - 40} {c.y0}, {BAND_X + BAND_W + 40} {c.y1}, {BAND_X + BAND_W + 2} {c.y1}"
+              marker-end="url(#arrow-copy)"
+            >
+              <title
+                >{t('{volume} copied to {node} ({state}), last {ago} ago', {
+                  volume: c.name,
+                  node: c.node,
+                  state: c.state || '?',
+                  ago: ago(c.at) || '?'
+                })}</title
+              >
             </path>
           {/each}
 
@@ -874,6 +944,12 @@
         {#if volLinks.some((l) => l.far)}
           <span><span class="leg-far"></span>{t('Volume on another node than its pod')}</span>
         {/if}
+        {#if wal.length}
+          <span><span class="leg-wal"></span>{t('Database log streamed, primary to replica (WAL)')}</span>
+        {/if}
+        {#if copies.length}
+          <span><span class="leg-copy"></span>{t("Volume's copy on another node (ZFS replica)")}</span>
+        {/if}
         {#if picked}
           <span><span class="leg-picked"></span>{t('Shown in the panel')}</span>
         {/if}
@@ -1039,6 +1115,38 @@
     stroke: var(--zfs);
     stroke-width: 1.4;
     stroke-dasharray: 3 3;
+  }
+  .edge.wal {
+    stroke: var(--good);
+    stroke-width: 2;
+  }
+  .edge.wal.waiting {
+    stroke: var(--wait);
+    stroke-dasharray: 4 3;
+  }
+  .head.wal {
+    fill: var(--good);
+  }
+  .edge.copy {
+    stroke: var(--zfs);
+    stroke-width: 1.6;
+    stroke-dasharray: 6 3;
+  }
+  .head.copy {
+    fill: var(--zfs);
+  }
+  .leg-wal,
+  .leg-copy {
+    display: inline-block;
+    width: 18px;
+    margin-right: 0.35rem;
+    vertical-align: middle;
+  }
+  .leg-wal {
+    border-top: 2px solid var(--good);
+  }
+  .leg-copy {
+    border-top: 2px dashed var(--zfs);
   }
   .edge.vol-link.far {
     stroke: var(--bad);

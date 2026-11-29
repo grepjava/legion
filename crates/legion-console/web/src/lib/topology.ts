@@ -97,6 +97,53 @@ export function volumeUses(services: LObject[]): Use[] {
   });
 }
 
+/** A replicated database's log streaming: from its primary's task to each
+ * replica's, as the Service's status last said. */
+export type Wal = {
+  service: string;
+  from: string;
+  to: string;
+  streaming: boolean;
+  synchronous: boolean;
+  lagBytes: number | null;
+};
+
+type MemberStatus = {
+  task?: string;
+  role?: string;
+  streaming?: boolean;
+  synchronous?: boolean;
+  lag?: { bytes?: string | number };
+};
+
+/** The log each replicated database streams, primary to replica. */
+export function walLinks(services: LObject[]): Wal[] {
+  return services.flatMap((s) => {
+    const r = s.status?.replication as { primary?: string; members?: Record<string, MemberStatus> } | undefined;
+    const members = r?.members ?? {};
+    const from = r?.primary ? members[r.primary]?.task : undefined;
+    if (!from) return [];
+    return Object.entries(members)
+      .filter(([m, x]) => m !== r!.primary && x.role === 'replica' && x.task)
+      .map(([, x]) => ({
+        service: s.metadata.name,
+        from,
+        to: x.task!,
+        streaming: !!x.streaming,
+        synchronous: !!x.synchronous,
+        lagBytes: x.lag?.bytes === undefined ? null : Number(x.lag.bytes)
+      }));
+  });
+}
+
+/** Where a ZFS Volume's replica is kept, how it stands and when it was last
+ * copied (ms since the epoch), if it has one. */
+export function volumeReplica(v: LObject | undefined): { node: string; state: string; at: number | null } | null {
+  const r = v?.status?.replica as { node?: string; state?: string; takenMs?: number } | undefined;
+  if (!r?.node) return null;
+  return { node: r.node, state: r.state ?? '', at: r.takenMs ?? null };
+}
+
 /** What the nodes saw: between two of `shown`'s Services, summed over
  * ports and ways (`between`); and into each from anything but another of
  * them (`into`). */
