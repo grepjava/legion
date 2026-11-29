@@ -121,8 +121,9 @@ Raft's followers refuse to vote while they still trust the leader's lease
 (10 s), and openraft 0.9 has no call that hands leadership over, so the
 leader goes quiet: it stops its heartbeats, writes nothing and confirms
 nothing until every lease on it has run out, then asks the manager named to
-stand, which, its log as long as any, is elected. For those 10 to 11 s
-nothing is placed or changed (writes are refused as by a manager that
+stand, which, its log as long as any, is elected. For those 20 to 21 s
+(10 to 11 s with the shorter leases used until 2026-11-29) nothing is
+placed or changed (writes are refused as by a manager that
 does not lead, and heartbeats go unanswered); no node is marked down, as a
 new leader counts nodes' silence from when it took over, and running tasks
 carry on. A witness can't be named; the leader comes back as a follower,
@@ -131,32 +132,35 @@ able to lead again later.
 **Demoting or removing a manager** is checked first, as a drain is: the
 console's confirmation and `legion node demote` (`--dry-run` to only
 look) say what it leaves the managers with: an election if it leads (about
-16 s with no leader), fewer than three voters, one manager left that may
+20 to 30 s with no leader), fewer than three voters, one manager left that may
 lead. Leaving only witnesses is refused (`--force` overrides the check, not
 the leader, which refuses it too). To move leadership, hand it on rather
 than demote.
 
 **How long a failover takes.** A manager lost, the others elect another
-once they stop hearing it: a follower waits a random 5 to 10 s
+once they stop hearing it: a follower waits a random 10 to 20 s
 (`election_timeout_min/max`), and refuses to vote for anyone while it
-still trusts the old leader's lease (10 s, `election_timeout_max`). So an
-election comes about 16 s after the leader went (16.2 s in the lab, 16 s
-on a real cluster), and nothing is decided meanwhile; running tasks carry
-on. A new leader counts nodes' silence only from when it took over, so it
-replaces the old leader's node's tasks no sooner than 16 s after that:
-about 32 s after the leader's machine was lost, against 16 s for any other
-node. A manager back within those 16 s (a restart, an upgrade) has nothing
-replaced, and one back within about 10 s causes no election at all.
+still trusts the old leader's lease (20 s, `election_timeout_max`). So an
+election comes about 20 to 30 s after the leader went (16 s with the 5 to
+10 s used until 2026-11-29; not measured again yet), and nothing is decided
+meanwhile; running tasks carry on. A new leader counts nodes' silence only
+from when it took over, so it replaces the old leader's node's tasks no
+sooner than 40 s after that: about a minute after the leader's machine was
+lost, against 40 s for any other node. A manager back within those 40 s (a
+restart, an upgrade) has nothing replaced, and one back within about 20 s
+causes no election at all. A manager cut off from a majority of the others
+does not stand for election, so one coming back after a long time away
+does not unseat the leader.
 
 ## The nodes that run tasks
 
-A node silent for 6 s is `suspect` and its tasks leave the load balancing;
-silent for 16 s it is `down` and its tasks are replaced elsewhere
+A node silent for 10 s is `suspect` and its tasks leave the load balancing;
+silent for 40 s it is `down` and its tasks are replaced elsewhere
 ([PARTITIONS.md](PARTITIONS.md)). So with two or more nodes running tasks:
 
 - **Stateless services** with two replicas or more lose nothing that
   clients notice beyond their open connections. One replica (`legion ha`:
-  `one-replica`) is down until it starts on another node: 16 s at least,
+  `one-replica`) is down until it starts on another node: 40 s at least,
   longer to pull its image. Replicas all on one node (`one-node`) go
   together: `placement.antiAffinity: [{service: NAME}]` keeps one per
   node.

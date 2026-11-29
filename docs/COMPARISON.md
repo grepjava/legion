@@ -45,7 +45,7 @@ Linux hosts, an ecosystem of tools and charts, or proven production use.
 | Backup and restore | `legion backup`; offline `legion restore` | Copy `/var/lib/docker/swarm` offline | etcd snapshot and restore |
 | Floating API address | Built in (CARP, `--vip`) | No (external load balancer) | No (external load balancer or keepalived) |
 | Promoting and demoting managers | `legion node promote`, `demote` | `docker node promote`, `demote` | Not applicable (control-plane nodes are set up as such) |
-| Node health | Heartbeats every 2 s; `suspect` after 6 s takes its tasks out of load balancing; `down` after 16 s replaces them | Heartbeats; down after missed heartbeats | Node leases; tasks evicted after a timeout (5 min by default) |
+| Node health | Heartbeats every 2 s; `suspect` after 10 s takes its tasks out of load balancing; `down` after 40 s replaces them | Heartbeats; down after missed heartbeats | Node leases; tasks evicted after a timeout (5 min by default) |
 | Drain and pause | `legion node drain`, `pause`, `activate` | `docker node update --availability` | `kubectl drain`, `cordon`, `uncordon` |
 
 ## Workloads

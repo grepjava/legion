@@ -21,11 +21,11 @@ managers forwarded to it:
 
 | Silent for | Node state | What happens |
 |---|---|---|
-| 6 s (3 heartbeats) | `suspect` | Its tasks leave the services' endpoints, so other nodes stop sending them connections. It gets no new tasks. Nothing is replaced. |
-| 16 s (8 heartbeats) | `down` | Its tasks are marked `orphaned` and told to stop, in one write, and their slots are filled elsewhere in the same controller pass. |
+| 10 s (5 heartbeats) | `suspect` | Its tasks leave the services' endpoints, so other nodes stop sending them connections. It gets no new tasks. Nothing is replaced. |
+| 40 s (20 heartbeats) | `down` | Its tasks are marked `orphaned` and told to stop, in one write, and their slots are filled elsewhere in the same controller pass. |
 
 The leader checks once a second, so each time can be up to a second late. A
-new leader marks nothing `down` until it has led for 16 s, and nothing
+new leader marks nothing `down` until it has led for 40 s, and nothing
 `suspect` before it has heard from the node. A leader that did not run for
 a while (its VM paused, its host overrun: its once-a-second check more than
 4 s late) counts silence from when it ran again, as for a new leader: the
@@ -44,7 +44,7 @@ by a proxy that goes silent, as a split network does).
 **What happens to its tasks, by kind:**
 
 - **Replicated service:** each task is replaced on another node, with no
-  delay beyond the 16 s and whatever the restart policy says.
+  delay beyond the 40 s and whatever the restart policy says.
 - **Global service:** the task stays while the node is `suspect`. Once the
   node is `down`, its slot goes with it, and comes back with the node.
 - **Job:** the task is retried elsewhere, and isn't counted as a failure.
@@ -157,7 +157,7 @@ nothing then undoes it.
 Where an old copy of a workload and its replacement can run at once today:
 
 1. **Any task of a node cut off, but still running:** a replicated or
-   global service's, or a Job's, from 16 s after the split until the node
+   global service's, or a Job's, from 40 s after the split until the node
    is back. Both copies serve whoever can reach them. Tested:
    `a_node_cut_off_runs_on_until_it_is_back`.
 2. **A task on a shared (NFS) volume**, the same way, with both copies
@@ -172,7 +172,7 @@ Where an old copy of a workload and its replacement can run at once today:
 
 5. **A node whose daemon died but whose pods run on** (pods outlive the
    daemon, so that it can be restarted or upgraded under them): after
-   16 s it looks like a node cut off, and its pods run on beside their
+   40 s it looks like a node cut off, and its pods run on beside their
    replacements, but for `onPartition: stop` pods: their supervisors stop
    them once the agent's lease runs out (self-fencing, above), so those
    don't run twice, and a Volume with `failover: automatic` is handed over
@@ -193,9 +193,12 @@ pod:
 
 A pod with `onPartition: stop` fails closed. Its node's agent stops it once
 the managers haven't answered a heartbeat for as long as the leader takes
-to mark the node down: 8 heartbeat periods, 16 s by default, counted from
-when the agent sent the last heartbeat that was answered, so never later
-than the leader counts. The managers replace it only once its stop grace
+to mark the node down: 20 heartbeat periods, 40 s by default, as the
+leader says in each heartbeat's answer (a manager from before says
+nothing and counted 8), counted from when the agent sent the last
+heartbeat that was answered, so never later than the leader counts. It was
+8 periods (16 s) until 2026-11-29, when a home LAN's Wi-Fi stalls of 20 s
+and more stopped a database and failed it over twice in an afternoon. The managers replace it only once its stop grace
 period and 5 s more have passed since they orphaned it. So the old pod is
 gone before its replacement is placed, as long as the two clocks run at
 the same rate. Cut off, such a pod doesn't run at all, which is the price:
@@ -220,7 +223,7 @@ the lease every second; once it has run out, the supervisor sends the
 container its stop signal, writes why to the container's log, and kills it
 once its stop timeout has passed. A lease that can't be read stops nothing;
 setting the time of day moves nothing, the monotonic clock being apart
-from it. A daemon restarted within the 16 s renews the lease before it runs
+from it. A daemon restarted within the 40 s renews the lease before it runs
 out, so an upgrade still adopts these pods; a daemon down longer has its
 node marked down anyway, and the pods replaced. Tested:
 `a_fenced_container_stops_once_its_lease_runs_out_then_is_killed` (the

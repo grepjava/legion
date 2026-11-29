@@ -118,7 +118,7 @@ One binary, `legion`, with two roles:
 | Stateful | Service (`mode: stateful`) | Tasks with ordinals from 0, each `<svc>-<n>` to its pod (hostname) and DNS. A pod volume with `claim: { size }` mounts a Volume of the task's own, `<claim>-<svc>-<n>`, which the controller makes for every wanted ordinal (resized with the claim) and keeps when the service shrinks or goes. Ordinal `n` starts only once every lower one has a ready task; the service shrinks from its highest ordinal, one task at a time, and updates from the highest down, always stopping a task before its replacement starts (`start-first` is refused). Quotas count the Volumes claims will make. |
 | Update | Service spec generation | Rolling replacement honouring parallelism, delay, failure action, `maxUnavailable`; automatic rollback. |
 | Job / CronJob | Job, CronJob | Run-to-completion tasks; CronJob creates Jobs on schedule with concurrency policy and history limit. |
-| Node health | Heartbeats | Heartbeats come every 2 s. A node three missed heartbeats silent is `suspect`: its tasks leave the services' endpoints, so other nodes stop sending them new connections, and it gets no new tasks, but nothing is replaced. Eight missed, it is `down` and its tasks are orphaned so the Service controller replaces them. Heard from again, it is `ready`. A new leader marks nothing suspect before it has heard from the node, as nodes take a moment to find it, and nothing down within eight periods of taking over; a leader that did not run for a while (a paused VM) counts silence from when it ran again. |
+| Node health | Heartbeats | Heartbeats come every 2 s. A node five missed heartbeats silent (10 s) is `suspect`: its tasks leave the services' endpoints, so other nodes stop sending them new connections, and it gets no new tasks, but nothing is replaced. Twenty missed (40 s), it is `down` and its tasks are orphaned so the Service controller replaces them. Heard from again, it is `ready`. A new leader marks nothing suspect before it has heard from the node, as nodes take a moment to find it, and nothing down within twenty periods of taking over; a leader that did not run for a while (a paused VM) counts silence from when it ran again. |
 | Endpoints | Task readiness | Per-service list of ready task IPs, pushed to every agent for load balancing and DNS. |
 | Autoscaler | Task use from heartbeats | A replicated service's `autoscale: {min, max, cpu, memory, downDelay}` sets its replica count (`status.autoscale.replicas`; `spec.replicas` is only where it starts) so its ready tasks' average use comes to the targets, percentages of the containers' requests. Part of the Service controller's pass. |
 | Cert rotation | Node certs | Renews certificates before expiry; rotates root CA on demand. |
@@ -398,8 +398,12 @@ Built and tested in spike S4 (`crates/legion-store`).
   Reads run inline. The committed log id is not persisted (openraft's
   default): the state machine already records what it applied, and saving it
   cost one more fsync per write on every node.
-- **Timing.** Heartbeats every second, elections after 5 to 10 s of
-  silence (Swarm elects after about 10 s). openraft also uses the
+- **Timing.** Heartbeats every second, elections after 10 to 20 s of
+  silence (5 to 10 s until 2026-11-29: a home LAN stalling for seconds
+  changed leaders). A manager that cannot reach a majority of the voters
+  (a TCP connection to each, every 2 s) does not stand at all: openraft
+  0.9 has no pre-vote, and one cut off for hours stood every few seconds,
+  then made the leader step down when back (term 37 to 3094, 2026-11-28). openraft also uses the
   heartbeat interval as the timeout of each replication call, so it must
   exceed the slowest round trip between managers: at 250 ms, managers 225
   ms apart never kept a leader (the phase 2 exit test). Writes and
@@ -407,7 +411,7 @@ Built and tested in spike S4 (`crates/legion-store`).
   saying the write may still apply, rather than hang.
 - **Losing managers.** A cluster keeps working while a majority of its
   managers is up: one of 1, two of 3, three of 5. Losing the leader with a
-  majority left elects another in 5 to 10 s, and agents fail over to the
+  majority left elects another in 10 to 20 s, and agents fail over to the
   managers they learned from heartbeat replies. Two managers tolerate no
   loss, as both are a majority, so they are less available than one. Below
   a majority, or with the only manager down, the cluster is frozen: no API
