@@ -7,6 +7,7 @@ import {
   BAND_PAD,
   currentTasks,
   HEADER_H,
+  memberRoles,
   TASK_STEP,
   nodeBands,
   publishedPorts,
@@ -111,6 +112,28 @@ describe('the topology', () => {
     ]);
     // No primary named yet: nothing drawn.
     expect(walLinks([svc('pg', {}, { replication: { members: {} } })])).toEqual([]);
+  });
+
+  it("names each database member's role by its pod", () => {
+    const pg = svc(
+      'pg',
+      { mode: 'stateful' },
+      {
+        replication: {
+          primary: 'pg-1',
+          members: {
+            'pg-0': { task: 'pg-0-5', role: 'replica' },
+            'pg-1': { task: 'pg-1-18', role: 'primary' },
+            'pg-2': { task: 'pg-2-1', role: 'unknown' },
+            'pg-3': { role: 'replica' }
+          }
+        }
+      }
+    );
+    expect([...memberRoles([pg, svc('web')])]).toEqual([
+      ['pg-0-5', 'replica'],
+      ['pg-1-18', 'primary']
+    ]);
   });
 
   it("says where a Volume's replica is", () => {

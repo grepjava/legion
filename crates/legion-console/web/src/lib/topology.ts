@@ -136,6 +136,20 @@ export function walLinks(services: LObject[]): Wal[] {
   });
 }
 
+/** Each replicated database member's role, by its task's name: `primary`
+ * or `replica`, as the Service's status last said. A pod's name says its
+ * ordinal, not its role, which a failover or handback changes. */
+export function memberRoles(services: LObject[]): Map<string, 'primary' | 'replica'> {
+  const roles = new Map<string, 'primary' | 'replica'>();
+  for (const s of services) {
+    const members = (s.status?.replication?.members ?? {}) as Record<string, MemberStatus>;
+    for (const x of Object.values(members)) {
+      if (x.task && (x.role === 'primary' || x.role === 'replica')) roles.set(x.task, x.role);
+    }
+  }
+  return roles;
+}
+
 /** Where a ZFS Volume's replica is kept, how it stands and when it was last
  * copied (ms since the epoch), if it has one. */
 export function volumeReplica(v: LObject | undefined): { node: string; state: string; at: number | null } | null {

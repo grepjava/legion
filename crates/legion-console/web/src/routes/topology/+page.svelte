@@ -52,6 +52,7 @@
     currentTasks,
     isVm,
     nodeBands,
+    memberRoles,
     nodeHealth,
     nodeNote,
     portShown,
@@ -390,6 +391,10 @@
   // A replicated database's log, from its primary's pod to each replica's,
   // along the pods' right side: both must be shown.
   const wal = $derived(walLinks(services).filter((w) => taskPos.has(w.from) && taskPos.has(w.to)));
+  // Each database member's role, tagged on its pod: its name says its
+  // ordinal, not which one takes writes.
+  const roles = $derived(memberRoles(services));
+  const roleName = (r: 'primary' | 'replica') => (r === 'primary' ? t('primary') : t('replica'));
   const walPath = (from: number, to: number) => {
     const x = X_TASK + TASK_W;
     const bulge = Math.min(70, 22 + Math.abs(to - from) / 3);
@@ -885,12 +890,13 @@
             {@const ty = taskPos.get(tk.metadata.name)!}
             {@const th = taskHealth(tk)}
             {@const node = tk.spec?.node ?? ''}
+            {@const role = roles.get(tk.metadata.name)}
             <a
               href={link('Task', tk.metadata.name)}
               oncontextmenu={(e) => openMenu(e, taskMenu(tk, scene), t('Task {name}', { name: tk.metadata.name }))}
               onkeydown={(e) => menuKey(e, () => taskMenu(tk, scene), t('Task {name}', { name: tk.metadata.name }))}
               aria-label={t('Task {shown}, {state}, on {node}', {
-                shown: `${tk.metadata.name} ${taskLine(tk)}`,
+                shown: `${tk.metadata.name}${role ? ` (${roleName(role)})` : ''} ${taskLine(tk)}`,
                 state: tk.status?.paused ? 'paused' : (tk.status?.state ?? 'unknown'),
                 node: node || t('no node yet')
               })}
@@ -899,6 +905,13 @@
               {#if multiNode && node && !byNode}
                 <!-- Its node's colour, as in the key above. -->
                 <rect class="node-tag {nodeHue(node)}" x={X_TASK + 1} y={ty - TASK_H / 2 + 6} width="4" height={TASK_H - 12} rx="2" />
+              {/if}
+              {#if role}
+                <!-- Which member takes writes, top right. -->
+                <rect class="role-tag {role}" x={X_TASK + TASK_W - 66} y={ty - TASK_H / 2 - 7} width="56" height="14" rx="7" />
+                <text class="role-text {role}" x={X_TASK + TASK_W - 38} y={ty - TASK_H / 2 + 3.5} text-anchor="middle"
+                  >{roleName(role)}</text
+                >
               {/if}
               <circle cx={X_TASK + 16} cy={ty} r="5" class="dot-status {th}" />
               <text
@@ -1134,6 +1147,24 @@
   }
   .head.copy {
     fill: var(--zfs);
+  }
+  .role-tag.primary {
+    fill: var(--good);
+  }
+  .role-tag.replica {
+    fill: var(--panel);
+    stroke: var(--good);
+    stroke-width: 1.2;
+  }
+  .role-text {
+    font-size: 9.5px;
+    font-weight: 600;
+  }
+  .role-text.primary {
+    fill: var(--on-primary);
+  }
+  .role-text.replica {
+    fill: var(--good);
   }
   .leg-wal,
   .leg-copy {
