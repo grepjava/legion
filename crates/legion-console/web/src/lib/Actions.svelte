@@ -121,7 +121,7 @@
     CronJob: t('It makes no more runs.'),
     Node: t('It leaves the cluster: its tasks are placed elsewhere, and it has to join again to come back.'),
     Volume: t('Its data is destroyed. The API refuses while a task uses it.'),
-    Namespace: t('What is in it goes too.')
+    Namespace: t('Its isolation, quota and what its pods may do go back to the defaults. What is in it stays: delete that first if it should go.')
   });
 
   async function remove() {

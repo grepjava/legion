@@ -185,7 +185,7 @@ The change is applied only over the version you opened. If someone changed the o
 | CronJob | It makes no more runs. |
 | Node | It leaves the cluster: its tasks are placed elsewhere, and it has to join again to come back. |
 | Volume | Its data is destroyed. The API refuses while a task uses it. |
-| Namespace | What is in it goes too. |
+| Namespace | Its isolation, quota and what its pods may do go back to the defaults. What is in it stays: delete that first if it should go. |
 
 ### How to add or remove a label
 

@@ -119,7 +119,7 @@ A tighter quota or security setting holds for what comes next. The **Quota** vie
 ### How to delete a namespace
 
 1. Open its page and select **Delete**.
-2. The confirmation says `What is in it goes too.` Type the namespace's name to go on.
+2. The confirmation says `Its isolation, quota and what its pods may do go back to the defaults. What is in it stays: delete that first if it should go.` Type the namespace's name to go on.
 
 To delete several, choose their rows in the list and select **Delete**; the confirmation asks for the number of namespaces typed.
 
