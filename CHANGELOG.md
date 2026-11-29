@@ -128,6 +128,15 @@ members are told their role only on nodes that read it.
 
 ### High availability
 
+- **Topology shows replication**: a replicated database's log as an arrow
+  from its primary's pod to each replica's (solid while streaming, with its
+  lag; dashed while not), and each ZFS Volume's copy on another node as an
+  arrow to that node (grouped by node) and on its card (`copy on NODE`);
+  `legion topology` says both.
+- **Making a running stateful Service replicated replaces its task from
+  before**, whose container had no plugin mounted: told its role in place,
+  it never answered, and the database stayed `forming` until stopped and
+  started by hand.
 - **A preferred leader and a preferred primary.** Label a manager's node
   `legion.lead=true` and the leader hands leadership to it once it has been
   ready and caught up for a minute: after a restart of the machine meant to
