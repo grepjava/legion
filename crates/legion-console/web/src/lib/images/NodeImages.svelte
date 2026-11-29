@@ -107,7 +107,7 @@
     await studio.act(async () => {
       const r = await api.nodeImageOp({ op: 'prune', node: nodeFilter });
       await refresh();
-      return tn('Pruned {n} unused layer/image', 'Pruned {n} unused layers/images', r.removed);
+      return tn('Removed {n} layer no image uses', 'Removed {n} layers no image uses', r.removed);
     });
   }
 

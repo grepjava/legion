@@ -193,7 +193,7 @@ For a fuller form, use the [Builder](/docs/create/builder).
 1. Optionally choose a node in the node list.
 2. Choose **Prune unused**.
 3. Confirm "Prune unreferenced image layers on n1?" (or "on all ready nodes").
-4. The page says how many layers or images it pruned.
+4. The page says how many layers it removed: `Removed {n} layers no image uses`. Images themselves are removed only with **Remove**.
 
 Prune removes layers no image uses. Nodes also prune on their own: an image that no container has used for an hour is removed, but only if a registry serves it. Images named `localhost/...` are kept, because no registry could give them back.
 
