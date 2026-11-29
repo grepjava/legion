@@ -61,3 +61,10 @@ export function ask(what: string | Ask, more: Partial<Ask> = {}): Promise<boolea
     };
   });
 }
+
+/** Whether `typed` is what was to be typed: a name, or several (a bulk
+ * delete), in any order, between spaces or commas. */
+export function typedMatches(typed: string, wanted: string): boolean {
+  const words = (s: string) => s.split(/[\s,]+/).filter(Boolean).sort().join(' ');
+  return words(typed) === words(wanted);
+}

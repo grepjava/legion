@@ -2,6 +2,7 @@
 // `npm test`.
 import { describe, expect, it } from 'vitest';
 import type { LObject } from './api.ts';
+import { typedMatches } from './confirm.svelte.ts';
 import { matches, parse } from './filter.ts';
 import { EVENT_KINDS, scaling } from './kinds.ts';
 import { byteCount, cores } from './quantity.ts';
@@ -183,5 +184,14 @@ describe('the kinds with events', () => {
     const kinds = [...list.matchAll(/Kind::(\w+)/g)].map((m) => m[1]).sort();
     expect(kinds.length).toBeGreaterThan(0);
     expect([...EVENT_KINDS].sort()).toEqual(kinds);
+  });
+});
+
+describe('a confirmation typed', () => {
+  it('takes the names asked for, in any order, between spaces or commas', () => {
+    expect(typedMatches(' data ', 'data')).toBe(true);
+    expect(typedMatches('db-1, web-0', 'web-0 db-1')).toBe(true);
+    expect(typedMatches('web-0', 'web-0 db-1')).toBe(false);
+    expect(typedMatches('2', 'web-0 db-1')).toBe(false);
   });
 });

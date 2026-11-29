@@ -158,13 +158,14 @@
   async function removeChosen() {
     const n = picked.length;
     const names = picked.map((o) => o.metadata.name).join(', ');
-    // What can't be come back from asks for the count typed.
+    // What can't be come back from asks for the names typed, as an
+    // object's own page does (it asked for the count, weaker).
     const lasting = ['Volume', 'Namespace', 'Node'].includes(kind);
     if (
       !(await ask(t('Delete {n} {kinds}: {names}?', { n, kinds: plural(kind), names }), {
         action: t('Delete'),
         danger: true,
-        typed: lasting ? String(n) : undefined,
+        typed: lasting ? picked.map((o) => o.metadata.name).join(' ') : undefined,
         check: picked.flatMap((o) => removal(kind, o.metadata.namespace ?? '', o.metadata.name) ?? [])
       }))
     )

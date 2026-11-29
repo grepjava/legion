@@ -6,7 +6,7 @@
   // action waits for the check and stays off while anything blocks.
   import { t, tn } from './i18n.svelte.ts';
   import Ico from './Ico.svelte';
-  import { confirming } from './confirm.svelte.ts';
+  import { confirming, typedMatches } from './confirm.svelte.ts';
   import { api, bytes, type DryRun } from './api.ts';
   import { TriangleExclamationPoint, CircleQuestionMark, OctagonX } from '@lucide/svelte';
 
@@ -31,7 +31,7 @@
   const moves = $derived(runs.flatMap((r) => r.moves));
   const stopped = $derived(runs.reduce((n, r) => n + r.stopped, 0));
   const hidden = $derived(runs.reduce((n, r) => n + (r.hidden ?? 0), 0));
-  const blocked = $derived((!!now?.typed && typedNow.trim() !== now.typed) || checking || blocks);
+  const blocked = $derived((!!now?.typed && !typedMatches(typedNow, now.typed)) || checking || blocks);
 
   $effect(() => {
     const asked = now;

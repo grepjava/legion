@@ -151,7 +151,7 @@ To show everything again, empty the box. When no row matches, choose **Clear the
 1. Tick the checkbox of each row, or the checkbox in the header to choose every row shown.
 2. In the toolbar, choose **Delete**.
 3. The dialog asks `Delete {n} {kinds}: {names}?`. For Services and Nodes it first checks what the deletion would do and lists what it finds; it does not confirm while something blocks it.
-4. For Volumes, Namespaces and Nodes, type the number of objects chosen to go on.
+4. For Volumes, Namespaces and Nodes, type the names of those chosen to go on, in any order, between spaces or commas.
 5. Choose **Delete**.
 
 The objects are deleted one after another. If some fail, one message lists each that failed and why.
