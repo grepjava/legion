@@ -18,7 +18,7 @@ The palette has a search box, **Jump to a service, task, volume, studio, or acti
 |---|---|
 | **Pinned** | The pages you pinned to the side bar. |
 | **Recent** | The last pages you visited, up to eight, not counting the page you are on or pages you pinned. |
-| **Navigation** | The console's pages (Overview, Stacks, Diagnostics, Disk usage, Volumes, Images, Topology, Apply YAML, Deploy, Apps, Templates, Import compose, Network, Alerts; and for the cluster admin Operations, Audit and Console settings), then the list page of each kind of object you may see, such as **Services** or **Routes**. |
+| **Navigation** | Every page of the console, each with what it is for and its **g** chord where it has one (Operations, Audit, Console settings and Backup targets for the cluster admin only), then the list page of each kind of object you may see, such as **Services** or **Routes**. |
 | **Cluster objects** | Each Service, Task, Volume and Build in the namespace chosen in the top bar (all you can see, with **All I can see**), and for the cluster admin each Node. An entry reads as its kind, namespace and name, for example `Service shop/web`, with its state on the right. |
 | **Quick actions** | **Keep logs open: …** for each Task, **Open jail shell: …** for each running Task you may change, **Switch to dark theme**, **Switch to light theme**, **Follow system theme**, and **Switch to compact density** or **Switch to comfortable density**. |
 

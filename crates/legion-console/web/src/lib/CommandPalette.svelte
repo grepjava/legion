@@ -4,6 +4,7 @@
   import { goto } from '$app/navigation';
   import { api, type LObject } from './api.ts';
   import { lightDismiss } from './dialog.ts';
+  import { consolePages } from './pages.ts';
   import { t } from './i18n.svelte.ts';
   import { plural } from './kinds.ts';
   import { cannotWrite, openWorkbench, session, setDensity, setTheme } from './session.svelte.ts';
@@ -108,28 +109,11 @@
     const base: Item[] = [
       ...pins,
       ...recent,
-      { id: 'nav:/', group: navGroup, label: t('Overview'), detail: 'g o', run: () => goto('/') },
-      { id: 'nav:/stacks', group: navGroup, label: t('Stacks'), detail: 'compose apps: stop / start / remove together', run: () => goto('/stacks') },
-      { id: 'nav:/diagnostics', group: navGroup, label: t('Diagnostics'), detail: 'legion doctor on every node / support bundle', run: () => goto('/diagnostics') },
-      { id: 'nav:/disk', group: navGroup, label: t('Disk usage'), detail: 'images / tasks / volumes / builds', run: () => goto('/disk') },
-      { id: 'nav:/volumes', group: navGroup, label: t('Volumes'), detail: 'g v · ZFS / snapshots / migrate', run: () => goto('/volumes') },
-      { id: 'nav:/images', group: navGroup, label: t('Images'), detail: 'g i · OCI / search / build / push', run: () => goto('/images') },
-      { id: 'nav:/topology', group: navGroup, label: t('Topology'), detail: 'g t · pf reachability & VIPs', run: () => goto('/topology') },
-      { id: 'nav:/apply', group: navGroup, label: t('Apply YAML'), detail: 'g y · live dry-run diff', run: () => goto('/apply') },
-      { id: 'nav:/deploy', group: navGroup, label: t('Deploy'), detail: '/deploy', run: () => goto('/deploy') },
-      { id: 'nav:/apps', group: navGroup, label: t('Apps'), detail: '/apps · daemonless catalog', run: () => goto('/apps') },
-      { id: 'nav:/templates', group: navGroup, label: t('Templates'), detail: '/templates', run: () => goto('/templates') },
-      { id: 'nav:/import', group: navGroup, label: t('Import compose'), detail: '/import', run: () => goto('/import') },
-      { id: 'nav:/network', group: navGroup, label: t('Network'), detail: '/network', run: () => goto('/network') },
-      { id: 'nav:/alerts', group: navGroup, label: t('Alerts'), detail: 'g a', run: () => goto('/alerts') }
+      // Every page (lib/pages.ts), those for the cluster admin to them.
+      ...consolePages()
+        .filter((p) => !p.admin || session.me?.all)
+        .map((p) => ({ id: `nav:${p.href}`, group: navGroup, label: p.label, detail: p.detail, run: () => goto(p.href) }))
     ];
-    if (session.me?.all) {
-      base.push(
-        { id: 'nav:/cluster', group: navGroup, label: t('Operations'), detail: '/cluster', run: () => goto('/cluster') },
-        { id: 'nav:/audit', group: navGroup, label: t('Audit'), detail: '/audit', run: () => goto('/audit') },
-        { id: 'nav:/settings', group: navGroup, label: t('Console settings'), detail: '/settings', run: () => goto('/settings') }
-      );
-    }
     for (const k of session.kinds) {
       if (k.clusterScoped && !session.me?.all) continue;
       base.push({
