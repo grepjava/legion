@@ -66,6 +66,10 @@ members are told their role only on nodes that read it.
   replica first, waiting for one still catching up; the drain shows it as
   `switchover` meanwhile. With no other member running, it stops as
   before.
+- **A replica can start from a copy of the primary's data** taken as it ran
+  (a ZFS seed, a restored backup): the PostgreSQL plugin recovers it as a
+  standby on the primary's log. It recovered it on its own before, writing
+  a record the primary never had, and the replica could never follow.
 
 ### Networking
 
