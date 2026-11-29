@@ -132,7 +132,8 @@ members are told their role only on nodes that read it.
   from its primary's pod to each replica's (solid while streaming, with its
   lag; dashed while not), and each ZFS Volume's copy on another node as an
   arrow to that node (grouped by node) and on its card (`copy on NODE`);
-  `legion topology` says both.
+  `legion topology` says both. Each member's pod is tagged `primary` or
+  `replica`, since its name gives its ordinal, not its role.
 - **Making a running stateful Service replicated replaces its task from
   before**, whose container had no plugin mounted: told its role in place,
   it never answered, and the database stayed `forming` until stopped and
