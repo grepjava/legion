@@ -10,7 +10,7 @@
   import { ChevronRight, RotateCw, Trash2, X } from '@lucide/svelte';
   import { columns, tone } from '#lib/columns.ts';
   import { matches, parse } from '#lib/filter.ts';
-  import { plural } from '#lib/kinds.ts';
+  import { EVENT_KINDS, plural } from '#lib/kinds.ts';
   import Ico from '#lib/Ico.svelte';
   import { kindIcon } from '#lib/icons.ts';
   import { t } from '#lib/i18n.svelte.ts';
@@ -113,6 +113,9 @@
   function chooseAll(on: boolean) {
     chosen = on ? shown.map((o) => o.metadata.uid) : [];
   }
+  // A row opens on what happened to it lately (and a Volume's snapshots):
+  // only for the kinds events are worked out for.
+  const expandable = $derived(EVENT_KINDS.includes(kind) || kind === 'Volume');
   function flip(o: LObject) {
     const u = o.metadata.uid;
     opened = opened.includes(u) ? opened.filter((x) => x !== u) : [...opened, u];
@@ -247,10 +250,12 @@
               onchange={(e) => choose(o, e.currentTarget.checked)} />
           </td>
           <td class="name-cell">
-            <button type="button" class="open-row" data-look class:open aria-expanded={open}
-              aria-controls="detail-{o.metadata.uid}"
-              aria-label={t('What {name} holds', { name: o.metadata.name })}
-              onclick={() => flip(o)}><Ico icon={ChevronRight} size={14} /></button>
+            {#if expandable}
+              <button type="button" class="open-row" data-look class:open aria-expanded={open}
+                aria-controls="detail-{o.metadata.uid}"
+                aria-label={t('What {name} holds', { name: o.metadata.name })}
+                onclick={() => flip(o)}><Ico icon={ChevronRight} size={14} /></button>
+            {/if}
             <a href={href(o)}>{o.metadata.name}</a>
           </td>
           {#if !scoped}<td>{o.metadata.namespace}</td>{/if}
@@ -271,7 +276,7 @@
             </td>
           {/each}
         </tr>
-        {#if open}
+        {#if open && expandable}
           <tr class="detail-row" id="detail-{o.metadata.uid}">
             <td colspan={cols.length + (scoped ? 2 : 3)}><RowDetail object={o} /></td>
           </tr>

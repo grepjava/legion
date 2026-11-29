@@ -28,7 +28,7 @@ The heading is the kind's plural name with its icon. Under it is one toolbar. Wh
 | Filter box | Narrows the list. The text typed is kept in the address (`?filter=`), so a reload or a shared link keeps it. |
 | Count | `{shown} of {total}, live`: how many rows the filter keeps, of how many objects there are. |
 | Checkbox column | Chooses rows for the bulk actions. The checkbox in the header chooses every row shown, or clears them. |
-| Arrow beside the name | Opens the row in place to show what happened to the object lately (**Lately**), and for a Volume its ZFS snapshots (**Snapshots**). |
+| Arrow beside the name | Opens the row in place to show what happened to the object lately (**Lately**), and for a Volume its ZFS snapshots (**Snapshots**). Only the kinds that have events have it: Task, Service, Job, CronJob, Node, Volume and Build. |
 | **Name** | The object's name, a link to its detail page. |
 | **Namespace** | The object's namespace. Not shown for cluster-wide kinds. |
 | Kind columns | The columns of the kind, described below. |
@@ -65,7 +65,7 @@ The top of the page stays in place as you scroll. It holds:
 
 - The title: the kind's plural name (a link back to the list), a coloured dot for the object's state, the name, and the namespace as a chip.
 - For a Task or a Service, a tag saying how it runs: **FreeBSD Jail**, or **bhyve VM** with its vCPUs, memory and boot loader.
-- Buttons that open the object in the workbench at the bottom of the console, so it stays open while you go to other pages: **Keep events open** (Task, Service, Job, Node, Volume, Build), **Keep logs open** and **Keep a shell open** (Task), **Keep build log open** (Build).
+- Buttons that open the object in the workbench at the bottom of the console, so it stays open while you go to other pages: **Keep events open** (Task, Service, Job, CronJob, Node, Volume, Build), **Keep logs open** and **Keep a shell open** (Task), **Keep build log open** (Build).
 - The actions row: **Edit YAML**, the kind's own actions, and **Delete**. See [Actions](#actions).
 - The tabs of the object's views.
 
@@ -87,7 +87,7 @@ Every kind has **Details** first and **YAML** last. Other tabs come with some ki
 | **Data**, **Protection**, **Replica** | Volume | See [Volumes](/docs/storage/volumes). |
 | **Quota** | Namespace | Use against the namespace's quota. See [Quotas](/docs/config/quotas). |
 | **Log** | Build | The build's output. See [Builder](/docs/create/builder). |
-| **Events** | Task, Service, Job, Node, Volume, Build | What happened to the object lately. |
+| **Events** | Task, Service, Job, CronJob, Node, Volume, Build | What happened to the object lately. For a CronJob: each run started (**Ran**) or skipped (**Skipped**, with why). |
 | **YAML** | All | The object as stored, read only. |
 
 The tab open is kept in the address (`?tab=`), so a reload or a link opens the same tab. With the keyboard, the arrow keys move between tabs, and **Home** and **End** go to the first and last.

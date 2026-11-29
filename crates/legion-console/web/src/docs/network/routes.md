@@ -39,7 +39,7 @@ The list is at `/k/Route`. A Route's page is at `/k/Route/<namespace>/<name>`.
 | **Service** | The Service it sends requests to. |
 | **TLS** | **yes** when it serves HTTPS, else `—`. |
 
-The filter takes words, which match names, and labels as `key=value`, `key!=value` or `!key`. The count beside it reads "n of total, live": the list updates as Routes change. Click a heading to sort. Open a row with its arrow to see what happened to it **Lately**. Tick rows to delete several at once.
+The filter takes words, which match names, and labels as `key=value`, `key!=value` or `!key`. The count beside it reads "n of total, live": the list updates as Routes change. Click a heading to sort. Tick rows to delete several at once.
 
 ### A Route's page
 

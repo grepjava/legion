@@ -4,6 +4,7 @@
   // leaving the list.
   import { api, type LObject } from './api.ts';
   import Events from './Events.svelte';
+  import { EVENT_KINDS } from './kinds.ts';
   import { t } from './i18n.svelte.ts';
 
   let { object }: { object: LObject } = $props();
@@ -49,10 +50,12 @@
       {/if}
     </section>
   {/if}
-  <section>
-    <h3>{t('Lately')}</h3>
-    <Events {kind} namespace={ns} {name} />
-  </section>
+  {#if EVENT_KINDS.includes(kind)}
+    <section>
+      <h3>{t('Lately')}</h3>
+      <Events {kind} namespace={ns} {name} />
+    </section>
+  {/if}
 </div>
 
 <style>

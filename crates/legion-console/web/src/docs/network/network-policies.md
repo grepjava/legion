@@ -42,7 +42,7 @@ The list is at `/k/NetworkPolicy`. A policy's page is at `/k/NetworkPolicy/<name
 | **Ingress rules** | How many ingress rules it has. |
 | **Egress** | **not limited** when it has no `egress`, else how many egress rules, for example "2 rules". |
 
-The filter takes words, which match names, and labels as `key=value`, `key!=value` or `!key`. The list updates live. Click a heading to sort. Open a row with its arrow to see what happened to it **Lately**. Tick rows to delete several at once.
+The filter takes words, which match names, and labels as `key=value`, `key!=value` or `!key`. The list updates live. Click a heading to sort. Tick rows to delete several at once.
 
 ### A policy's page
 

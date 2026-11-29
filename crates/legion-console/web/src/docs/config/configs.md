@@ -31,7 +31,7 @@ The list follows the namespace chosen at the top of the page.
 | **Name** | The Config's name. Select it to open its page. |
 | **Namespace** | The namespace it belongs to. |
 
-The count beside the filter says how many rows pass the filter, out of all listed. The list is live. The arrow before a name opens the row on **Lately**, its latest events.
+The count beside the filter says how many rows pass the filter, out of all listed. The list is live.
 
 ### A Config's page
 

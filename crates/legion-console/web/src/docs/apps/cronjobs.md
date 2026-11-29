@@ -25,7 +25,7 @@ The CronJobs list and a CronJob's page are the generic [resource pages](/docs/ap
 
 ### The detail page
 
-A CronJob's page has the tabs **Details** and **YAML**. **Details** shows the schedule, version, UID and labels, and notes. **YAML** shows the CronJob as stored, with its status:
+A CronJob's page has the tabs **Details**, **Events** and **YAML**. **Details** shows the schedule, version, UID and labels, and notes, then **Runs**: the Jobs the CronJob made, newest first, each with its state, when it started and finished, and how many of its tasks succeeded, failed or run. **Events** says each run started (**Ran**, with its Job) or skipped (**Skipped**, with why), and each change to the spec. **YAML** shows the CronJob as stored, with its status:
 
 | Status field | Meaning |
 |---|---|
@@ -87,10 +87,9 @@ Neither asks first. The message says `{name} suspended` or `{name} resumed`.
 
 ### How to see a CronJob's runs
 
-1. Open **Applications** > **Jobs**.
-2. Type `legion.cronjob=<name>` in the filter, for example `legion.cronjob=backup`.
+Open the CronJob: its **Details** tab lists them under **Runs**, as they start and end. Each links to its Job.
 
-Or read `lastJob` on the CronJob's **YAML** tab.
+Or open **Applications** > **Jobs** and type `legion.cronjob=<name>` in the filter, for example `legion.cronjob=backup`.
 
 ### How to delete a CronJob
 

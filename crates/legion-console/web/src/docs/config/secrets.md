@@ -28,7 +28,7 @@ The list follows the namespace chosen at the top of the page. With **All I can s
 
 Secrets have no other columns. The count beside the filter (for example `3 of 3, live`) says how many rows pass the filter. The list is live: a Secret made or deleted elsewhere appears or goes at once.
 
-The arrow before a name opens the row on **Lately**, the latest events about the object, without leaving the list.
+
 
 ### A Secret's page
 

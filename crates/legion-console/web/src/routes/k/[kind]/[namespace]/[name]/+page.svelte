@@ -5,13 +5,14 @@
   import { fromAddress, keepInAddress } from '#lib/address.svelte.ts';
   import { api, follow, type LObject } from '#lib/api.ts';
   import { blocking, columns, serviceState, tone } from '#lib/columns.ts';
-  import { plural } from '#lib/kinds.ts';
+  import { EVENT_KINDS, plural } from '#lib/kinds.ts';
   import { t } from '#lib/i18n.svelte.ts';
   import Actions from '#lib/Actions.svelte';
   import Labels from '#lib/Labels.svelte';
   import Notes, { NOTE } from '#lib/Notes.svelte';
   import LogSearch from '#lib/LogSearch.svelte';
   import NodeTasks from '#lib/NodeTasks.svelte';
+  import CronJobRuns from '#lib/CronJobRuns.svelte';
   import ServiceTasks from '#lib/ServiceTasks.svelte';
   import NodeHost from '#lib/NodeHost.svelte';
   import Rollout from '#lib/Rollout.svelte';
@@ -132,9 +133,7 @@
       : []),
     ...(kind === 'Build' ? [{ id: 'buildlog', label: t('Log') }] : []),
     // The kinds events are worked out for (legion_api::event::KINDS).
-    ...(['Task', 'Service', 'Job', 'Node', 'Volume', 'Build'].includes(kind)
-      ? [{ id: 'events', label: t('Events') }]
-      : []),
+    ...(EVENT_KINDS.includes(kind) ? [{ id: 'events', label: t('Events') }] : []),
     { id: 'yaml', label: t('YAML') }
   ] as { id: typeof tab; label: string }[]);
   const cols = $derived(columns(kind));
@@ -229,7 +228,7 @@
             })}><Ico icon={toolIcon('build')} size={14} />{t('Keep build log open')}</button
         >
       {/if}
-      {#if ['Task', 'Service', 'Job', 'Node', 'Volume', 'Build'].includes(kind)}
+      {#if EVENT_KINDS.includes(kind)}
         <button
           type="button"
           class="sm"
@@ -366,6 +365,7 @@
       {/if}
     </dl>
     {#if kind === 'Service' || kind === 'Job'}<ServiceTasks owner={object} />{/if}
+    {#if kind === 'CronJob'}<CronJobRuns cronJob={object} />{/if}
     {#if kind === 'Node'}<NodeHost node={object} />{/if}
     {#if kind === 'Service'}<ServicePorts service={object} />{/if}
   {:else if tab === 'buildlog'}

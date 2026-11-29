@@ -16,3 +16,9 @@ export function scaling(s: { spec?: Record<string, any> }): { by: 'count' | 'aut
   if (a) return { by: 'auto', min: Number(a.min ?? 1), max: Number(a.max ?? a.min ?? 1) };
   return { by: 'count', min: 0, max: Infinity };
 }
+
+/** The kinds the managers work events out for (legion_api::event::KINDS;
+ * pure.test.ts checks the two agree). Only these have an Events tab and a
+ * row's "Lately": a Route's or a NetworkPolicy's opened on one always
+ * empty, and a CronJob's runs were nowhere. */
+export const EVENT_KINDS = ['Task', 'Service', 'Job', 'CronJob', 'Node', 'Volume', 'Build'];

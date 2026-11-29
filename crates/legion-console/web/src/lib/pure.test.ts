@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LObject } from './api.ts';
 import { matches, parse } from './filter.ts';
-import { scaling } from './kinds.ts';
+import { EVENT_KINDS, scaling } from './kinds.ts';
 import { byteCount, cores } from './quantity.ts';
 import { sumHeld } from './series.ts';
 import { toYaml } from './yaml.ts';
@@ -171,5 +171,17 @@ describe('how a Service scales', () => {
     expect(scaling({ spec: { mode: 'stateful', replicas: 2 } }).by).toBe('count');
     expect(scaling({ spec: { autoscale: { min: 2, max: 6 } } })).toEqual({ by: 'auto', min: 2, max: 6 });
     expect(scaling({ spec: { mode: 'global' } }).by).toBe('none');
+  });
+});
+
+describe('the kinds with events', () => {
+  it('are those the managers work events out for', () => {
+    const rust = Object.values(
+      import.meta.glob<string>('../../../../legion-api/src/event.rs', { query: '?raw', import: 'default', eager: true })
+    )[0];
+    const list = /pub const KINDS: \[Kind; \d+\] = \[([^\]]*)\]/.exec(rust)?.[1] ?? '';
+    const kinds = [...list.matchAll(/Kind::(\w+)/g)].map((m) => m[1]).sort();
+    expect(kinds.length).toBeGreaterThan(0);
+    expect([...EVENT_KINDS].sort()).toEqual(kinds);
   });
 });
