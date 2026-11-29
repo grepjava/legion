@@ -145,6 +145,12 @@ pub trait Control: Send + Sync + 'static {
         None
     }
 
+    /// Heartbeat periods the leader lets a node be silent before it marks
+    /// it down, as the last heartbeat's answer said.
+    fn down_after_heartbeats(&self) -> u32 {
+        legion_api::node::DOWN_AFTER_HEARTBEATS
+    }
+
     /// Sessions users open with the node's tasks, as any manager offers
     /// them.
     fn sessions(&self, node: &str) -> mpsc::Receiver<Offer>;
@@ -231,6 +237,9 @@ pub struct GrpcControl {
     /// Days between scrubs, as the last heartbeat's answer gave them; 0
     /// for none.
     scrub_days: Arc<std::sync::atomic::AtomicU32>,
+    /// Periods the leader lets a node be silent, as the last heartbeat's
+    /// answer said.
+    down_after: Arc<std::sync::atomic::AtomicU32>,
 }
 
 /// The CAs the cluster trusts, the issuing one first, and that one's
@@ -288,6 +297,9 @@ impl GrpcControl {
             ca: Arc::new(watch::channel(None).0),
             role: Arc::new(watch::channel(String::new()).0),
             scrub_days: Arc::default(),
+            down_after: Arc::new(std::sync::atomic::AtomicU32::new(
+                legion_api::node::DOWN_AFTER_HEARTBEATS_BEFORE,
+            )),
         })
     }
 
@@ -958,11 +970,22 @@ impl Control for GrpcControl {
         }
         self.scrub_days
             .store(resp.scrub_every_days, std::sync::atomic::Ordering::Relaxed);
+        // A manager from before says nothing, and counted 8.
+        let down_after = match resp.down_after_heartbeats {
+            0 => legion_api::node::DOWN_AFTER_HEARTBEATS_BEFORE,
+            n => n,
+        };
+        self.down_after
+            .store(down_after, std::sync::atomic::Ordering::Relaxed);
         Ok(Duration::from_millis(resp.period_ms.max(100).into()))
     }
 
     fn scrub_every_days(&self) -> Option<u32> {
         Some(self.scrub_days.load(std::sync::atomic::Ordering::Relaxed)).filter(|d| *d > 0)
+    }
+
+    fn down_after_heartbeats(&self) -> u32 {
+        self.down_after.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

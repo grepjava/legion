@@ -9,9 +9,17 @@ use crate::quantity::{Bytes, Cpu};
 use crate::service::TaintEffect;
 
 /// Heartbeat periods a node may be silent for before the leader marks it
-/// down and its tasks are orphaned. An agent cut off from the managers that
-/// long stops its pods that must not run twice (`onPartition: stop`).
-pub const DOWN_AFTER_HEARTBEATS: u32 = 8;
+/// down and its tasks are orphaned: 40 s at the 2 s period. An agent cut off
+/// from the managers that long stops its pods that must not run twice
+/// (`onPartition: stop`), counting as the leader says in each heartbeat's
+/// answer. A link that stalls for half a minute (Wi-Fi, a home LAN) is not
+/// a lost node: at 16 s (8 periods) such stalls stopped a database and
+/// failed it over twice in an afternoon (seen 2026-11-29).
+pub const DOWN_AFTER_HEARTBEATS: u32 = 20;
+
+/// The periods managers before [`DOWN_AFTER_HEARTBEATS`] was said in the
+/// heartbeat's answer counted, for an answer that does not say.
+pub const DOWN_AFTER_HEARTBEATS_BEFORE: u32 = 8;
 
 /// Label (`true`) marking the nodes that serve HTTPS routes. While no node
 /// has it, any node may read routes' certificates; once one has it, only

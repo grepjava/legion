@@ -37,8 +37,8 @@ service Dispatcher {
   rpc ClaimVolume(ClaimVolumeRequest) returns (ClaimVolumeResponse);
   // A secret or config one of the node's tasks uses.
   rpc Data(DataRequest) returns (DataResponse);
-  // Tells the leader the node is alive. A node silent for three periods is
-  // marked down.
+  // Tells the leader the node is alive. A node silent for five periods is
+  // suspect, and for `down_after_heartbeats` down.
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
   // Sessions users open with the node's tasks. An agent keeps this stream
   // open with every manager, so each can reach it, and answers each offer
@@ -276,4 +276,8 @@ message HeartbeatResponse {
   // Days between scrubs of the node's pools (the Node's scrubEveryDays);
   // 0 for none.
   uint32 scrub_every_days = 6;
+  // Periods a node may be silent before the leader marks it down: an agent
+  // cut off that long stops its pods that must not run twice. 0 from
+  // managers before, which counted 8.
+  uint32 down_after_heartbeats = 7;
 }

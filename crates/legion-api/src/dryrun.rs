@@ -117,7 +117,7 @@ pub struct Finding {
 
 /// What a manager leaving the Raft membership (demoted, or its node
 /// removed) does to the managers: `managers` as they are, `leader` the
-/// one that leads now. The leader leaving means an election, about 16 s
+/// one that leads now. The leader leaving means an election, about 20 to 30 s
 /// with no leader (`leader`); fewer than three voters left can lose none
 /// (`quorum`); one manager left that may lead, the others witnesses, can't
 /// lose it (`leaders`), and none blocks. Nothing for a node that is no
@@ -176,7 +176,7 @@ pub fn membership(node: &str, managers: &[crate::ha::Manager], leader: &str) -> 
         out.push(finding(
             Severity::Warning,
             "leader",
-            "it leads: the other managers elect another, about 16 s with no leader (nothing is \
+            "it leads: the other managers elect another, about 20 to 30 s with no leader (nothing is \
              placed or changed; running tasks carry on)"
                 .into(),
         ));

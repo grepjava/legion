@@ -64,8 +64,9 @@ const FORWARDED_ISSUED: &str = "legion-forwarded-issued";
 const FORWARDED_CA: &str = "legion-forwarded-ca";
 /// Heartbeats missed before a node is suspect: its tasks leave the
 /// services' endpoints, so other nodes stop sending them connections,
-/// long before it is down and they are replaced.
-const SUSPECT_HEARTBEATS: u32 = 3;
+/// long before it is down and they are replaced: 10 s at the 2 s period,
+/// past the stalls of a Wi-Fi link.
+const SUSPECT_HEARTBEATS: u32 = 5;
 
 /// Attempts at a read-modify-write that keeps losing to other writers.
 const ATTEMPTS: usize = 5;
@@ -1565,6 +1566,7 @@ impl Dispatcher for DispatcherService {
             .unwrap_or(0) as u32;
         Ok(Response::new(HeartbeatResponse {
             period_ms: self.period.as_millis() as u32,
+            down_after_heartbeats: legion_api::node::DOWN_AFTER_HEARTBEATS,
             managers: self.managers(),
             trust_pem,
             issuer,

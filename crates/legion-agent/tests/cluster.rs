@@ -760,7 +760,7 @@ spec:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_silent_node_loses_its_connections_before_its_tasks() {
-    // Suspect after three missed heartbeats, down after eight: 3 s and 8 s.
+    // Suspect after five missed heartbeats, down after twenty: 5 s and 20 s.
     let mut c = Cluster::start_with(3, Duration::from_secs(1)).await;
     c.apply(WEB).await;
     eventually("one task per node", async || {

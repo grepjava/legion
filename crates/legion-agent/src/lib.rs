@@ -352,14 +352,15 @@ impl<R: Runtime, C: Control> Agent<R, C> {
             r = register(&ctx, &status) => r,
             _ = &mut shutdown => return,
         };
-        // When the last heartbeat the managers answered was sent, and their
-        // period: registered, the node was heard from just now. Until a
-        // heartbeat says the period, a second, shorter than any the
-        // managers use by default: a pod that must not run twice stops
-        // early rather than late.
+        // When the last heartbeat the managers answered was sent, and how
+        // long the leader lets a node be silent before it marks it down
+        // (period times periods, as the answer said): registered, the node
+        // was heard from just now. Until a heartbeat says, 8 s, shorter
+        // than any the managers use by default: a pod that must not run
+        // twice stops early rather than late.
         let heard = Arc::new(std::sync::Mutex::new((
             tokio::time::Instant::now(),
-            Duration::from_secs(1),
+            Duration::from_secs(1) * legion_api::node::DOWN_AFTER_HEARTBEATS_BEFORE,
         )));
         // The load balancer addresses this node took up, and the CARP
         // state of each, which heartbeats report.
@@ -667,8 +668,8 @@ impl<R: Runtime, C: Control> Agent<R, C> {
                     // Cut off as long as the leader takes to mark this node
                     // down: its pods that must not run twice stop now, as
                     // they are about to be replaced (docs/PARTITIONS.md).
-                    let (at, period) = *heard.lock().unwrap_or_else(|e| e.into_inner());
-                    if at.elapsed() >= period * legion_api::node::DOWN_AFTER_HEARTBEATS {
+                    let (at, down_after) = *heard.lock().unwrap_or_else(|e| e.into_inner());
+                    if at.elapsed() >= down_after {
                         let current = assignments.borrow();
                         for (uid, w) in workers.iter_mut() {
                             if !w.stopping
@@ -1423,13 +1424,15 @@ async fn heartbeats<R: Runtime, C: Control>(
             .await
         {
             Ok(p) => {
-                *heard.lock().unwrap_or_else(|e| e.into_inner()) = (sent, p);
+                // As long as the leader lets a node be silent, as its answer
+                // said (a manager from before: 8 periods).
+                let down_after = p * control.down_after_heartbeats();
+                *heard.lock().unwrap_or_else(|e| e.into_inner()) = (sent, down_after);
                 // Until the managers would mark this node down, counted
                 // from when they were asked, as `heard` is: the moment
                 // this node's pods that must not run twice stop, by their
                 // supervisors when no agent is here to.
-                let until =
-                    sent_ms + (p * legion_api::node::DOWN_AFTER_HEARTBEATS).as_millis() as u64;
+                let until = sent_ms + down_after.as_millis() as u64;
                 if let Err(e) = legion_runtime::fence::renew(&lease, until) {
                     tracing::error!(
                         lease = %lease.display(),

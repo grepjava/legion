@@ -250,7 +250,7 @@ pub fn check(c: &Cluster) -> Vec<Finding> {
                 Severity::Risk,
                 "one-replica",
                 "One replica: if its node is lost, it is down until it starts on another \
-                 (16 s at least, longer if the image must be pulled or its data is on that node)"
+                 (40 s at least, longer if the image must be pulled or its data is on that node)"
                     .into(),
                 if spec.mode == ServiceMode::Stateful {
                     "A database: run a replica of it beside it with its own replication, the two \
