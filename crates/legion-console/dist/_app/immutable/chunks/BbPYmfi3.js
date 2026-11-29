@@ -1,4 +1,4 @@
-import{A as e,D as t,J as n,K as r,L as i,Q as a,V as o,_t as s,at as c,bt as l,ct as u,d,et as f,gt as p,it as m,lt as h,m as g,nt as _,ot as v,p as y,pt as b,st as x,tt as S,ut as C,w as ee,x as w,xt as T,z as E}from"../chunks/D8wUbpUU.js";import{r as D}from"../chunks/DOZlAaDb.js";import{t as O}from"../chunks/B18aX58B.js";import"../chunks/DC4YenUA.js";import{a as te,c as ne,i as re,o as ie,r as ae,s as oe,t as se}from"../chunks/CuTAWxe6.js";import{a as k}from"../chunks/BpDwS7CR.js";var A=te(Object.assign({"../docs/apps/cronjobs.md":`---
+import{t as e}from"./DK3Fl9T5.js";import{a as t}from"./DlqVGVXv.js";var ee=`---
 title: CronJobs
 summary: Make a Job on a schedule, run one now, and suspend or resume the schedule.
 pages: /k/CronJob, /k/CronJob/*
@@ -112,7 +112,7 @@ Or read \`lastJob\` on the CronJob's **YAML** tab.
 | A run was skipped | With \`concurrencyPolicy: forbid\`, a run is skipped while the last one still runs; with \`startingDeadline\`, a run that could not start in time is skipped. \`message\` says which. |
 | \`CronJob/{namespace}/{name} already ran this minute, as Job/…\` | A Job for this minute is there already, from the schedule or an earlier **Run now**. Wait for the next minute. |
 | Old runs gone | The CronJob keeps only \`successfulJobsHistoryLimit\` succeeded and \`failedJobsHistoryLimit\` failed Jobs. |
-`,"../docs/apps/jobs.md":`---
+`,n=`---
 title: Jobs
 summary: Run pods to completion, retrying failures, and follow their tasks and logs.
 pages: /k/Job, /k/Job/*
@@ -223,7 +223,7 @@ A Job runs once. To run it again, delete it and apply it again, or apply it unde
 | State \`failed\` | More tasks failed than \`backoffLimit\` allows, or it ran past \`activeDeadline\`. See [How to find why a Job failed](#how-to-find-why-a-job-failed). |
 | Tasks stay \`pending\` | No node has room or meets its placement, or the namespace's quota is reached. Read the task's **Message**. |
 | \`No tasks yet.\` | The controller has not made the Job's first task yet. |
-`,"../docs/apps/resources.md":`---
+`,r=`---
 title: Resource lists and pages
 summary: The list and detail pages every kind of object shares, with their filter, bulk actions, tabs and actions.
 pages: /k/*, /k/*/*
@@ -470,7 +470,7 @@ When you may not change an object, the buttons are still shown but disabled, wit
 | \`deleted\` on a detail page | The object was deleted while the page was open. |
 | \`Nothing has happened to it lately that this manager saw.\` | No events in the last hour, or the manager restarted since. |
 | Buttons disabled with \`Read only:\` | Your role does not let you change the object. See [Permissions](#permissions). |
-`,"../docs/apps/service-details.md":`---
+`,i=`---
 title: Service detail parts
 summary: The parts of a Service's page: its tasks, the links to its ports, its database replication, log search, terminal, files and usage charts.
 pages: /k/Service/*
@@ -635,7 +635,7 @@ Without the role, the change form is disabled with the reason.
 | \`No line matched.\` | Nothing in the window holds the text. Try a longer window or less text. |
 | \`No usage heard in the last hour: nothing ran, or the leader started since.\` | No samples yet. A new leader starts with none for the last hour. |
 | \`{namespace} has no quota.\` | The cluster admin has set no quota on the namespace. |
-`,"../docs/apps/services.md":`---
+`,a=`---
 title: Services
 summary: Run and manage long-running workloads: their modes, replicas, ports, updates, scaling and restarts.
 pages: /k/Service, /k/Service/*
@@ -843,7 +843,7 @@ A user who may only look sees the buttons disabled, with the reason.
 | **Roll back** disabled, \`No update to roll back\` | The Service has had no update. |
 | \`{image} (tag moved)\` | The tag now names another image. Choose **Restart** to run it. |
 | \`The Service changed meanwhile\` | Someone changed it after the page read it. Look again and roll out once more. |
-`,"../docs/apps/stacks.md":`---
+`,o=`---
 title: Stacks
 summary: See the services a compose file became together, and stop, start or remove them as one.
 pages: /stacks
@@ -921,7 +921,7 @@ Without the role, the buttons are disabled with the reason on hover.
 | A stack is missing | The namespace chooser at the top hides it. Choose **All I can see** or the stack's namespace. |
 | \`partly stopped\` | Some of its Services were stopped one by one. Choose **Start all** to start them. |
 | Ready count below what is wanted | A Service's tasks are not ready. Open the Service to see its tasks. |
-`,"../docs/apps/tasks.md":`---
+`,s=`---
 title: Tasks
 summary: Look at the tasks Services and Jobs run: their state, node, logs and files, and a shell inside them.
 pages: /k/Task, /k/Task/*
@@ -1092,7 +1092,7 @@ Reading a task's files takes the same role as a shell in it. Without it, the Fil
 | **Open** disabled, \`The task is not running\` | A shell can be opened only in a running task. |
 | \`the command exited with 127\` | The command was not found in the container. Try \`/bin/sh\` or a full path. |
 | A task deleted by hand comes back | Its owner made a new one. Scale or stop the Service instead. |
-`,"../docs/cluster/audit.md":`---
+`,c=`---
 title: Audit
 summary: See who did what to which object, and whether it went through, filtered as legion audit filters it.
 pages: /audit
@@ -1168,7 +1168,7 @@ Only the cluster admin may read the audit log.
 - **\`More matched than 200: the newest are left out. Narrow the filter or the time.\`** More entries matched than are fetched. Choose a shorter **Since** or add a filter.
 - **\`Nothing matches.\`** No entry matches the filters in the time chosen, or the search hides them.
 - **A refusal for a user who is not the cluster admin.** Only the cluster admin may read the audit log.
-`,"../docs/cluster/clusters.md":`---
+`,l=`---
 title: Clusters
 summary: Move between the consoles of several clusters and see who you are signed in as on each.
 pages: /clusters
@@ -1230,7 +1230,7 @@ Anyone signed in can open the page. What it shows for each cluster is what that 
 - **No Clusters section in the side bar.** The console settings list no other cluster.
 - **\`Cannot tell: ...\` for a cluster that is up.** That cluster's settings may not list this console back, or the two consoles are not on one site.
 - **Always Sign in, though you signed in there.** The consoles are on different sites, so the browser does not send that session to this page. Use the link to open the cluster.
-`,"../docs/cluster/nodes.md":`---
+`,u=`---
 title: Nodes
 summary: See every machine in the cluster, its state, host and pools, and pause, drain, promote, demote, label, taint or remove it.
 pages: /k/Node, /k/Node/*
@@ -1401,7 +1401,7 @@ Only the cluster admin may list, read, change or remove Nodes. A user sees the n
 - **\`The node changed meanwhile (its heartbeat, perhaps); try again.\`** A taint was written over a version that changed. Try again.
 - **The drain's button stays disabled.** The check found something that blocks it, such as work no other node would take, or a Volume that cannot move. Deal with it, or drain from the CLI with \`--force\`.
 - **No Lead button on a manager.** It is already the leader, or the console does not know the leader yet.
-`,"../docs/cluster/operations.md":`---
+`,d=`---
 title: Operations
 summary: Run the cluster as its admin: the certificate authority and its rotation, join tokens, autolock, backups of the control state, and users' credentials.
 pages: /cluster
@@ -1542,7 +1542,7 @@ Everything on this page is the cluster admin's alone. For anyone else its button
 - **A holder stays amber.** That node has not taken its new certificate. It may be down: check it on the Nodes page.
 - **\`a role and a namespace go together\`.** Give both, or neither.
 - **\`user name: ...\`.** The name is not a DNS label: use lowercase letters, digits and \`-\`.
-`,"../docs/cluster/plugins.md":`---
+`,f=`---
 title: Plugins
 summary: Add pages of your own to the console, as a Config holding one HTML page, which reads its namespace as the user and changes nothing.
 pages: /plugins/*/*
@@ -1650,7 +1650,7 @@ What the plugin reads is what the user opening it may read: a \`view\` user's pl
 - **\`no such request\`.** The \`op\` was not \`list\`, \`get\` or \`me\`.
 - **\`no such plugin\`.** The Config is missing, does not carry the label \`legion.console-plugin: page\`, or its value is not readable.
 - **A script tries to fetch something and fails.** Plugins reach no address. Ask the console for objects instead, or put what the page needs in the page itself.
-`,"../docs/cluster/settings.md":`---
+`,p=`---
 title: Console settings
 summary: Set this cluster's console for everyone using it: its name, a banner, side-bar links, other clusters, the default namespace and the session length.
 pages: /settings
@@ -1735,7 +1735,7 @@ Anyone signed in can read the settings. Only the cluster admin may save them: fo
 - **The form stays greyed out.** The settings could not be read; the error is shown under the form.
 - **A user does not start in the default namespace.** They have no role in it, so they start in **All I can see**.
 - **A session ended sooner than the length set.** Sessions open before the change keep their old length, and none outlasts its certificate.
-`,"../docs/concepts/high-availability.md":`---
+`,m=`---
 title: High availability
 summary: How managers keep the cluster's state with Raft, how a leader is elected and handed on, what a witness is, and how lost nodes are found and replaced.
 order: 10
@@ -1842,7 +1842,7 @@ A node's agent talks to one manager. When that manager restarts, the agent moves
 | [Availability](/availability) | Every single point of failure, each with a **Fix**. |
 | [Nodes](/k/Node) | Each node's state: \`ready\`, \`suspect\` or \`down\`. |
 | [Alerts](/alerts) | \`manager-silent\`, \`node-down\` and the others. |
-`,"../docs/concepts/partitions.md":`---
+`,h=`---
 title: When a cluster splits
 summary: What Legion does when nodes cannot reach the managers, when managers lose their majority, and how pods that must not run twice are stopped.
 order: 20
@@ -1941,7 +1941,7 @@ A ZFS Volume can keep a replica on another node. With \`failover: automatic\`, t
 - **Tasks**: an orphaned task's state, and its replacement on another node.
 - **A Service's details**: its tasks, old and new.
 - **Alerts**: \`node-down\`.
-`,"../docs/concepts/preferred-placement.md":`---
+`,g=`---
 title: Preferred leader and primary
 summary: Have leadership return to one manager, and a replicated database's primary return to one member, after a failover moved them away.
 order: 50
@@ -2030,7 +2030,7 @@ Remove the label from the Service. The primary then stays wherever the next fail
 
 - Use \`legion.lead=true\` on the manager with the best link and the most room, so the leader is there whenever it is up. It also helps before an upgrade: leadership comes back by itself after the machine restarts.
 - Use \`legion.primary\` when one member's node is better placed for writes (faster disks, closer to the clients), so the primary returns there after a failover.
-`,"../docs/concepts/replication.md":"---\ntitle: Database replication\nsummary: How a stateful Service replicates a database among its members, one primary and the others replicas, and how Legion fails it over.\norder: 30\nrelated: concepts/preferred-placement, concepts/volume-replication, concepts/partitions, apps/service-details, observe/topology\n---\nA stateful Service can have its members replicate a database among themselves: one **primary**, which takes writes, and **replicas**, which stream its log. Losing the primary then loses seconds of writes (asynchronous) or none (synchronous), and replicas can serve reads.\n\nLegion decides which member is primary, and records it in the cluster's state. A **replication plugin** does the database's part: it makes a data directory ready, reports where the member stands, and promotes and re-points members. Legion ships a plugin for PostgreSQL, `postgres`. Anyone can write one for another database, to a published contract (SPI v1).\n\n> **Note:** A Volume's ZFS replica is a different thing: a copy of the data taken every so often, unusable until it takes over. For a database, replicating the database itself loses less. See [Volume replication](/docs/concepts/volume-replication). A member's claim may not have both.\n\n## The replication spec\n\n```yaml\napiVersion: legion/v1\nkind: Service\nmetadata:\n  name: pg\n  namespace: data\nspec:\n  mode: stateful\n  replicas: 3\n  replication:\n    plugin: postgres          # or command: [PATH, ARGS...] from the image\n    container: postgres       # default: the pod's only container\n    options:\n      replicationPasswordFile: /run/secrets/pg-replication\n    failover: automatic       # automatic (the default) or manual\n    failoverAfter: 30s        # a primary not ready this long, its node up, counts as lost\n    maximumLag: 64Mi          # automatic failover passes over a replica further behind\n    synchronous: 1            # replicas that must confirm each commit; 0 is asynchronous\n    read: true                # a pg-read address over the replicas\n    reclone: deny             # allow: a member that cannot follow is emptied and copied anew\n  pod:\n    onPartition: stop         # required with failover: automatic\n    # containers, the Secret mounted at /run/secrets/pg-replication, a claim for the data...\n```\n\n| Field | What it does |\n|---|---|\n| `plugin` | A plugin from the node's plugin directory (`/usr/local/libexec/legion/replication`), mounted read-only into the container. `postgres` is shipped with Legion. |\n| `command` | Or an executable in the image, with its arguments. |\n| `options` | Passed to the plugin as given. Secrets go in as files the pod mounts, named here. |\n| `failover` | `automatic`: the leader promotes a replica when the primary is lost. `manual`: it fences the primary, reports and waits for you. |\n| `failoverAfter` | How long a primary whose node is up may be unready before it counts as lost. 30 s by default, at least 5 s. |\n| `maximumLag` | Automatic failover passes over a replica further behind the primary than this. |\n| `synchronous` | How many replicas must confirm each commit. Fewer than `replicas`. |\n| `read` | A second address and name, `<service>-read`, over the ready replicas. |\n| `reclone` | What becomes of a member whose data cannot follow the primary: `deny` waits for you; `allow` empties its data directory and copies the primary anew. |\n\nAdmission refuses `replication` outside `mode: stateful`, `failover: automatic` without `onPartition: stop`, a claim that also has a ZFS `replica`, and `synchronous` of `replicas` or more.\n\n## Members and routing\n\nEach member is a task `<service>-<ordinal>` with its own Volume, on its own node. The first time, member 0 starts first and becomes primary.\n\n- **Writes**: the Service's own address and name (`<service>.<namespace>`) go to the primary alone, and only while it is ready and its plugin reports it primary and healthy. During a change of primary the address has no endpoint, so connections fail fast rather than reach an old primary.\n- **Reads**: with `read: true`, `<service>-read.<namespace>` goes to the ready replicas, or to the primary while none is ready.\n- **One member**: `<service>-<n>.<service>.<namespace>` reaches member n.\n\n## Asynchronous and synchronous\n\n- **Asynchronous** (`synchronous: 0`): the primary commits without waiting. A failover can lose what the promoted replica had not received yet, up to `maximumLag`.\n- **Synchronous** (`synchronous: k`): each commit waits for k replicas to confirm it. The primary waits only for replicas that are healthy and streaming, so a lost replica never stops it taking writes; with none left, it runs on without waiting. A failover promotes only a replica of that set, and waits until enough of them have reported to be sure it holds every confirmed commit.\n\n## Failover\n\nThe leader handles a lost primary in four steps:\n\n1. **The primary is lost**: its node is down and its task orphaned, or its node is up but the task has not been ready, or healthy, for `failoverAfter`.\n2. **Fence it**: on a node that is up, its task is stopped and the stop confirmed. On a node that is down, every task of the Service there must have `onPartition: stop` and have been orphaned for its stop grace period plus 5 s. Otherwise Legion waits and says why.\n3. **Pick a replica**: the one furthest ahead, which reported in the last 15 s from a ready node and is within `maximumLag`. Ties go to the lowest ordinal.\n4. **Record, then act**: the new epoch and primary are recorded first, then the replica is promoted and the others told to follow it.\n\nWith `failover: manual`, Legion stops after step 2 and waits for you to name a member.\n\n### The old primary comes back\n\nThe old primary's task starts again as a replica. Before it starts, its plugin makes the data follow the new primary: the PostgreSQL plugin rewinds it with `pg_rewind`, or copies the primary anew if the history cannot be rewound and `reclone: allow` is set. With `reclone: deny`, a member that cannot follow is marked `diverged` and waits for you.\n\n### Planned changes hand over first\n\nA drain of the primary's node, a rolling update, and a scale-down past the primary switch over to a healthy replica first, so the primary is never simply stopped. A rolling update replaces the replicas first and the primary last.\n\n## Switchover and manual failover\n\nOn the Service's **Replication** tab, under **Change the primary**:\n\n1. Choose the **Kind**, **Switchover (planned, loses nothing)** or **Failover (the primary is lost)**. See the table below.\n2. Choose **To**: a member, or for a switchover **the replica furthest ahead**.\n3. For a failover only, **Force (pass over lag and synchronous checks)** promotes the member however far behind it is. Commits it lacks are lost.\n4. Review the change and select **Ask for the switchover** or **Ask for the failover**.\n\n| Kind | What happens |\n|---|---|\n| Switchover | The primary is stopped cleanly, and the target promoted once it holds all the primary wrote. Writes fail for the few seconds this takes. |\n| Failover | The primary is stopped, or waited for to stop, then the member chosen is promoted. It is refused while that member is further behind than `maximumLag`, or not one the primary waited for, unless forced. |\n\nThe request is written into the Service's spec, and the leader acts on it once. The tab then says `Asked for; not yet taken up.`, `Taken up.`, or `Refused: WHY`. While a change is under way, no new one can be asked for.\n\nFrom the command line:\n\n```sh\nlegion replication status pg -n data\nlegion replication switchover pg -n data --to pg-1\nlegion replication failover pg -n data --to pg-2 --force\n```\n\n## Which member is primary\n\nMember names give the ordinal, not the role: after a failover, `pg-1` may be the primary. To tell:\n\n| Where | What it shows |\n|---|---|\n| The Service's **Replication** tab | The **Primary** card names it, with the epoch. In the members table it is tagged `named primary`; the **Role** column says what each member's database reports. |\n| [Topology](/topology) | Each member's pod is tagged `primary` or `replica`, with an arrow from the primary to each replica: solid while streaming, with its lag; dashed while not. |\n| `legion replication status SVC` | Each member's role, health, position and lag, and the primary Legion names. |\n\n## The Replication tab\n\nThe tab is shown on a Service that has `replication`, or had it.\n\n| Part | What it shows |\n|---|---|\n| **Primary** | The member named primary, and the epoch (it goes up by one with each new primary). |\n| **Phase** | `forming`, `healthy`, `degraded` (a replica missing, unhealthy or behind), `failing-over` or `split` (a member called a replica says it is primary), and why. |\n| **Synchronous** | How many replicas confirm each commit and which, or `async` with the failover mode. |\n| Members | **Member**, **Role** (and `streaming`), **Healthy**, **Position** (term/offset), **Lag** (bytes and seconds), **Heard** (how long ago it reported), **Task**, and `diverged` or the last error. |\n| Archive | With `archive`, where the log is shipped and when it was last shipped and pruned. |\n| **Last change** | The last failover or switchover: from, to, how long ago and why. |\n\nA banner says when a change is under way: its kind, for how long, from and to, and why.\n\n## The PostgreSQL plugin\n\nThe `postgres` plugin drives the image's own PostgreSQL tools (13 or later): `initdb` with checksums on the first primary, `pg_basebackup` for a new replica, `pg_rewind` for an old primary, a replication slot per member, and `synchronous_standby_names` for synchronous replicas.\n\n| Option | Default | |\n|---|---|---|\n| `pgdata` | `$PGDATA` | The data directory. |\n| `port` | 5432 | |\n| `superuserPasswordFile` | | For `initdb`. |\n| `replicationUser` | `replicator` | Created on the first primary. |\n| `replicationPasswordFile` | required | A Secret mounted in the pod. |\n| `maxSlotWalKeepSize` | `4GB` | Bounds what a stopped replica's slot holds on the primary. |\n| `walKeepSize` | `512MB` | WAL every member keeps, so an old primary can be rewound. |\n| `initdbArgs` | `[]` | Added to `initdb`. |\n\n## Alerts\n\n| Alert | When |\n|---|---|\n| `database-degraded` | A replica is missing, unhealthy or behind (warning). |\n| `database-split` | A member called a replica says it is primary (critical). |\n| `database-stalled` | A change of primary has been under way for over 3 minutes (critical). |\n| `archive-late` | Three runs of log archiving in a row failed. |\n\n## Related settings\n\n- To have one member back as primary after a failover, label the Service `legion.primary: \"0\"`. See [Preferred leader and primary](/docs/concepts/preferred-placement).\n- `replication.archive` ships the database's log to a BackupTarget, and `legion replication restore` restores it to a point in time.\n","../docs/concepts/volume-replication.md":`---
+`,_="---\ntitle: Database replication\nsummary: How a stateful Service replicates a database among its members, one primary and the others replicas, and how Legion fails it over.\norder: 30\nrelated: concepts/preferred-placement, concepts/volume-replication, concepts/partitions, apps/service-details, observe/topology\n---\nA stateful Service can have its members replicate a database among themselves: one **primary**, which takes writes, and **replicas**, which stream its log. Losing the primary then loses seconds of writes (asynchronous) or none (synchronous), and replicas can serve reads.\n\nLegion decides which member is primary, and records it in the cluster's state. A **replication plugin** does the database's part: it makes a data directory ready, reports where the member stands, and promotes and re-points members. Legion ships a plugin for PostgreSQL, `postgres`. Anyone can write one for another database, to a published contract (SPI v1).\n\n> **Note:** A Volume's ZFS replica is a different thing: a copy of the data taken every so often, unusable until it takes over. For a database, replicating the database itself loses less. See [Volume replication](/docs/concepts/volume-replication). A member's claim may not have both.\n\n## The replication spec\n\n```yaml\napiVersion: legion/v1\nkind: Service\nmetadata:\n  name: pg\n  namespace: data\nspec:\n  mode: stateful\n  replicas: 3\n  replication:\n    plugin: postgres          # or command: [PATH, ARGS...] from the image\n    container: postgres       # default: the pod's only container\n    options:\n      replicationPasswordFile: /run/secrets/pg-replication\n    failover: automatic       # automatic (the default) or manual\n    failoverAfter: 30s        # a primary not ready this long, its node up, counts as lost\n    maximumLag: 64Mi          # automatic failover passes over a replica further behind\n    synchronous: 1            # replicas that must confirm each commit; 0 is asynchronous\n    read: true                # a pg-read address over the replicas\n    reclone: deny             # allow: a member that cannot follow is emptied and copied anew\n  pod:\n    onPartition: stop         # required with failover: automatic\n    # containers, the Secret mounted at /run/secrets/pg-replication, a claim for the data...\n```\n\n| Field | What it does |\n|---|---|\n| `plugin` | A plugin from the node's plugin directory (`/usr/local/libexec/legion/replication`), mounted read-only into the container. `postgres` is shipped with Legion. |\n| `command` | Or an executable in the image, with its arguments. |\n| `options` | Passed to the plugin as given. Secrets go in as files the pod mounts, named here. |\n| `failover` | `automatic`: the leader promotes a replica when the primary is lost. `manual`: it fences the primary, reports and waits for you. |\n| `failoverAfter` | How long a primary whose node is up may be unready before it counts as lost. 30 s by default, at least 5 s. |\n| `maximumLag` | Automatic failover passes over a replica further behind the primary than this. |\n| `synchronous` | How many replicas must confirm each commit. Fewer than `replicas`. |\n| `read` | A second address and name, `<service>-read`, over the ready replicas. |\n| `reclone` | What becomes of a member whose data cannot follow the primary: `deny` waits for you; `allow` empties its data directory and copies the primary anew. |\n\nAdmission refuses `replication` outside `mode: stateful`, `failover: automatic` without `onPartition: stop`, a claim that also has a ZFS `replica`, and `synchronous` of `replicas` or more.\n\n## Members and routing\n\nEach member is a task `<service>-<ordinal>` with its own Volume, on its own node. The first time, member 0 starts first and becomes primary.\n\n- **Writes**: the Service's own address and name (`<service>.<namespace>`) go to the primary alone, and only while it is ready and its plugin reports it primary and healthy. During a change of primary the address has no endpoint, so connections fail fast rather than reach an old primary.\n- **Reads**: with `read: true`, `<service>-read.<namespace>` goes to the ready replicas, or to the primary while none is ready.\n- **One member**: `<service>-<n>.<service>.<namespace>` reaches member n.\n\n## Asynchronous and synchronous\n\n- **Asynchronous** (`synchronous: 0`): the primary commits without waiting. A failover can lose what the promoted replica had not received yet, up to `maximumLag`.\n- **Synchronous** (`synchronous: k`): each commit waits for k replicas to confirm it. The primary waits only for replicas that are healthy and streaming, so a lost replica never stops it taking writes; with none left, it runs on without waiting. A failover promotes only a replica of that set, and waits until enough of them have reported to be sure it holds every confirmed commit.\n\n## Failover\n\nThe leader handles a lost primary in four steps:\n\n1. **The primary is lost**: its node is down and its task orphaned, or its node is up but the task has not been ready, or healthy, for `failoverAfter`.\n2. **Fence it**: on a node that is up, its task is stopped and the stop confirmed. On a node that is down, every task of the Service there must have `onPartition: stop` and have been orphaned for its stop grace period plus 5 s. Otherwise Legion waits and says why.\n3. **Pick a replica**: the one furthest ahead, which reported in the last 15 s from a ready node and is within `maximumLag`. Ties go to the lowest ordinal.\n4. **Record, then act**: the new epoch and primary are recorded first, then the replica is promoted and the others told to follow it.\n\nWith `failover: manual`, Legion stops after step 2 and waits for you to name a member.\n\n### The old primary comes back\n\nThe old primary's task starts again as a replica. Before it starts, its plugin makes the data follow the new primary: the PostgreSQL plugin rewinds it with `pg_rewind`, or copies the primary anew if the history cannot be rewound and `reclone: allow` is set. With `reclone: deny`, a member that cannot follow is marked `diverged` and waits for you.\n\n### Planned changes hand over first\n\nA drain of the primary's node, a rolling update, and a scale-down past the primary switch over to a healthy replica first, so the primary is never simply stopped. A rolling update replaces the replicas first and the primary last.\n\n## Switchover and manual failover\n\nOn the Service's **Replication** tab, under **Change the primary**:\n\n1. Choose the **Kind**, **Switchover (planned, loses nothing)** or **Failover (the primary is lost)**. See the table below.\n2. Choose **To**: a member, or for a switchover **the replica furthest ahead**.\n3. For a failover only, **Force (pass over lag and synchronous checks)** promotes the member however far behind it is. Commits it lacks are lost.\n4. Review the change and select **Ask for the switchover** or **Ask for the failover**.\n\n| Kind | What happens |\n|---|---|\n| Switchover | The primary is stopped cleanly, and the target promoted once it holds all the primary wrote. Writes fail for the few seconds this takes. |\n| Failover | The primary is stopped, or waited for to stop, then the member chosen is promoted. It is refused while that member is further behind than `maximumLag`, or not one the primary waited for, unless forced. |\n\nThe request is written into the Service's spec, and the leader acts on it once. The tab then says `Asked for; not yet taken up.`, `Taken up.`, or `Refused: WHY`. While a change is under way, no new one can be asked for.\n\nFrom the command line:\n\n```sh\nlegion replication status pg -n data\nlegion replication switchover pg -n data --to pg-1\nlegion replication failover pg -n data --to pg-2 --force\n```\n\n## Which member is primary\n\nMember names give the ordinal, not the role: after a failover, `pg-1` may be the primary. To tell:\n\n| Where | What it shows |\n|---|---|\n| The Service's **Replication** tab | The **Primary** card names it, with the epoch. In the members table it is tagged `named primary`; the **Role** column says what each member's database reports. |\n| [Topology](/topology) | Each member's pod is tagged `primary` or `replica`, with an arrow from the primary to each replica: solid while streaming, with its lag; dashed while not. |\n| `legion replication status SVC` | Each member's role, health, position and lag, and the primary Legion names. |\n\n## The Replication tab\n\nThe tab is shown on a Service that has `replication`, or had it.\n\n| Part | What it shows |\n|---|---|\n| **Primary** | The member named primary, and the epoch (it goes up by one with each new primary). |\n| **Phase** | `forming`, `healthy`, `degraded` (a replica missing, unhealthy or behind), `failing-over` or `split` (a member called a replica says it is primary), and why. |\n| **Synchronous** | How many replicas confirm each commit and which, or `async` with the failover mode. |\n| Members | **Member**, **Role** (and `streaming`), **Healthy**, **Position** (term/offset), **Lag** (bytes and seconds), **Heard** (how long ago it reported), **Task**, and `diverged` or the last error. |\n| Archive | With `archive`, where the log is shipped and when it was last shipped and pruned. |\n| **Last change** | The last failover or switchover: from, to, how long ago and why. |\n\nA banner says when a change is under way: its kind, for how long, from and to, and why.\n\n## The PostgreSQL plugin\n\nThe `postgres` plugin drives the image's own PostgreSQL tools (13 or later): `initdb` with checksums on the first primary, `pg_basebackup` for a new replica, `pg_rewind` for an old primary, a replication slot per member, and `synchronous_standby_names` for synchronous replicas.\n\n| Option | Default | |\n|---|---|---|\n| `pgdata` | `$PGDATA` | The data directory. |\n| `port` | 5432 | |\n| `superuserPasswordFile` | | For `initdb`. |\n| `replicationUser` | `replicator` | Created on the first primary. |\n| `replicationPasswordFile` | required | A Secret mounted in the pod. |\n| `maxSlotWalKeepSize` | `4GB` | Bounds what a stopped replica's slot holds on the primary. |\n| `walKeepSize` | `512MB` | WAL every member keeps, so an old primary can be rewound. |\n| `initdbArgs` | `[]` | Added to `initdb`. |\n\n## Alerts\n\n| Alert | When |\n|---|---|\n| `database-degraded` | A replica is missing, unhealthy or behind (warning). |\n| `database-split` | A member called a replica says it is primary (critical). |\n| `database-stalled` | A change of primary has been under way for over 3 minutes (critical). |\n| `archive-late` | Three runs of log archiving in a row failed. |\n\n## Related settings\n\n- To have one member back as primary after a failover, label the Service `legion.primary: \"0\"`. See [Preferred leader and primary](/docs/concepts/preferred-placement).\n- `replication.archive` ships the database's log to a BackupTarget, and `legion replication restore` restores it to a point in time.\n",v=`---
 title: Volume replication
 summary: How a ZFS Volume keeps a copy of its data on another node, and how that copy takes over when the node holding the data is lost.
 order: 40
@@ -2131,7 +2131,7 @@ It starts nothing again for the Volume, and drops its old copy.
 | [Topology](/topology) | An arrow from the Volume to the node keeping its copy, and \`copy on NODE\` on its card. |
 | [Availability](/availability) | \`no-replica\` for a Volume without one, \`manual-failover\` for one that fails over only by hand. |
 | [Alerts](/alerts) | \`replica-stale\`. |
-`,"../docs/config/access.md":`---
+`,y=`---
 title: Access and roles
 summary: Give users and groups the view, edit or admin role in a namespace with RoleBindings, and see how the console decides what you may do.
 pages: /k/RoleBinding, /k/RoleBinding/*
@@ -2264,7 +2264,7 @@ The console's check is a guide. The API decides every request again, on the lead
 - **name exactly one of user and group.** A binding gave both, or neither.
 - **\`user: must be 1 to 256 characters on one line\`.** An \`oidc:\` name or group was empty, too long, or held a line break.
 - **A single sign-on user's group binding does nothing.** Groups match exactly, including case, and are read at sign-in: the user signs in again after their groups change.
-`,"../docs/config/alert-receivers.md":`---
+`,b=`---
 title: Alert receivers
 summary: Send chosen alerts out of the cluster by webhook, ntfy or mail, once as each is raised and once as it clears.
 pages: /k/AlertReceiver, /k/AlertReceiver/*
@@ -2377,7 +2377,7 @@ Only the cluster admin may list, read, create, change, test or delete AlertRecei
 - **\`smtp.username: a login needs both a username and a secret holding its password\`.** Give both, or neither.
 - **\`kinds[N]: an alert's kind: ...\`.** The message lists every kind there is; use one of them.
 - **Nothing arrives, and the state is \`ready\`.** The receiver may not choose those alerts: check **Chooses** against the alert's severity, namespace and kind.
-`,"../docs/config/configs.md":`---
+`,x=`---
 title: Configs
 summary: Keep configuration files and settings in the cluster and hand them to containers as read-only files or environment variables.
 pages: /k/Config, /k/Config/*
@@ -2494,7 +2494,7 @@ The cluster admin may do everything. See [Access and roles](/docs/config/access)
 - **The buttons are disabled with \`Read only: your role in NS is view\`.** You may read Configs there but not change them.
 - **spec: set exactly one of data and text**, **\`spec.data: not valid base64\`**, or a size above 512000 bytes: as for [Secrets](/docs/config/secrets#troubleshooting).
 - **A Config you did not write appears in the list.** It may be a note (label \`legion.note\`) or a plugin's page (label \`legion.console-plugin\`). Deleting it removes the note or the plugin.
-`,"../docs/config/image-policies.md":`---
+`,S=`---
 title: Image policies
 summary: Run images from chosen repositories only when they carry a good cosign signature, and optionally signed attestations such as an SBOM.
 pages: /k/ImagePolicy, /k/ImagePolicy/*
@@ -2591,7 +2591,7 @@ Only the cluster admin may list, read, create, change or delete ImagePolicies. A
 - **\`not a PEM public key (-----BEGIN PUBLIC KEY-----)\`.** Paste the public key, not the private one.
 - **\`spdx, cyclonedx, slsaprovenance, slsaprovenance1, vuln or an https:// URI\`.** An attestation type was not one of these.
 - **A Service has no tasks after a policy was added.** Its image has no good signature by the policy's keys. Read the Service's status, sign the image, or set the policy to \`warn\` while you do.
-`,"../docs/config/namespaces.md":`---
+`,C=`---
 title: Namespaces
 summary: Divide the cluster into namespaces, each with its own objects, access, network isolation, quota and allowed jail loosenings.
 pages: /k/Namespace, /k/Namespace/*
@@ -2732,7 +2732,7 @@ Only the cluster admin may list, read, create, change or delete Namespace object
 - **\`namespace legion-system is reserved for Legion\`.** Choose another name.
 - **A Service is refused for its namespace's security.** Add what it asks for to the Namespace's \`security.allow\`, or change the Service not to need it.
 - **A task stays pending, held by the quota.** See [Quotas](/docs/config/quotas#troubleshooting).
-`,"../docs/config/quotas.md":`---
+`,w=`---
 title: Quotas
 summary: Limit how much CPU, memory, tasks, Volumes and storage a namespace may take, and see how much of it is used.
 order: 70
@@ -2823,7 +2823,7 @@ legion quota -n shop
 - **\`No namespace you can see has a quota.\`** None of the namespaces you may read sets one.
 - **A task stays pending though nodes have room.** Its namespace may be at its quota: open the namespace's **Quota** view, then lower what its Services request, scale one down, or raise the limit.
 - **A Service or Volume is refused with a resource \`of\` a limit.** The new desired state would go over the quota. Ask the cluster admin to raise it, or ask for less.
-`,"../docs/config/secrets.md":`---
+`,te=`---
 title: Secrets
 summary: Keep passwords, keys and tokens in the cluster and hand them to containers as read-only files or environment variables.
 pages: /k/Secret, /k/Secret/*
@@ -2955,7 +2955,7 @@ The cluster admin may do everything. See [Access and roles](/docs/config/access)
 - **\`spec.data: not valid base64\`.** Encode the value with \`base64\`, or give it as \`text\`.
 - **\`spec: N bytes is above the 512000-byte limit\`.** The value is larger than 500 KiB.
 - **\`namespace legion-system is reserved for Legion\`.** Legion keeps its own Secrets (console sessions, settings, join tokens) there. Choose another namespace.
-`,"../docs/create/apply.md":`---
+`,T=`---
 title: Apply YAML
 summary: Write, paste or edit objects as YAML, see the server's diff of what would change, and apply them.
 pages: /apply
@@ -3058,7 +3058,7 @@ To apply, you need the \`edit\` or \`admin\` role in at least one namespace, or 
 | A message ending \`It changed after you opened it; reload the page to edit what is stored now.\` | Someone changed the object while you edited it. Reload. |
 | A permission error for one object | Your role does not let you write in that object's namespace. |
 | The preview does not change as you type | **Live dry-run diff** is unticked, or the YAML is what you last applied. Choose **Show changes**. |
-`,"../docs/create/apps.md":`---
+`,E=`---
 title: Apps
 summary: Pick a ready-to-deploy FreeBSD application from the daemonless catalog and deploy it as a stack.
 pages: /apps
@@ -3122,7 +3122,7 @@ Any signed-in user can see the catalog. To deploy an app, you need the \`edit\` 
 | \`Reading the catalog…\` | The manager is fetching the catalog. |
 | \`The catalog could not be read: {why}\` | The manager could not fetch or read \`catalog.json\`, for example as it has no access to the internet. The catalog is read by the manager, not by your browser. |
 | \`Nothing matches.\` | No app holds every word of the search in the category chosen. Choose **All** or change the search. |
-`,"../docs/create/builder.md":`---
+`,D=`---
 title: Builder
 summary: Build a jail or VM image on a builder node from Git or a Containerfile, push it, sign it, roll it out, or launch a bhyve VM Service.
 pages: /build
@@ -3257,7 +3257,7 @@ To start a build or deploy a VM, you need the \`edit\` or \`admin\` role in the 
 | The build fails on push | **Push to** names a repository the login cannot write, or no login was chosen for a registry that needs one. |
 | The Secrets lists are empty | The namespace has no Secrets, or you may not list them. Make one on [Secrets](/docs/config/secrets). |
 | The VM does not get an address | A cloud-init disk needs **UEFI (cloud-init)**, which gives the guest its address. |
-`,"../docs/create/deploy.md":`---
+`,O=`---
 title: Deploy from an image
 summary: Make a Service from an image with a form that writes its YAML as you fill it in.
 pages: /deploy
@@ -3412,7 +3412,7 @@ To deploy, you need the \`edit\` or \`admin\` role in the namespace chosen, or t
 | \`publishing needs the port the container listens on.\` | **Published on every node at** is set but **Container port** is empty. |
 | \`a replica is kept of a Volume made here: give its size.\` | A replica is chosen for a Volume that is not new. |
 | An error after **Deploy** | The server refused the YAML, for example a published port another Service holds, or a Volume that is not there. The message names the field. |
-`,"../docs/create/import.md":`---
+`,k=`---
 title: Import compose
 summary: Turn a compose file into Legion objects, look them over with what Legion cannot honour, and deploy them as a stack.
 pages: /import
@@ -3526,7 +3526,7 @@ With **Namespace** empty, a user deploys into the namespace they work in. Type a
 | \`no template {name}\` | The template asked for in the address is not there, or you may not read its namespace. |
 | **Deploy** disabled with a reason | Your role does not let you write in the target namespace. |
 | An error over the objects after opening an app | The manager could not fetch the app's manifest from the daemonless catalog. See [Apps](/docs/create/apps#troubleshooting). |
-`,"../docs/create/templates.md":`---
+`,A=`---
 title: Templates
 summary: Deploy from the built-in example compose files, or from compose files saved as templates.
 pages: /templates
@@ -3604,7 +3604,7 @@ Any signed-in user sees the examples. Saved templates show from the namespaces y
 | A red message over the cards | The templates could not be listed. |
 | A saved template is missing | It is in a namespace you may not read, or its Config is not labelled \`legion.template: compose\`. |
 | \`no template {namespace}/{name}\` on Import compose | The template was removed, or the link names one you may not read. |
-`,"../docs/network/network-policies.md":`---
+`,j=`---
 title: Network policies
 summary: List and inspect the NetworkPolicies that let more traffic reach a namespace's services, and limit what they send.
 pages: /k/NetworkPolicy, /k/NetworkPolicy/*
@@ -3728,7 +3728,7 @@ Any role in a namespace lets you see its policies. Creating, changing, labelling
 **A service can no longer reach anything.** A policy selecting it gives \`egress\`. Once any policy gives \`egress\`, only what the egress rules allow is sent. Add a rule, or remove \`egress\` from the policy.
 
 **Applying is refused.** The API checks the policy as \`legion apply\` does. The message names the field, for example a peer namespace that is not a valid name, or a \`cidr\` that is not \`a.b.c.d/n\`.
-`,"../docs/network/network.md":`---
+`,M=`---
 title: Network
 summary: See which sources may reach each service of a namespace, on which ports, and which node holds each load balancer address.
 pages: /network
@@ -3826,7 +3826,7 @@ Any role in a namespace lets you see its matrix and its load balancer addresses.
 **A cell shows \`—\` though a policy should allow it.** Check that the policy's \`services\` labels match the destination Service's labels, and that its \`from\` names the right namespace and labels. Also check the source's egress: a policy selecting the source with \`egress\` limits what it sends.
 
 **A connection is refused though the cell allows it.** The matrix covers the tasks' own ports. Check the Service's target ports, and that a task is ready.
-`,"../docs/network/routes.md":`---
+`,N=`---
 title: Routes
 summary: List and inspect the Routes that send HTTP and HTTPS requests for a host and path to a Service.
 pages: /k/Route, /k/Route/*
@@ -3958,7 +3958,7 @@ Any role in a namespace lets you see its Routes. Creating, changing, labelling a
 **The ACME certificate does not arrive.** Read \`status.acme.error\` on the **YAML** tab. After a failure the leader waits 10 minutes, then twice as long each time, up to a day. A changed Route is tried again at once.
 
 **Applying is refused because another namespace has the host.** A host, and a \`*.\` host covering it, belong to one namespace's Routes.
-`,"../docs/observe/alerts.md":`---
+`,P=`---
 title: Alerts
 summary: The list of what to act on now, as the managers work it out, with each alert's severity, cause and how long it has stood.
 pages: /alerts
@@ -4047,7 +4047,7 @@ Anyone signed in can open the page. You see the alerts of the namespaces you may
 | **Nothing matches.** | The search box has text that no alert contains. Clear it. |
 | An error above the table, and **watch degraded** in the top bar | The alert stream failed. The list may be out of date. The console tries again on its own; the error says why it failed. |
 | An alert stays after you fixed its cause | The managers check again on their own schedule. Wait a little. If it stays, read its message again: the cause may be something else. |
-`,"../docs/observe/availability.md":`---
+`,F=`---
 title: Availability
 summary: The cluster's single points of failure, what would stop or lose data if one machine were lost, and how to put each right from the page.
 pages: /availability
@@ -4188,7 +4188,7 @@ Anyone signed in can read the page; it shows the namespaces you may read. Fixing
 | **Reading it…** in a fix | The fix is reading the Service as it is now. |
 | **Nothing would change.** | The Service already has what the fix would set. Click **Check again**. |
 | A finding stays after **Save** | The change is saved but not yet in effect, for example new Tasks are still starting. Click **Check again** after a moment. |
-`,"../docs/observe/diagnostics.md":`---
+`,I=`---
 title: Diagnostics
 summary: What legion doctor finds on every node, the fix for a pf setup that does not call Legion's rules shown for review, and the support bundle to send with a report of trouble.
 pages: /diagnostics
@@ -4297,7 +4297,7 @@ Only the cluster admin can use this page. Other users see **Only the cluster adm
 | An error under the buttons | The managers could not ask the nodes. Click **Check again**. |
 | **No nodes.** | The cluster has no nodes to ask. |
 | **unknown** findings | The agent could not tell, often because a tool it uses is missing or refused. Run \`legion doctor\` on the node for more detail. |
-`,"../docs/observe/overview.md":`---
+`,L=`---
 title: Overview
 summary: The cluster's health in one word, a card for each thing it has, usage history, each node's share used, CARP addresses, Tasks that need attention, running Tasks and quotas.
 pages: /
@@ -4437,7 +4437,7 @@ Anyone signed in can read the Overview. It shows the namespaces you may read. Th
 | **… has no quota.** or **No namespace you can see has a quota.** | No quota is set. |
 | The node cards are missing | You are not the cluster admin, or no nodes are listed. |
 | A **Not current** banner above the page | The live streams stopped; what you see may be out of date until they reconnect. |
-`,"../docs/observe/topology.md":`---
+`,R=`---
 title: Topology
 summary: A live map of one namespace, from Routes and published ports through Services and their pods to Volumes, with what may reach what, the connections seen, database replication and Volume copies, and menus to act on each part.
 pages: /topology
@@ -4672,7 +4672,7 @@ Anyone who may read the namespace can open the map. Menu entries that change a S
 | Nothing happens when you drag a Service or Volume | Pods are grouped by Service, so there are no node boxes to drop on; or your role does not let you change the namespace. |
 | A red dotted line to a Volume | The Volume's data is on another node than the pod using it. Move the Volume, or the Service, so they are on one node. |
 | A dashed amber replication arrow | The replica is not streaming from the primary yet, for example while it is being copied. |
-`,"../docs/reference/glossary.md":`---
+`,z=`---
 title: Glossary
 summary: The terms the console and these topics use, each defined in a few sentences, in alphabetical order.
 order: 20
@@ -4989,7 +4989,7 @@ The strip at the bottom of every console page, holding tabs that stay open acros
 ### ZFS replica
 
 A copy of a ZFS Volume's data kept on another node, refreshed every so many seconds by sending only what changed. It can take over if the node holding the data is lost. See [Volume replication](/docs/concepts/volume-replication).
-`,"../docs/reference/shortcuts.md":`---
+`,B=`---
 title: Keyboard shortcuts
 summary: Every keyboard shortcut and g chord in the console, and the keys that work in its menus, trees, tables and dialogs.
 order: 10
@@ -5093,7 +5093,7 @@ The shortcuts list and the command palette close with **Escape** or a click outs
 ## Without the keyboard
 
 Two more shortcuts use the mouse. Drop a Compose file anywhere on the console to open it in **Import compose**, or other YAML to open it in **Apply YAML**. Drop an archive or a backup on its own field to choose it there.
-`,"../docs/start/command-palette.md":`---
+`,V=`---
 title: The command palette
 summary: How to use Ctrl+K to jump to any page or object, open logs or a shell in the workbench, and change the theme or density, and how to see the keyboard shortcuts.
 order: 40
@@ -5165,7 +5165,7 @@ Anyone signed in can use the palette. It lists only what you may see: kinds of c
 | **No matching commands or objects.** | Nothing has every word you typed. Try fewer words, or check the namespace chosen in the top bar. |
 | An object you just made is missing | The palette keeps the objects it read for 30 seconds and shows them at once when opened again. Close it and open it again after that time. |
 | No objects at all, only pages | The lists could not be read, or the namespace has no Services, Tasks, Volumes or Builds. |
-`,"../docs/start/index.md":`---
+`,H=`---
 title: Welcome to the Legion console
 summary: What Legion and its web console are, how these help topics are organised, and where to begin.
 order: 10
@@ -5207,7 +5207,7 @@ Topics that document a page follow the same pattern: what the page is for, how t
 ## Words used in these topics
 
 The console uses Legion's own names for things: a *Service* runs *Tasks*, a *Task* runs a *pod* (one jail, or a bhyve VM), a *Volume* holds data on a node's ZFS pool. If a word is new to you, look it up in the [glossary](/docs/reference/glossary).
-`,"../docs/start/signing-in.md":`---
+`,U=`---
 title: Signing in and roles
 summary: How to sign in to the console with the command line or single sign-on, how long a session lasts, and what the view, edit and admin roles let you do.
 pages: /login
@@ -5313,7 +5313,7 @@ When a RoleBinding is deleted, the rights it gave end at once, and console sessi
 | You are signed in but see no objects | No RoleBinding gives you or your groups a role. Ask a namespace admin or the cluster admin for one. |
 | You are sent back to the sign-in page | Your session ended: it reached its lifetime, your certificate expired, or your RoleBindings were removed. Sign in again. |
 | **Signing in…** stays on the screen | The console cannot reach the manager. Check that the manager is up and that you use the console's right address. |
-`,"../docs/start/tour.md":`---
+`,W=`---
 title: The console at a glance
 summary: The parts of every console page, the top bar, the side bar and the workbench, and what each control in them does.
 order: 20
@@ -5365,13 +5365,14 @@ Type in **Filter menu…** to show only the entries whose names contain what you
 
 ### What the side bar shows
 
-The switch under the filter has three choices:
+The switch under the filter has four choices:
 
 | Choice | What the side bar shows |
 |---|---|
 | **Pages** | The console's pages, in groups. This is the default. |
 | **Namespaces** | A tree of objects by namespace: each namespace, its Services with their running Tasks under them, Tasks that belong to no Service, and its Volumes. |
 | **Nodes** | A tree of objects by node: each node (managers marked **manager**), the running Tasks on it and the Volumes whose data is on it. Only the cluster admin has this choice. |
+| **Docs** | The documentation's contents: its sections and their topics, the one open marked. The filter narrows them by title. Opening a documentation page switches to it, and leaving puts back the choice that was showing. |
 
 The choice is kept in your browser for your next visit.
 
@@ -5429,7 +5430,7 @@ You can drop a file anywhere on the console. A Compose file opens in [Import com
 ## On a narrow window
 
 When the window is narrower than 48rem (about 768 pixels at the usual text size), the side bar is hidden until you ask for it with the side bar button or **[**, and it closes again when you go to a page.
-`,"../docs/storage/backup-targets.md":`---
+`,G=`---
 title: Backup targets
 summary: Add, change and delete the places Volumes are backed up to: a ZFS host over SSH, a directory on the node, or an S3-compatible bucket.
 pages: /backup-targets, /k/BackupTarget, /k/BackupTarget/*
@@ -5576,7 +5577,7 @@ Backup targets are cluster-wide, so only the cluster admin may add, change or de
 **"It changed meanwhile: review the change again."** Someone changed the target after your review. Review again, then save.
 
 **A Volume's backups fail.** The Volume's **Data** tab shows the error beside **Scheduled backups**. Check that the key Secret exists, that the host key matches, that the directory is mounted on the node holding the data, or that the bucket and credentials are right.
-`,"../docs/storage/builds.md":`---
+`,K=`---
 title: Builds
 summary: Follow the image builds that builder nodes run, read their logs, and see what each one pushed.
 pages: /k/Build, /k/Build/*
@@ -5693,7 +5694,7 @@ Anyone who may write Services in a namespace may write Builds there: the \`edit\
 **It failed when the node or the leader went away.** The build session ending early, the node being lost or the leader changing fail the Build, saying so. Start a new Build.
 
 **"No Builds here yet."** No Build exists in this namespace.
-`,"../docs/storage/disk.md":`---
+`,q=`---
 title: Disk usage
 summary: See what takes the space on each node's ZFS root, and reclaim space taken by unused images and build caches.
 pages: /disk
@@ -5764,7 +5765,7 @@ Only the cluster admin sees this page's figures. Other users see "Only the clust
 **Prune the build cache fails with "op must be pull, push, remove or prune".** The console's API gateway does not pass this operation on yet. Run \`legion image prune --node n1 --builds\` from the CLI instead.
 
 **Other is large.** Other is the node's used space minus images, task roots and the Volumes it reports. Anything else under the ZFS root counts there. Look at the node's datasets with \`zfs list\` on the node to see what it is.
-`,"../docs/storage/images.md":`---
+`,J=`---
 title: Images
 summary: Find, inspect, pull, load, scan, push, remove and prune the OCI images your jails and bhyve VMs run.
 pages: /images
@@ -5982,7 +5983,7 @@ Prune removes layers no image uses. Nodes also prune on their own: an image that
 **A pull fails with an authentication error.** Choose the registry login Secret. The Secret must be in the page's namespace.
 
 **"No Builds in this namespace yet. Label at least one FreeBSD node with legion.builder=true to execute jailer image builds."** No Build exists yet. Builds run only on nodes labelled \`legion.builder=true\`. A Build waits as \`Pending\` until one is free.
-`,"../docs/storage/volume-protection.md":`---
+`,Y=`---
 title: Protecting a Volume
 summary: Set a ZFS Volume's replica, snapshot schedules, scheduled backups and size in a form, and review the change before it is saved.
 pages:
@@ -6132,7 +6133,7 @@ You need the \`edit\` or \`admin\` role in the Volume's namespace, or cluster ad
 **"A smaller size than its data is refused by its node."** This note warns that the node refuses a size below what the data already uses.
 
 **The save fails with an error from the API.** The API checks the change as \`legion apply\` does. Its message names the field, for example a schedule under one minute.
-`,"../docs/storage/volume-replicas.md":`---
+`,X=`---
 title: Volume replicas
 summary: Watch a ZFS Volume's copy on another node, see whether it can fail over, and promote it when the node holding the data is down.
 pages:
@@ -6252,7 +6253,7 @@ The node's state comes from the node list. A user who cannot read nodes sees the
 **Failover shows Blocked.** Each reason is listed. A common one is a Service using the Volume without \`onPartition: stop\`. Set it from the [Protection](/docs/storage/volume-protection) tab.
 
 **Every copy is whole.** A rollback removed the replica's base snapshot, or the data moved to another node. The next copy after a whole one sends only what changed.
-`,"../docs/storage/volumes.md":`---
+`,Z=`---
 title: Volumes
 summary: Create, inspect, snapshot, move, back up, restore and delete the Volumes that keep your services' data.
 pages: /volumes, /k/Volume, /k/Volume/*
@@ -6497,4 +6498,4 @@ When you may only look, buttons stay visible but disabled. Their tooltip says wh
 **A move does not start.** The confirmation lists what blocks it, after "Blocks:". Fix that first. If the check could not run, it says "Not checked first:" and the reason.
 
 **Space shows \`—\`.** The node has not reported the Volume's space yet, or the driver is not ZFS.
-`})),ce=o(`<span aria-hidden="true">›</span> <a> </a> <span aria-hidden="true">›</span> <span aria-current="page" class="svelte-1kvve44"> </span>`,1),le=o(`<li><a> </a></li>`),ue=o(`<details><summary class="svelte-1kvve44"> </summary> <ul class="svelte-1kvve44"></ul></details>`),de=o(`<p class="banner"> </p>`),fe=o(`<li class="svelte-1kvve44"><a> </a> <span class="muted small svelte-1kvve44"> </span> <p class="svelte-1kvve44"> </p></li>`),pe=o(`<h1 class="svelte-1kvve44"> </h1> <p class="muted"> <a> </a></p> <ol class="hits svelte-1kvve44"></ol>`,1),me=o(`<p class="lead svelte-1kvve44"> </p>`),he=o(` <a> </a>`,1),ge=o(`<p class="opens svelte-1kvve44"> <!></p>`),_e=o(`<li><a> </a> <span class="muted"> </span></li>`),ve=o(`<section class="related svelte-1kvve44"><h2 class="svelte-1kvve44"> </h2> <ul></ul></section>`),j=o(`<a> </a>`),ye=o(`<span></span>`),be=o(`<h1 class="svelte-1kvve44"> </h1> <!> <!> <!> <!> <nav class="prev-next svelte-1kvve44"><!> <!></nav>`,1),xe=o(`<h1 class="svelte-1kvve44"> </h1> <p> </p>`,1),Se=o(`<li><a class="svelte-1kvve44"> </a></li>`),Ce=o(`<nav class="docs-on svelte-1kvve44"><div class="muted small svelte-1kvve44"> </div> <ul class="svelte-1kvve44"></ul></nav>`),we=o(`<div class="docs-head svelte-1kvve44"><nav class="crumbs svelte-1kvve44"><a href="/docs"> </a> <!></nav> <form class="docs-search svelte-1kvve44" role="search"><input type="search" class="svelte-1kvve44"/> <button type="submit"> </button></form></div> <div class="docs svelte-1kvve44"><nav class="docs-toc svelte-1kvve44"></nav> <article class="docs-body svelte-1kvve44"><!> <!></article> <!></div>`,1);function M(o,te){s(te,!0);let M=ae(A),N=new Map(A.map(e=>[e.id,e])),P=e=>M.find(t=>t.key===e)?.title??e,F=b(()=>O.params.topic?.replace(/\/+$/,``)||`start/index`),I=b(()=>N.get(n(F))??null),L=b(()=>O.url.searchParams.get(`q`)??``),R=b(()=>oe(A,n(L))),z=b(()=>n(I)?re(n(I).blocks):[]),B=b(()=>n(I)?ie(A,n(I).id):{prev:null,next:null}),V=b(()=>(n(I)?.related??[]).map(e=>N.get(e)).filter(e=>e!==void 0)),H=b(()=>(n(I)?.pages??[]).filter(e=>!e.includes(`*`))),U=b(()=>O.url.searchParams.get(`for`)),W=C(``);S(()=>{if(n(U)===null)return;let e=ne(A,n(U));h(W,e?``:n(U),!0),D(`/docs/${e?.id??`start/index`}`,{replaceState:!0})});let G=C(``);S(()=>{h(G,n(L),!0)});function Te(e){e.preventDefault();let t=n(G).trim();D(t?`/docs/${n(F)}?q=${encodeURIComponent(t)}`:`/docs/${n(F)}`)}let K=C(u([])),Ee=(e,t)=>{let r=t.currentTarget.open;h(K,r?n(K).filter(t=>t!==e):[...new Set([...n(K),e])],!0)};var q=we();ee(`1kvve44`,e=>{a(e=>{_.title=`${n(I)?`${n(I).title} · `:``}${e??``} · Legion`},[()=>k(`Documentation`)])});var J=c(q),Y=m(J),De=m(Y),Oe=v(De,!0),ke=x(De,2),Ae=e=>{var t=ce(),r=x(c(t),2),a=v(r,!0),o=x(r,4),s=v(o,!0);f((e,t)=>{g(r,`href`,`/docs/${e??``}`),i(a,t),i(s,n(I).title)},[()=>M.find(e=>e.key===n(I).section)?.topics[0]?.id??`start/index`,()=>P(n(I).section)]),E(e,t)};e(ke,e=>{n(I)&&n(I).id!==`start/index`&&e(Ae)}),T(Y);var X=x(Y,2),Z=m(X);y(Z);var je=x(Z,2),Me=v(je,!0);T(X),T(J);var Ne=x(J,2),Q=m(Ne);t(Q,21,()=>M,e=>e.key,(e,a)=>{var o=ue(),s=m(o),c=v(s,!0),l=x(s,2);t(l,21,()=>n(a).topics,e=>e.id,(e,t)=>{var r=le(),a=m(r);let o;var s=v(a,!0);T(r),f(()=>{g(a,`href`,`/docs/${n(t).id??``}`),g(a,`aria-current`,n(t).id===n(I)?.id?`page`:void 0),o=w(a,1,`svelte-1kvve44`,null,o,{here:n(t).id===n(I)?.id}),i(s,n(t).title)}),E(e,r)}),T(l),T(o),f(e=>{o.open=e,i(c,n(a).title)},[()=>!n(K).includes(n(a).key)||n(a).key===n(I)?.section]),r(`toggle`,o,e=>Ee(n(a).key,e)),E(e,o)}),T(Q);var $=x(Q,2),Pe=m($),Fe=e=>{var t=de(),r=v(t,!0);f(e=>i(r,e),[()=>k(`There is no topic for {path} yet; here is where the documentation starts.`,{path:n(W)})]),E(e,t)};e(Pe,e=>{n(W)&&e(Fe)});var Ie=x(Pe,2),Le=e=>{var r=pe(),a=c(r),o=v(a,!0),s=x(a,2),l=m(s),u=x(l),d=v(u,!0);T(s);var p=x(s,2);t(p,21,()=>n(R),e=>e.topic.id,(e,t)=>{var r=fe(),a=m(r),o=v(a,!0),s=x(a,2),c=v(s,!0),l=x(s,2),u=v(l,!0);T(r),f(e=>{g(a,`href`,`/docs/${n(t).topic.id??``}`),i(o,n(t).topic.title),i(c,e),i(u,n(t).snippet)},[()=>P(n(t).topic.section)]),E(e,r)}),T(p),f((e,t,r)=>{i(o,e),i(l,`${t??``} `),g(u,`href`,`/docs/${n(F)??``}`),i(d,r)},[()=>k(`Search results`),()=>n(R).length?k(`{n} topics with “{q}”`,{n:n(R).length,q:n(L)}):k(`No topic has every word of “{q}”.`,{q:n(L)}),()=>k(`Clear the search`)]),E(e,r)},Re=r=>{var a=be(),o=c(a),s=v(o,!0),u=x(o,2),d=e=>{var t=me(),r=v(t,!0);f(()=>i(r,n(I).summary)),E(e,t)};e(u,e=>{n(I).summary&&e(d)});var p=x(u,2),h=e=>{var r=ge(),a=m(r),o=x(a);t(o,18,()=>n(H),e=>e,(e,t,r)=>{l();var a=he(),o=c(a,!0),s=x(o),u=v(s,!0);f(()=>{i(o,n(r)?`, `:` `),g(s,`href`,t),i(u,t)}),E(e,a)}),T(r),f(e=>i(a,`${e??``} `),[()=>k(`In the console:`)]),E(e,r)};e(p,e=>{n(H).length&&e(h)});var _=x(p,2);se(_,{get blocks(){return n(I).blocks},doc:!0});var y=x(_,2),b=e=>{var r=ve(),a=m(r),o=v(a,!0),s=x(a,2);t(s,21,()=>n(V),e=>e.id,(e,t)=>{var r=_e(),a=m(r),o=v(a,!0),s=x(a,2),c=v(s);T(r),f(()=>{g(a,`href`,`/docs/${n(t).id??``}`),i(o,n(t).title),i(c,`— ${n(t).summary??``}`)}),E(e,r)}),T(s),T(r),f(e=>i(o,e),[()=>k(`Related topics`)]),E(e,r)};e(y,e=>{n(V).length&&e(b)});var S=x(y,2),C=m(S),ee=e=>{var t=j(),r=v(t);f(()=>{g(t,`href`,`/docs/${n(B).prev.id??``}`),i(r,`← ${n(B).prev.title??``}`)}),E(e,t)},w=e=>{var t=ye();E(e,t)};e(C,e=>{n(B).prev?e(ee):e(w,-1)});var D=x(C,2),O=e=>{var t=j(),r=v(t);f(()=>{g(t,`href`,`/docs/${n(B).next.id??``}`),i(r,`${n(B).next.title??``} →`)}),E(e,t)};e(D,e=>{n(B).next&&e(O)}),T(S),f(e=>{i(s,n(I).title),g(S,`aria-label`,e)},[()=>k(`Previous and next topics`)]),E(r,a)},ze=e=>{var t=xe(),r=c(t),a=v(r,!0),o=x(r,2),s=v(o,!0);f((e,t)=>{i(a,e),i(s,t)},[()=>k(`No such topic`),()=>k(`There is no topic “{id}”. Look in the contents or search for it.`,{id:n(F)})]),E(e,t)};e(Ie,e=>{n(L)?e(Le):n(I)?e(Re,1):e(ze,-1)}),T($);var Be=x($,2),Ve=e=>{var r=Ce(),a=m(r),o=v(a,!0),s=x(a,2);t(s,21,()=>n(z),e=>e.id,(e,t)=>{var r=Se();let a;var o=m(r),s=v(o,!0);T(r),f(()=>{a=w(r,1,`svelte-1kvve44`,null,a,{sub:n(t).level===3}),g(o,`href`,`#${n(t).id??``}`),i(s,n(t).text)}),E(e,r)}),T(s),T(r),f((e,t)=>{g(r,`aria-label`,e),i(o,t)},[()=>k(`On this page`),()=>k(`On this page`)]),E(e,r)};e(Be,e=>{n(I)&&!n(L)&&n(z).length>1&&e(Ve)}),T(Ne),f((e,t,n,r,a,o)=>{g(Y,`aria-label`,e),i(Oe,t),g(Z,`placeholder`,n),g(Z,`aria-label`,r),i(Me,a),g(Q,`aria-label`,o)},[()=>k(`Breadcrumb`),()=>k(`Documentation`),()=>k(`Search the documentation`),()=>k(`Search the documentation`),()=>k(`Search`),()=>k(`Contents`)]),r(`submit`,X,Te),d(Z,()=>n(G),e=>h(G,e)),E(o,q),p()}export{M as component};
+`,Q=e({topics:()=>$}),$=t(Object.assign({"../docs/apps/cronjobs.md":ee,"../docs/apps/jobs.md":n,"../docs/apps/resources.md":r,"../docs/apps/service-details.md":i,"../docs/apps/services.md":a,"../docs/apps/stacks.md":o,"../docs/apps/tasks.md":s,"../docs/cluster/audit.md":c,"../docs/cluster/clusters.md":l,"../docs/cluster/nodes.md":u,"../docs/cluster/operations.md":d,"../docs/cluster/plugins.md":f,"../docs/cluster/settings.md":p,"../docs/concepts/high-availability.md":m,"../docs/concepts/partitions.md":h,"../docs/concepts/preferred-placement.md":g,"../docs/concepts/replication.md":_,"../docs/concepts/volume-replication.md":v,"../docs/config/access.md":y,"../docs/config/alert-receivers.md":b,"../docs/config/configs.md":x,"../docs/config/image-policies.md":S,"../docs/config/namespaces.md":C,"../docs/config/quotas.md":w,"../docs/config/secrets.md":te,"../docs/create/apply.md":T,"../docs/create/apps.md":E,"../docs/create/builder.md":D,"../docs/create/deploy.md":O,"../docs/create/import.md":k,"../docs/create/templates.md":A,"../docs/network/network-policies.md":j,"../docs/network/network.md":M,"../docs/network/routes.md":N,"../docs/observe/alerts.md":P,"../docs/observe/availability.md":F,"../docs/observe/diagnostics.md":I,"../docs/observe/overview.md":L,"../docs/observe/topology.md":R,"../docs/reference/glossary.md":z,"../docs/reference/shortcuts.md":B,"../docs/start/command-palette.md":V,"../docs/start/index.md":H,"../docs/start/signing-in.md":U,"../docs/start/tour.md":W,"../docs/storage/backup-targets.md":G,"../docs/storage/builds.md":K,"../docs/storage/disk.md":q,"../docs/storage/images.md":J,"../docs/storage/volume-protection.md":Y,"../docs/storage/volume-replicas.md":X,"../docs/storage/volumes.md":Z}));export{$ as n,Q as t};
