@@ -205,7 +205,9 @@ The thin bar under the workbench shows what runs now in the cluster, or the last
 
 ### Notes
 
-Notes are Markdown text kept on an object. Each note is a Config labelled `legion.note: <Kind>/<name>`, in the object's namespace (for a Node, in `default`). `legion apply` can write them too.
+Notes are Markdown text kept on an object. Each note is a Config labelled `legion.note: <Kind>/<name>`, in the object's namespace. `legion apply` can write them too.
+
+Adding or changing a note takes the `edit` or `admin` role in the object's namespace, as writing a Config there does. A cluster-wide object (a Node, a Namespace) has no namespace: its notes are kept in `default`, and only the cluster admin adds them, as only the cluster admin reads or changes such objects. A note on one is shown wherever it is kept, so notes written with `legion apply` in another namespace show too. When you may not add a note, **Add a note** is disabled, with the reason on hover.
 
 1. On the **Details** tab, choose **Add a note** (or **Add another note**).
 2. Write the note in Markdown. A preview shows under the text.

@@ -60,7 +60,9 @@
 {#if session.namespace}
   <p class="muted">
     {t('Namespace {ns} and the cluster.', { ns: session.namespace })}
-    <a href="/availability?ns=*">{t('Every namespace')}</a>
+    <!-- The namespace is the layout's (session.namespace, kept in the
+         address by it): a link to ?ns=* was put back at once. -->
+    <button type="button" class="link" onclick={() => (session.namespace = '')}>{t('Every namespace')}</button>
   </p>
 {/if}
 {#if error}<p class="error" role="alert">{error}</p>{/if}

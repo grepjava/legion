@@ -6,13 +6,14 @@
 <script lang="ts">
   // Notes on an object: Configs labelled `legion.note: <Kind>/<name>`, in
   // its namespace (a node's in any the user may read), shown as Markdown.
-  // Whoever may write Configs there adds one or changes it here; a note is
+  // Whoever may write Configs there adds one or changes it here (on a
+  // cluster-wide object, the cluster admin, in `default`); a note is
   // a Config like any other, so `legion apply` writes them too.
   import { api, type LObject } from '#lib/api.ts';
   import { t } from '#lib/i18n.svelte.ts';
   import Markdown from '#lib/Markdown.svelte';
   import Ico from '#lib/Ico.svelte';
-  import { cannotWrite } from '#lib/session.svelte.ts';
+  import { cannotWrite, noteNamespace } from '#lib/session.svelte.ts';
   import { NotebookPen } from '@lucide/svelte';
 
   let { kind, namespace, name }: { kind: string; namespace: string; name: string } = $props();
@@ -24,10 +25,11 @@
   let editing: { name: string; namespace: string; version?: number; text: string } | null =
     $state(null);
   let saving = $state(false);
-  // Where a new note goes: the object's namespace, or for one in none
-  // (a node), `default`.
-  const home = $derived(namespace || 'default');
-  const refused = $derived(cannotWrite(home));
+  // Where a new note goes: the object's namespace, or for one in none (a
+  // node) `default`, the cluster admin's alone (noteNamespace). Null: the
+  // user may not add one, and the button says why.
+  const home = $derived(noteNamespace(namespace));
+  const refused = $derived(home ? null : cannotWrite(namespace, 'Config'));
 
   async function load() {
     try {
@@ -108,8 +110,8 @@
           <button
             type="button"
             class="sm"
-            disabled={!!cannotWrite(n.metadata.namespace ?? '')}
-            title={cannotWrite(n.metadata.namespace ?? '') || undefined}
+            disabled={!!cannotWrite(n.metadata.namespace ?? '', 'Config')}
+            title={cannotWrite(n.metadata.namespace ?? '', 'Config') || undefined}
             onclick={() =>
               (editing = {
                 name: n.metadata.name,
@@ -131,7 +133,7 @@
         class="sm"
         disabled={!!refused}
         title={refused || undefined}
-        onclick={() => (editing = { name: fresh, namespace: home, text: '' })}
+        onclick={() => home && (editing = { name: fresh, namespace: home, text: '' })}
         ><Ico icon={NotebookPen} size={14} />{notes.length ? t('Add another note') : t('Add a note')}</button
       >
     </p>

@@ -8,7 +8,7 @@
   import { api, compose, templates, type ApplyResult, type ComposeVariable } from '#lib/api.ts';
   import Diff from '#lib/Diff.svelte';
   import { t } from '#lib/i18n.svelte.ts';
-  import { cannotWrite, namespaces, session } from '#lib/session.svelte.ts';
+  import { cannotWrite, namespaces, session, writableNamespace } from '#lib/session.svelte.ts';
   import { toYaml } from '#lib/yaml.ts';
 
   let text = $state('');
@@ -24,7 +24,7 @@
   let error = $state('');
   let busy = $state(false);
   let saveName = $state('');
-  let saveNamespace = $state(session.namespace || 'default');
+  let saveNamespace = $state(session.namespace || writableNamespace('', 'Config') || 'default');
   let saved = $state('');
 
   // An app opened from the Apps page: its compose file, and what its

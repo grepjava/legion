@@ -5,10 +5,13 @@
   // with what the change would do said under it; Save writes it only over
   // the version the form was filled from, so nobody's change in between is
   // lost. The forms of a Volume's protection, of the Availability page's
-  // fixes and of backup targets use it.
+  // fixes and of backup targets use it. Saved is said in a toast: most of
+  // those forms close on saving, which took a "Saved." under the form
+  // away before it was seen.
   import { api, ApiError, type LObject } from '#lib/api.ts';
   import { t } from '#lib/i18n.svelte.ts';
   import Diff from '#lib/Diff.svelte';
+  import { toast } from '#lib/toast.svelte.ts';
 
   let {
     object,
@@ -34,7 +37,6 @@
   let diff: string | null = $state(null);
   let error = $state('');
   let busy = $state(false);
-  let done = $state('');
 
   // The form changed since its review: reviewed again before saving.
   const written = $derived(JSON.stringify(spec));
@@ -60,7 +62,6 @@
   async function review() {
     busy = true;
     error = '';
-    done = '';
     try {
       const r = await api.apply({ ...body(), dryRun: true });
       diff = r.results[0]?.diff ?? '';
@@ -78,7 +79,7 @@
     try {
       await api.apply(body());
       diff = null;
-      done = t('Saved.');
+      toast(t('Saved {kind} {name}.', { kind: object.kind, name: object.metadata.name }));
       onsaved();
     } catch (e) {
       error =
@@ -115,7 +116,6 @@
     </div>
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if done}<p class="muted" role="status">{done}</p>{/if}
 </div>
 
 <style>

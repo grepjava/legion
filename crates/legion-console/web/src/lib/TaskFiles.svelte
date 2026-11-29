@@ -14,7 +14,9 @@
   let { task }: { task: LObject } = $props();
 
   const ns = $derived(task.metadata.namespace ?? '');
-  // Reading a task's files takes what a shell in it takes.
+  // Reading a task's files takes what a shell in it takes (`edit`), as the
+  // manager's session.rs asks: its files hold the Secrets mounted in it
+  // (/run/secrets), which a `view` user may not read.
   const why = $derived(cannotWrite(ns));
   const name = $derived(task.metadata.name);
   const containers: string[] = $derived(
@@ -97,7 +99,9 @@
 </script>
 
 {#if why}
-  <p class="muted">{t('Read only: {why}.', { why })}</p>
+  <p class="muted">
+    {t('A task’s files are read as a shell in it is, with edit, as they hold the Secrets it is given: {why}. Its logs are on the Logs tab.', { why })}
+  </p>
 {:else if task.status?.state !== 'running'}
   <p class="muted">{t('A task’s files are reached while it runs.')}</p>
 {:else}

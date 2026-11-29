@@ -6,7 +6,7 @@
   import { api, type ApplyResult } from '#lib/api.ts';
   import Diff from '#lib/Diff.svelte';
   import { blank, objects } from '#lib/deploy.ts';
-  import { cannotWrite, namespaces, session } from '#lib/session.svelte.ts';
+  import { cannotWrite, namespaces, session, writableNamespace } from '#lib/session.svelte.ts';
   import { t } from '#lib/i18n.svelte.ts';
   import { toYaml } from '#lib/yaml.ts';
   import { dropDraft, loadDraft, saveDraft } from '#lib/drafts.svelte.ts';
@@ -22,7 +22,8 @@
   });
   const choices = $derived(namespaces(all));
   // What was typed last, unless a link brings an image of its own.
-  const fresh = () => blank(session.namespace || 'default');
+  // One the user may write in, when the top bar has none.
+  const fresh = () => blank(session.namespace || writableNamespace('') || 'default');
   let form = $state<DeployForm>(
     (!page.url.searchParams.get('image') && loadDraft<DeployForm>('deploy')) || fresh()
   );

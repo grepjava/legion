@@ -155,7 +155,7 @@ It shows three cards, **Allocatable** (the node's CPU and memory for tasks), **I
 | Console: open a shell | `edit` or `admin`, or the cluster admin |
 | Delete a task | `edit` or `admin`, or the cluster admin |
 
-Reading a task's files takes the same role as a shell in it. Without it, the Files tab says `Read only: {why}.` and the Console's **Open** is disabled.
+Reading a task's files, even browsing or downloading them, takes the same role as a shell in it: the files hold the Secrets mounted in the task (under `/run/secrets`), and reading a Secret takes `edit`. Without it, the Files tab says why and points to the **Logs** tab, which any role reads, and the Console's **Open** is disabled.
 
 ## Troubleshooting
 

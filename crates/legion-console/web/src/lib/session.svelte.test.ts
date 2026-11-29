@@ -1,7 +1,14 @@
 // What the console lets a user change or read, as the manager's authz.rs
 // decides it: `npm test`.
 import { afterEach, describe, expect, it } from 'vitest';
-import { cannotRead, cannotWrite, needed, session } from './session.svelte.ts';
+import {
+  cannotRead,
+  cannotWrite,
+  needed,
+  noteNamespace,
+  session,
+  writableNamespace
+} from './session.svelte.ts';
 
 const as = (namespaces: Record<string, string>, all = false) => {
   session.me = { name: 'u', role: 'user', all, namespaces, csrf: '' };
@@ -41,5 +48,47 @@ describe('what a user may do', () => {
     as({}, true);
     expect(cannotWrite('', 'RoleBinding')).toBeNull();
     expect(cannotRead('anywhere', 'Secret')).toBeNull();
+  });
+});
+
+describe('where something new goes', () => {
+  afterEach(() => {
+    session.me = null;
+  });
+
+  it('takes the chosen namespace if the user may write there', () => {
+    as({ shop: 'edit', blog: 'edit' });
+    expect(writableNamespace('shop')).toBe('shop');
+  });
+
+  it('else the first the user may write in, never default unasked', () => {
+    as({ zoo: 'edit', blog: 'view', shop: 'admin' });
+    expect(writableNamespace('')).toBe('shop');
+    expect(writableNamespace('blog')).toBe('shop');
+    as({ blog: 'view' });
+    expect(writableNamespace('')).toBeNull();
+    session.me = null;
+    expect(writableNamespace('')).toBeNull();
+  });
+
+  it('is default for the cluster admin with none chosen', () => {
+    as({}, true);
+    expect(writableNamespace('')).toBe('default');
+    expect(writableNamespace('jax2')).toBe('jax2');
+  });
+
+  it('keeps a note on a namespaced object in its namespace', () => {
+    as({ shop: 'edit', blog: 'view' });
+    expect(noteNamespace('shop')).toBe('shop');
+    expect(noteNamespace('blog')).toBeNull();
+    expect(cannotWrite('blog', 'Config')).toContain('view');
+  });
+
+  it('lets only the cluster admin note a Node, in default', () => {
+    as({ default: 'edit' });
+    expect(noteNamespace('')).toBeNull();
+    expect(cannotWrite('', 'Config')).toContain('only an admin');
+    as({}, true);
+    expect(noteNamespace('')).toBe('default');
   });
 });

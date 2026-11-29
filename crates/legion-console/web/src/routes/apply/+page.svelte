@@ -7,7 +7,7 @@
   import { api, ApiError, type ApplyResult } from '#lib/api.ts';
   import Diff from '#lib/Diff.svelte';
   import { t } from '#lib/i18n.svelte.ts';
-  import { cannotWriteAnywhere, session } from '#lib/session.svelte.ts';
+  import { cannotWriteAnywhere, session, writableNamespace } from '#lib/session.svelte.ts';
 
   const kind = $derived(page.url.searchParams.get('kind') ?? '');
   const namespace = $derived(page.url.searchParams.get('namespace') ?? '');
@@ -96,7 +96,8 @@
   }
 
   function insertSnippet(which: 'service' | 'volume' | 'build') {
-    const ns = session.namespace || 'default';
+    // One the user may write in, when the top bar has none.
+    const ns = session.namespace || writableNamespace('') || 'default';
     if (which === 'service') {
       yaml = `apiVersion: legion/v1\nkind: Service\nmetadata:\n  name: web\n  namespace: ${ns}\nspec:\n  replicas: 2\n  pod:\n    containers:\n      - name: web\n        image: ghcr.io/daemonless/nginx:latest\n        ports:\n          - name: http\n            containerPort: 80\n`;
     } else if (which === 'volume') {

@@ -81,7 +81,7 @@ The top of the page shows the node's state as a coloured dot, and **Keep events 
 - Tiles: **Host** (FreeBSD release, when it booted, load), **Storage health** (pools online, errors), **Capacity** (pool space used) and **Pool verification** (last scrub).
 - **Host**: **FreeBSD** (release and kernel), **Boot** (`UEFI` or `BIOS`), **Load** (over 1, 5 and 15 minutes) and **Up since**.
 - **Pools**: a row per ZFS pool with **Pool**, **Health** (`ONLINE`, `DEGRADED`, `FAULTED`...), **Used** (a meter and the space free), **Errors** (read, write and checksum, and how many were taken as seen) and **Last scrub**.
-- Notes written on the node.
+- Notes written on the node, kept as Configs in `default` (see [Notes](/docs/apps/resources#notes)). As the node is the cluster admin's, only the cluster admin adds or changes them here.
 
 **Tasks** holds three cards, **Allocatable** (CPU and memory tasks may request), **In use now** (CPU and memory of the tasks you can see) and **Tasks** (how many, how many running), then a table with **Task**, **Namespace**, **State**, **IP**, **CPU** and **Memory**. It is live; CPU and memory come with the heartbeats.
 

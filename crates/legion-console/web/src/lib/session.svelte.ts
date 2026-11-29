@@ -182,6 +182,34 @@ function lacks(namespace: string, want: Role): string | null {
     : t('you have no role in {namespace}', { namespace });
 }
 
+/**
+ * A namespace the user may write `kind` in, for something new that has
+ * none of its own: `chosen` (the top bar's) if they may write there, else
+ * for the cluster admin `default`, else the first namespace they may write
+ * in; null if there is none (`cannotWriteAnywhere()` says why). Forms fell
+ * back on `default`, which a user without a role there may not write.
+ */
+export function writableNamespace(chosen = session.namespace, kind = ''): string | null {
+  const me = session.me;
+  if (!me) return null;
+  if (chosen && !cannotWrite(chosen, kind)) return chosen;
+  if (me.all) return 'default';
+  return Object.keys(me.namespaces).sort().find((ns) => !cannotWrite(ns, kind)) ?? null;
+}
+
+/**
+ * Where a new note (a Config, Notes.svelte) on an object goes: the
+ * object's own namespace; for a cluster-wide one (a Node, a Namespace),
+ * which has none, `default`, and only for the cluster admin, who alone may
+ * read or change cluster-wide objects (authz.rs). Null when the user may
+ * not add one; `cannotWrite(namespace, 'Config')` says why. (A Node's note
+ * was offered to whoever might write in `default`.)
+ */
+export function noteNamespace(namespace: string): string | null {
+  if (cannotWrite(namespace, 'Config')) return null;
+  return namespace || 'default';
+}
+
 /** Why the user may write in no namespace at all, as for a page whose
  * namespace is in what it sends (Apply YAML); null if they may somewhere. */
 export function cannotWriteAnywhere(): string | null {

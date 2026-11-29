@@ -17,7 +17,7 @@ Click **Availability** in the **Observe** section of the side bar. The **Availab
 
 ### The scope
 
-With a namespace chosen in the top bar, the page shows that namespace's findings and the cluster's own, and says **Namespace … and the cluster.** To see every namespace, choose **All I can see** in the namespace selector. With **All I can see**, it shows every namespace you may read.
+With a namespace chosen in the top bar, the page shows that namespace's findings and the cluster's own, and says **Namespace … and the cluster.** To see every namespace, choose **Every namespace** after it, or **All I can see** in the namespace selector; both do the same. With **All I can see**, it shows every namespace you may read.
 
 ### The cards
 
@@ -40,7 +40,7 @@ Risks come first, then warnings; the cluster's findings before those about objec
 | **About** | What the finding is about, for example `Service shop/web` or `Volume shop/data`, a link to its page; or **the cluster**. |
 | **What would happen** | What losing one machine would do. |
 | **How to put it right** | The change that removes the single point of failure. |
-| **Fix** | Opens the fix under the row. Click **Close** to put it away. |
+| **Fix** | Opens the fix under the row. Click **Close** to put it away. After **Save**, the fix closes, a message at the bottom of the screen says `Saved Service …`, and the page is checked again. |
 
 If some findings are in namespaces you may not read, a line under the table says how many.
 
