@@ -185,7 +185,7 @@ members are told their role only on nodes that read it.
   witness. Every change is shown as a diff and saved only over what was
   read.
 - **Leadership handed on** with nothing brought down: `legion node lead
-  NODE`, or Lead on a manager's page. About 10 s with nothing written; no
+  NODE`, or Lead on a manager's page. About 20 s with nothing written; no
   node marked down, running tasks carry on.
 - **Demoting or removing a manager is checked first**, in the console and
   the CLI (`legion node demote --dry-run`): an election if it leads, fewer

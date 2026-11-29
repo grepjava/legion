@@ -118,8 +118,8 @@ legion node lead weft      # or Lead on a manager's page in the console
 ```
 
 Raft's followers refuse to vote while they still trust the leader's lease
-(10 s), and openraft 0.9 has no call that hands leadership over, so the
-leader goes quiet: it stops its heartbeats, writes nothing and confirms
+(20 s, `election_timeout_max`), and openraft 0.9 has no call that hands
+leadership over, so the leader goes quiet: it stops its heartbeats, writes nothing and confirms
 nothing until every lease on it has run out, then asks the manager named to
 stand, which, its log as long as any, is elected. For those 20 to 21 s
 (10 to 11 s with the shorter leases used until 2026-11-29) nothing is

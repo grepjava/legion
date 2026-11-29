@@ -32,8 +32,8 @@ pub struct SshTarget {
     /// under `dataset` (root, or a user `zfs allow` lets).
     pub user: String,
     pub dataset: String,
-    /// The Secret whose value is the private key (`legion secret create
-    /// backup-key --from-file id_ed25519`).
+    /// The Secret whose value (`spec.text`) is the private key, as
+    /// `id_ed25519` holds it.
     pub key_secret: SecretRef,
     /// The host's public key, as `ssh-keyscan` prints it without the
     /// host name (`ssh-ed25519 AAAA…`): no other host is believed.

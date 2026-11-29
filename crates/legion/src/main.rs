@@ -945,7 +945,7 @@ pub enum NodeCommand {
     Promote { node: String },
     /// Hand leadership to the manager NODE (not a witness), with nothing
     /// brought down: the leader goes quiet until the others' leases on it
-    /// run out (about 10 s, when nothing is placed or changed; running
+    /// run out (about 20 s, when nothing is placed or changed; running
     /// tasks carry on), then NODE stands and is elected. Before upgrading
     /// or rebooting the leader's machine, say.
     Lead { node: String },
