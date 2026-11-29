@@ -120,6 +120,16 @@ members are told their role only on nodes that read it.
 
 ### High availability
 
+- **Tolerant of a stalling network.** A node is `down` after 40 s of
+  silence (20 heartbeats; 16 s before) and `suspect` after 10 s (6 s), and
+  its agent stops its pods that must not run twice by the leader's count,
+  which each heartbeat's answer now says (a manager from before: 8).
+  Elections come after 10 to 20 s without a leader (5 to 10 s), and a
+  manager that cannot reach a majority of the voters does not stand at
+  all: openraft 0.9 has no pre-vote, so one cut off for hours stood every
+  few seconds and, back, made the leader step down (term 37 to 3094). Wi-Fi
+  stalls of 20 s stopped a database and failed it over twice in an
+  afternoon before.
 - **An agent goes back to its own manager.** After a failover (its manager
   restarting) an agent stayed on the other manager for good, so a manager
   node's own agent reached the cluster through another host: when that
