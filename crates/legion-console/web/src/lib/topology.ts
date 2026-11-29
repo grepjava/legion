@@ -97,6 +97,15 @@ export function volumeUses(services: LObject[]): Use[] {
   });
 }
 
+/** The one node all of a Service's tasks are on, if they are on one: a
+ * move there would move nothing (Topology asked to move it anyway). */
+export function onlyOn(s: LObject, tasks: LObject[]): string {
+  const on = new Set(
+    tasks.filter((tk) => tk.spec?.service === s.metadata.name && tk.spec?.node).map((tk) => tk.spec.node as string)
+  );
+  return on.size === 1 ? [...on][0] : '';
+}
+
 /** A replicated database's log streaming: from its primary's task to each
  * replica's, as the Service's status last said. */
 export type Wal = {

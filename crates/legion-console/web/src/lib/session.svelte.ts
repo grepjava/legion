@@ -149,15 +149,36 @@ export function namespaces(adminList: string[]): string[] {
  * cluster-wide kinds), or null when they may: a `view` user sees the
  * buttons, disabled with this as the reason. The API decides in the end.
  */
-export function cannotWrite(namespace: string): string | null {
+export function cannotWrite(namespace: string, kind = ''): string | null {
+  return lacks(namespace, needed('write', kind));
+}
+
+/** Why the user may not read `kind` in `namespace` (a Secret takes `edit`),
+ * or null when they may. */
+export function cannotRead(namespace: string, kind = ''): string | null {
+  return lacks(namespace, needed('read', kind));
+}
+
+const RANK = { view: 1, edit: 2, admin: 3 } as const;
+type Role = keyof typeof RANK;
+
+/** The role it takes to read or write a kind in a namespace, as the
+ * manager's authz.rs `needed` says: an edit user saw RoleBindings'
+ * buttons enabled that the API then refused. */
+export function needed(verb: 'read' | 'write', kind: string): Role {
+  if (verb === 'read') return kind === 'Secret' ? 'edit' : 'view';
+  return kind === 'RoleBinding' ? 'admin' : 'edit';
+}
+
+function lacks(namespace: string, want: Role): string | null {
   const me = session.me;
   if (!me) return t('not signed in');
   if (me.all) return null;
   if (!namespace) return t('only an admin changes what is cluster-wide');
-  const role = me.namespaces[namespace];
-  if (role === 'edit' || role === 'admin') return null;
+  const role = me.namespaces[namespace] as Role | undefined;
+  if (role && RANK[role] >= RANK[want]) return null;
   return role
-    ? t('your role in {namespace} is {role}', { namespace, role })
+    ? t('your role in {namespace} is {role}; this takes {want}', { namespace, role, want })
     : t('you have no role in {namespace}', { namespace });
 }
 

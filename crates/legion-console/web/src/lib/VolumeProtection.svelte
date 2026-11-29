@@ -6,6 +6,7 @@
   // would do said under it. Backup targets are made on their own page;
   // here one is picked.
   import { api, follow, type LObject } from '#lib/api.ts';
+  import { volumeUses } from '#lib/topology.ts';
   import { cannotWrite, session } from '#lib/session.svelte.ts';
   import { t } from '#lib/i18n.svelte.ts';
   import SpecChange from '#lib/SpecChange.svelte';
@@ -83,11 +84,7 @@
       'Service',
       volume.metadata.namespace ?? '',
       (all) =>
-        (users = all.filter((s) =>
-          ((s.spec?.pod?.volumes ?? []) as { volume?: { name: string } }[]).some(
-            (v) => v.volume?.name === volume.metadata.name
-          )
-        )),
+        (users = all.filter((s) => volumeUses([s]).some((u) => u.volume === volume.metadata.name))),
       () => (users = [])
     )
   );

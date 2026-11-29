@@ -9,6 +9,8 @@ import { goto } from '$app/navigation';
 import { api, type LObject } from './api.ts';
 import { ask } from './confirm.svelte.ts';
 import { busyWhile, toast } from './toast.svelte.ts';
+import { scaling } from './kinds.ts';
+import { onlyOn } from './topology.ts';
 import { cannotWrite } from './session.svelte.ts';
 import { t } from './i18n.svelte.ts';
 import type { MenuItem } from './ContextMenu.svelte';
@@ -46,6 +48,8 @@ export interface Scene {
   managers: string[];
   /** The namespace's Services, for those sharing a Volume. */
   services: LObject[];
+  /** What runs in each Service's slots now, for where it is. */
+  tasks: LObject[];
 }
 
 /** `s` and every Service of `all` sharing a Volume with it, and with
@@ -108,6 +112,10 @@ export async function moveService(s: LObject, node: string, scene: Scene) {
   const names = group.map((g) => g.metadata.name);
   const vols = [...new Set(group.flatMap(volumesOf))];
   const others = names.filter((n) => n !== name);
+  if (onlyOn(s, scene.tasks) === node) {
+    toast(t('{name} is on {node} already', { name, node }));
+    return;
+  }
   const ok = await ask({
     message: vols.length
       ? t(
@@ -213,7 +221,9 @@ export function serviceMenu(s: LObject, scene: Scene): MenuItem[] {
   const here = pinnedTo(s);
   const set = (field: string, value: unknown, said: string) => () =>
     done(async () => ((await api.set('Service', ns, name, field, value)).changed ? said : t('Nothing to change')));
-  const elsewhere = scene.nodes.filter((n) => n !== here);
+  const now = onlyOn(s, scene.tasks);
+  const elsewhere = scene.nodes.filter((n) => n !== here && n !== now);
+  const how = scaling(s);
   return [
     { label: t('Open'), icon: ExternalLink, run: () => goto(page('Service', ns, name)) },
     stopped
@@ -243,7 +253,13 @@ export function serviceMenu(s: LObject, scene: Scene): MenuItem[] {
     {
       label: t('Scale'),
       icon: Layers,
-      disabled: why,
+      disabled:
+        why ??
+        (how.by === 'none'
+          ? t('a global Service runs a task on every node')
+          : how.by === 'auto'
+            ? t('its autoscaler sets the count, between {min} and {max}', { min: how.min, max: how.max })
+            : undefined),
       children: [0, 1, 2, 3, 4, 5].map((n) => ({
         label: n === replicas ? t('{n} (now)', { n }) : String(n),
         // Never two copies over one Volume's data.
@@ -364,7 +380,7 @@ export function nodeMenu(node: LObject | undefined, name: string, scene: Scene):
       run: async () => {
         const ok = await ask(
           t(
-            'Make {name} the leader? For about 10 s nothing is placed or changed while the leader hands over; no node goes down and running tasks carry on.',
+            'Make {name} the leader? For about 20 s nothing is placed or changed while the leader hands over; no node goes down and running tasks carry on.',
             { name }
           ),
           { action: t('Lead') }

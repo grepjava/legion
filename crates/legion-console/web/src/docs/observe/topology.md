@@ -179,8 +179,8 @@ What each entry does, and what it asks first:
 | **Start** | Starts a stopped Service again. |
 | **Pause** and **Resume** | Pause the Service's Tasks, or let them run again. |
 | **Restart** | Asks, then replaces its Tasks, as an update replaces them. |
-| **Scale** | Sets the number of replicas. The current number is marked **(now)**. More than one is disabled for a Service that mounts a Volume, as more replicas would share its data. |
-| **Move to** | Moves the Service to a node. See [How to move a Service to another node](#how-to-move-a-service-to-another-node). |
+| **Scale** | Sets the number of replicas, 0 to 5. The current number is marked **(now)**. More than one is disabled for a Service that mounts a Volume, as more replicas would share its data. Disabled for a global Service, which runs a task on every node, and for an autoscaled one, whose autoscaler sets the count. |
+| **Move to** | Moves the Service to a node: any that takes tasks, other than the one it is pinned to or the one all its tasks are on. Dropping it on the node it is on already moves nothing. See [How to move a Service to another node](#how-to-move-a-service-to-another-node). |
 | **Duplicate onto** | Makes a copy of the Service on a node. See [How to duplicate a Service onto a node](#how-to-duplicate-a-service-onto-a-node). |
 | **Protect its data** | Opens its first Volume's **Protection** tab with a replica filled in. |
 | **Roll back** | Asks, then rolls the Service back to its spec before its latest update. Disabled when there is no update to roll back. |
@@ -188,7 +188,7 @@ What each entry does, and what it asks first:
 | **Edit YAML**, **Edit ports** | Open the object in [Apply YAML](/docs/create/apply). |
 | **Delete** | Asks you to type the name, then deletes the Service (its Tasks are stopped and removed) or the Route. For a Service the dialog first checks what deleting it would do. |
 | **Activate**, **Pause**, **Drain** | Ask, then set the node's availability: active takes new Tasks; pause takes none, its Tasks stay; drain moves its Tasks to other nodes. The drain dialog first checks what would move and what would block it. |
-| **Lead** | Asks, then makes that manager the leader. For about 10 seconds nothing is placed or changed while the leader hands over; no node goes down and running Tasks carry on. |
+| **Lead** | Asks, then makes that manager the leader. For about 20 seconds nothing is placed or changed while the leader hands over; no node goes down and running Tasks carry on. |
 | **Open in browser** | Opens the port at the address you reach the console at (any node answers a port published on every node), or the Route's URL. Disabled for a port not published yet, for a port that is not TCP, and for a Route whose host is a wildcard. |
 | **Copy address** | Copies the address or URL. |
 | **Stop publishing** | Asks, then removes the port's publishing from the Service. It is still reached inside the cluster. |

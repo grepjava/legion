@@ -14,7 +14,7 @@
   import Ico from '#lib/Ico.svelte';
   import { kindIcon } from '#lib/icons.ts';
   import { t } from '#lib/i18n.svelte.ts';
-  import { cannotWrite, session } from '#lib/session.svelte.ts';
+  import { cannotRead, cannotWrite, namespaces, session } from '#lib/session.svelte.ts';
 
   const kind = $derived(page.params.kind ?? '');
   const scoped = $derived(session.kinds.find((k) => k.kind === kind)?.clusterScoped ?? false);
@@ -117,9 +117,16 @@
     const u = o.metadata.uid;
     opened = opened.includes(u) ? opened.filter((x) => x !== u) : [...opened, u];
   }
+  // The namespaces looked in whose objects of this kind the user may not
+  // read (a Secret takes edit): the list said there were none.
+  const unreadable = $derived(
+    scoped || session.me?.all
+      ? []
+      : (session.namespace ? [session.namespace] : namespaces([])).filter((n) => cannotRead(n, kind))
+  );
   // Why the chosen can't be changed, if one of them can't.
   const why = $derived(
-    picked.map((o) => cannotWrite(scoped ? '' : (o.metadata.namespace ?? ''))).find((w) => w) ?? null
+    picked.map((o) => cannotWrite(scoped ? '' : (o.metadata.namespace ?? ''), kind)).find((w) => w) ?? null
   );
   let busy = $state(false);
   // Each chosen row in turn; what failed is said in one toast that stays.
@@ -281,6 +288,14 @@
 {:else if !error}
   {#if terms.length && objects.length}
     <p class="empty">{t('None match the filter.')} <button type="button" class="link" onclick={() => (filter = '')}>{t('Clear the filter')}</button></p>
+  {:else if unreadable.length}
+    <p class="empty">
+      {t('{kinds} in {namespaces} are not shown: {why}.', {
+        kinds: plural(kind),
+        namespaces: unreadable.join(', '),
+        why: cannotRead(unreadable[0], kind) ?? ''
+      })}
+    </p>
   {:else}
     <p class="empty">
       {t('No {kinds} here yet.', { kinds: plural(kind) })}

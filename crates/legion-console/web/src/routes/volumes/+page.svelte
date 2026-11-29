@@ -18,6 +18,7 @@
   } from '#lib/api.ts';
   import { t, tn } from '#lib/i18n.svelte.ts';
   import { cannotWrite, cannotWriteAnywhere, namespaces, session } from '#lib/session.svelte.ts';
+  import { volumeUses } from '#lib/topology.ts';
   import Tile from '#lib/Tile.svelte';
   import { Table } from '#lib/table.svelte.ts';
   import SortTh from '#lib/SortTh.svelte';
@@ -71,13 +72,13 @@
 
   const attachedBy = $derived.by(() => {
     const m = new Map<string, string[]>();
+    // Each Service's Volumes and a stateful one's claims, which showed as
+    // detached (and deletable) while its members used them.
     for (const s of services) {
       const ns = s.metadata.namespace ?? '';
-      const vols = (s.spec?.pod?.volumes ?? []) as { volume?: { name: string } }[];
-      for (const v of vols) {
-        if (!v.volume?.name) continue;
-        const k = `${ns}/${v.volume.name}`;
-        m.set(k, [...(m.get(k) ?? []), s.metadata.name]);
+      for (const u of volumeUses([s])) {
+        const k = `${ns}/${u.volume}`;
+        if (!m.get(k)?.includes(s.metadata.name)) m.set(k, [...(m.get(k) ?? []), s.metadata.name]);
       }
     }
     return m;

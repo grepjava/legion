@@ -142,7 +142,7 @@ Use [Deploy](/deploy) for a Service from an image, [Import compose](/import) for
 2. Choose **Scale**.
 3. If the count is above one, above the current one, and the pod mounts a Volume directly (not a stateful claim), the console asks first. Its tasks would share that Volume, which is fine for files only read and fatal for a database. Choose **Scale** to go on.
 
-The message says `{name} scaled to {n}`, or `{name} already has {n}` if nothing changed. A global Service takes no replica count: the API refuses the change. An autoscaled Service sets its own count between `min` and `max`.
+The message says `{name} scaled to {n}`, or `{name} already has {n}` if nothing changed. A global Service has no **Replicas** box: it runs a task on every node. An autoscaled one shows `Autoscaled, {min} to {max} tasks` instead, as its autoscaler sets the count; change `autoscale` to change that.
 
 ### How to roll out a new image
 
@@ -206,4 +206,3 @@ A user who may only look sees the buttons disabled, with the reason.
 | **Roll back** disabled, `No update to roll back` | The Service has had no update. |
 | `{image} (tag moved)` | The tag now names another image. Choose **Restart** to run it. |
 | `The Service changed meanwhile` | Someone changed it after the page read it. Look again and roll out once more. |
-| An error naming `spec.replicas` | A global Service takes no replica count; an autoscaled Service needs the count between `min` and `max`. |

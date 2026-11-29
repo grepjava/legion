@@ -39,9 +39,26 @@ The generic list at `/k/BackupTarget` shows **Name**, **Where** and **Kind**.
 
 ## Tasks
 
+### How to make the key's Secret
+
+A target's key is kept in a Secret, as the Secret's text: the SSH private key for a ZFS host, the secret access key for a bucket. On [Apply YAML](/apply), apply one such as this, the key pasted under `text: |` as its file holds it:
+
+```
+apiVersion: legion/v1
+kind: Secret
+metadata: { name: backup-key, namespace: default }
+spec:
+  text: |
+    -----BEGIN OPENSSH PRIVATE KEY-----
+    ...
+    -----END OPENSSH PRIVATE KEY-----
+```
+
+Reading and changing Secrets takes the `edit` role in their namespace. See [Secrets](/docs/config/secrets).
+
 ### How to add a ZFS host over SSH
 
-1. Make a Secret holding the SSH private key, for example `legion secret create backup-key --from-file id_ed25519`.
+1. Make a Secret holding the SSH private key: see [How to make the key's Secret](#how-to-make-the-key-s-secret).
 2. Choose **Add a target**.
 3. Type a **Name**, for example `offsite`.
 4. Under **Kind**, choose **A ZFS host over SSH**.
@@ -75,7 +92,7 @@ spec:
 
 ### How to add an S3-compatible bucket
 
-1. Make a Secret holding the secret access key, for example `legion secret create s3-key --from-file secret-key`.
+1. Make a Secret holding the secret access key: see [How to make the key's Secret](#how-to-make-the-key-s-secret).
 2. Choose **Add a target**, type a **Name**, and choose **An S3-compatible bucket**.
 3. Type the **Endpoint**, starting with `http://` or `https://` and with no path, for example `https://s3.eu-west-1.amazonaws.com`.
 4. Type the **Region**. Use `us-east-1` for services that have no regions of their own.

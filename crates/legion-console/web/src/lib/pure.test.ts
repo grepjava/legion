@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LObject } from './api.ts';
 import { matches, parse } from './filter.ts';
+import { scaling } from './kinds.ts';
 import { byteCount, cores } from './quantity.ts';
 import { sumHeld } from './series.ts';
 import { toYaml } from './yaml.ts';
@@ -161,5 +162,14 @@ describe('an alert link', () => {
     expect(alertHref(a('Volume/data', 'shop'))).toBe('/k/Volume/shop/data');
     expect(alertHref(a(''))).toBe('/cluster');
     expect(alertHref(a('Manager/vultr'))).toBe('/availability');
+  });
+});
+
+describe('how a Service scales', () => {
+  it('by its count, by its autoscaler, or not at all when global', () => {
+    expect(scaling({ spec: { replicas: 3 } }).by).toBe('count');
+    expect(scaling({ spec: { mode: 'stateful', replicas: 2 } }).by).toBe('count');
+    expect(scaling({ spec: { autoscale: { min: 2, max: 6 } } })).toEqual({ by: 'auto', min: 2, max: 6 });
+    expect(scaling({ spec: { mode: 'global' } }).by).toBe('none');
   });
 });

@@ -340,7 +340,8 @@
       .sort(),
     leader,
     managers: nodes.filter((n) => n.spec?.role === 'manager').map((n) => n.metadata.name as string),
-    services
+    services,
+    tasks: activeTasks
   });
   let menu: { x: number; y: number; items: MenuItem[]; label: string } | null = $state(null);
   /** Right-click: the menu at the pointer. */

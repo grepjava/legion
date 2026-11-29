@@ -49,7 +49,7 @@ The page begins with status tiles. A tile appears only when the console has data
 | **Driver** | `zfs`, `nfs`, `iscsi` or `plugin`. |
 | **Node** | The node holding the data, or the node the spec asks for. `—` until a task first uses it. |
 | **ZFS space / Quota** | For a ZFS Volume the node reports: used of total space, the percentage and a meter. Otherwise the `size` from the spec, or `—`. |
-| **Mounted by** | Each Service whose pod names this Volume, linked to the Service. **detached** when no Service names it. |
+| **Mounted by** | Each Service whose pod mounts this Volume, linked to the Service: one naming it under `volume:`, or a stateful Service whose claim made it (`<claim>-<service>-<ordinal>`). **detached** when none does. |
 | **Actions** | **Snapshots & Migrate** and **Backup** (ZFS only), and **Delete**. |
 
 Under the table is **Restore Volume from ZFS backup stream**, a form that uploads a backup file. See [How to restore a backup file](#how-to-restore-a-backup-file).
@@ -236,9 +236,9 @@ When you may only look, buttons stay visible but disabled. Their tooltip says wh
 
 **"Volume node is lost; restore a backup first."** The node with the data was removed. See [How to restore a lost Volume](#how-to-restore-a-lost-volume).
 
-**A stateful Service's Volume shows detached.** The **Mounted by** column lists only Services that name the Volume directly. Volumes made from a claim show **detached** even while their task uses them. Check the Volume's **Events** tab or the Service's page instead.
+**A stateful Service's Volume shows detached.** Its claim is for an ordinal the Service no longer has (it was scaled down): the Volume is kept, with its data, for when it is scaled up again. Delete it once you no longer need that data.
 
-**Delete is disabled with "In use by a Service".** A Service's pod names the Volume. Remove it from the Service first.
+**Delete is disabled with "In use by a Service".** A Service's pod names the Volume, or a stateful Service's member uses it as its claim. Remove it from the Service, or scale the Service down, first.
 
 **A move does not start.** The confirmation lists what blocks it, after "Blocks:". Fix that first. If the check could not run, it says "Not checked first:" and the reason.
 

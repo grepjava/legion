@@ -4,12 +4,14 @@
   // its rotation, join tokens, autolock, the control state's backup and
   // users' credentials.
   import { api, downloads, followCa, type CaStatus } from '#lib/api.ts';
-  import { session } from '#lib/session.svelte.ts';
+  import { cannotWrite, session } from '#lib/session.svelte.ts';
   import { t, tn } from '#lib/i18n.svelte.ts';
   import { Table } from '#lib/table.svelte.ts';
   import SortTh from '#lib/SortTh.svelte';
   import TableBar from '#lib/TableBar.svelte';
   import Pager from '#lib/Pager.svelte';
+  // Running the cluster takes the cluster admin: every button here says so.
+  const why = $derived(cannotWrite(''));
 
   let ca = $state<CaStatus | null>(null);
   let error = $state('');
@@ -128,7 +130,7 @@
   }
 </script>
 
-<header class="bar"><h1>{t('Cluster')}</h1></header>
+<header class="bar"><h1>{t('Operations')}</h1></header>
 {#if !session.me?.all}
   <p class="muted">{t('Only an admin runs the cluster.')}</p>
 {/if}
@@ -172,7 +174,7 @@
   </table>
   <Pager table={holders} label={t('Holders')} />
   <div class="controls">
-    <button class="danger" disabled={!!ca.previous || !session.me?.all} onclick={rotate}
+    <button class="danger" disabled={!!ca.previous || !!why} title={why ?? ''} onclick={rotate}
       >{t('Rotate the CA')}</button
     >
   </div>
@@ -186,8 +188,8 @@
         <td>{role === 'manager' ? t('manager') : t('worker')}</td>
         <td><code>{tokens[role] ?? '••••••••'}</code></td>
         <td>
-          <button onclick={() => token(role, false)}>{t('Show')}</button>
-          <button onclick={() => token(role, true)}>{t('Rotate')}</button>
+          <button disabled={!!why} title={why ?? ''} onclick={() => token(role, false)}>{t('Show')}</button>
+          <button disabled={!!why} title={why ?? ''} onclick={() => token(role, true)}>{t('Rotate')}</button>
         </td>
       </tr>
     {/each}
@@ -203,10 +205,10 @@
   <p>{lockKey ? t('On; key:') : t('Off.')} {#if lockKey}<code>{lockKey}</code>{/if}</p>
 {/if}
 <div class="controls">
-  <button onclick={() => lock('show')}>{t('Show')}</button>
-  <button onclick={() => lock('enable')}>{t('Turn on')}</button>
-  <button onclick={() => lock('rotate')}>{t('New key')}</button>
-  <button class="danger" onclick={() => lock('disable')}>{t('Turn off')}</button>
+  <button disabled={!!why} title={why ?? ''} onclick={() => lock('show')}>{t('Show')}</button>
+  <button disabled={!!why} title={why ?? ''} onclick={() => lock('enable')}>{t('Turn on')}</button>
+  <button disabled={!!why} title={why ?? ''} onclick={() => lock('rotate')}>{t('New key')}</button>
+  <button class="danger" disabled={!!why} title={why ?? ''} onclick={() => lock('disable')}>{t('Turn off')}</button>
 </div>
 
 <h2>{t('Backup')}</h2>
@@ -252,6 +254,6 @@
   </select>
   <input placeholder={t('in namespace')} bind:value={user.namespace} aria-label={t('Namespace')} />
   <input type="number" min="0" placeholder={t('days')} bind:value={user.days} aria-label={t('Days valid')} />
-  <button class="primary" disabled={!user.name}>{t('Create credentials')}</button>
+  <button class="primary" disabled={!user.name || !!why} title={why ?? ''}>{t('Create credentials')}</button>
 </form>
 {#if made}<p class="ok" role="status">{made}</p>{/if}

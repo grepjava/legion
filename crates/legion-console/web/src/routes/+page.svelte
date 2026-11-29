@@ -18,6 +18,7 @@
     type NodeUsage,
     type Status
   } from '#lib/api.ts';
+  import { plural } from '#lib/kinds.ts';
   import { byteCount, cores } from '#lib/quantity.ts';
   import { tone } from '#lib/columns.ts';
   import Quotas from '#lib/Quotas.svelte';
@@ -95,13 +96,15 @@
 
   $effect(() => {
     const ns = session.namespace;
+    // A list that cannot be read says so (it looked empty), until it can.
     const fail = (kind: string) => (e: Error) => (errors[kind] = e.message);
+    const got = (kind: string) => delete errors[kind];
     const stops = [
-      follow('Service', ns, (o) => (services = o), fail('Service')),
-      follow('Task', ns, (o) => (tasks = o), fail('Task')),
-      follow('Volume', ns, (o) => (volumes = o), fail('Volume'))
+      follow('Service', ns, (o) => ((services = o), got('Service')), fail('Service')),
+      follow('Task', ns, (o) => ((tasks = o), got('Task')), fail('Task')),
+      follow('Volume', ns, (o) => ((volumes = o), got('Volume')), fail('Volume'))
     ];
-    if (session.me?.all) stops.push(follow('Node', '', (o) => (nodes = o), fail('Node')));
+    if (session.me?.all) stops.push(follow('Node', '', (o) => ((nodes = o), got('Node')), fail('Node')));
     return () => stops.forEach((s) => s());
   });
 
@@ -261,6 +264,9 @@
     <a class="button primary" href="/deploy">{t('Deploy')}</a>
   </div>
 </header>
+{#each Object.entries(errors) as [kind, why] (kind)}
+  <p class="error" role="alert">{t('Could not read the {kinds}: {why}', { kinds: plural(kind), why })}</p>
+{/each}
 
 <section class="card health {health}" aria-labelledby="health-title">
   <div class="health-word">

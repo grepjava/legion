@@ -130,7 +130,7 @@ The console has no upgrade function. Upgrade one machine at a time: the managers
 
 ## Permissions
 
-Everything on this page is the cluster admin's alone. The API refuses a user (`only the cluster admin may`), and **Rotate the CA** is disabled for them.
+Everything on this page is the cluster admin's alone. For anyone else its buttons are disabled, with the reason in their tooltip, and the API refuses the requests (`only the cluster admin may`).
 
 ## Troubleshooting
 

@@ -7,7 +7,7 @@
 
   let { object, scoped }: { object: LObject; scoped: boolean } = $props();
   const ns = $derived(object.metadata.namespace ?? '');
-  const why = $derived(cannotWrite(scoped ? '' : ns));
+  const why = $derived(cannotWrite(scoped ? '' : ns, object.kind));
   const labels = $derived(Object.entries(object.metadata.labels ?? {}));
   let adding = $state('');
   let error = $state('');

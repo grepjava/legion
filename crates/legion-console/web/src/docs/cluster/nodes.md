@@ -103,7 +103,6 @@ The drain's progress shows in the bottom bar's activity. A replicated database's
 
 On a manager's page that is not the leader, select **Lead** and confirm. The leader goes quiet while its lease runs out, then the manager you chose is elected. Nothing is placed or changed meanwhile; no node goes down and running tasks carry on. The toast says how long nothing was written.
 
-> **Note:** The confirmation says about 10 s. With the election timeouts in use since 2026-11-29 it takes about 20 s.
 
 To have a manager take leadership back by itself after a restart, label it `legion.lead=true`. See [Preferred leader and primary](/docs/concepts/preferred-placement).
 

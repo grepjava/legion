@@ -161,6 +161,24 @@ describe('the documentation built into the console', () => {
     expect(bad).toEqual([]);
   });
 
+  it('is linked to from the console only at topics and anchors there are', () => {
+    const sources = import.meta.glob<string>(['../routes/**/*.svelte', './**/*.svelte', './**/*.ts'], {
+      query: '?raw',
+      import: 'default',
+      eager: true
+    });
+    const bad: string[] = [];
+    for (const [file, text] of Object.entries(sources)) {
+      if (file.includes('/docs/') || file.endsWith('.test.ts')) continue;
+      for (const [, id, hash] of text.matchAll(/["'`]\/docs\/([a-z-]+\/[a-z-]+)(?:#([a-z0-9-]+))?/g)) {
+        const to = byId.get(id);
+        if (!to) bad.push(`${file}: ${id}`);
+        else if (hash && !anchors(to.blocks).includes(hash)) bad.push(`${file}: ${id}#${hash}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
   it('gives every topic a summary and a section from the contents', () => {
     const sections = new Set(contents(topics).map((s) => s.key));
     expect(topics.filter((t) => !t.summary || !sections.has(t.section)).map((t) => t.id)).toEqual([]);

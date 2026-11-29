@@ -10,6 +10,7 @@ import {
   memberRoles,
   TASK_STEP,
   nodeBands,
+  onlyOn,
   publishedPorts,
   seenSummary,
   serviceHealth,
@@ -88,6 +89,13 @@ describe('the topology', () => {
       { service: 'pg', volume: 'data-pg-0', slot: 0 },
       { service: 'pg', volume: 'data-pg-1', slot: 1 }
     ]);
+  });
+
+  it('knows the one node a Service is on, if it is on one', () => {
+    const web = svc('web');
+    expect(onlyOn(web, [task('web-1', 'web', 'n1'), task('web-2', 'web', 'n1'), task('db-1', 'db', 'n2')])).toBe('n1');
+    expect(onlyOn(web, [task('web-1', 'web', 'n1'), task('web-2', 'web', 'n2')])).toBe('');
+    expect(onlyOn(web, [task('web-1', 'web')])).toBe('');
   });
 
   it('draws a replicated database streaming its log from the primary to each replica', () => {

@@ -123,7 +123,7 @@ The cluster admin may do everything. See [Access and roles](/docs/config/access)
 
 ## Troubleshooting
 
-- **The list is empty, but there are Secrets.** With **All I can see**, the list leaves out namespaces where you have only `view`. It then says `No Secrets here yet.`
+- **Secrets in some namespaces are not shown.** Reading Secrets takes `edit`. Where you have only `view`, the list says so and names those namespaces.
 - **`user NAME has role view in namespace NS; to read Secrets takes edit`.** You chose a namespace where you have `view`. Ask a namespace admin for `edit`.
 - **The buttons are disabled with `Read only: ...`.** Your role does not let you change objects there. The reason is the text after `Read only:`.
 - **spec: set exactly one of data and text.** The Secret gave both, or neither.

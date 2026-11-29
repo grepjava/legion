@@ -199,7 +199,10 @@
         <label>{t('Key Secret namespace')} <input bind:value={keyNamespace} /></label>
         <label>{t('Key Secret name')} <input bind:value={keyName} placeholder="backup-key" /></label>
       </div>
-      <p class="muted">{t('The Secret holds the private key: legion secret create backup-key --from-file id_ed25519')}</p>
+      <p class="muted">
+        {t('The Secret holds the private key as its text, as id_ed25519 holds it.')}
+        <a href="/docs/storage/backup-targets#how-to-make-the-key-s-secret">{t('How to make it')}</a>
+      </p>
       <label>
         {t('Host key')}
         <textarea rows="2" bind:value={hostKey} placeholder="ssh-ed25519 AAAA…"></textarea>
@@ -223,7 +226,10 @@
         <label>{t('Secret key Secret namespace')} <input bind:value={keyNamespace} /></label>
         <label>{t('Secret key Secret name')} <input bind:value={keyName} placeholder="s3-key" /></label>
       </div>
-      <p class="muted">{t('The Secret holds the secret access key: legion secret create s3-key --from-file secret-key')}</p>
+      <p class="muted">
+        {t('The Secret holds the secret access key as its text.')}
+        <a href="/docs/storage/backup-targets#how-to-make-the-key-s-secret">{t('How to make it')}</a>
+      </p>
       <label class="check">
         <input type="checkbox" bind:checked={virtualHosted} />
         {t('Name the bucket in the host (bucket.endpoint), for services that take no other')}

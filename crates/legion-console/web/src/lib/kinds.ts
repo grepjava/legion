@@ -4,3 +4,15 @@ export function plural(kind: string): string {
   if (/(s|x|ch|sh)$/.test(kind)) return kind + 'es';
   return kind + 's';
 }
+
+/** How a Service's task count is set: by its `replicas` (`count`), by its
+ * autoscaler between `min` and `max` (`auto`; `replicas` is only where it
+ * starts), or not at all (`none`, a global one: a task per node, which the
+ * API refuses a count for). The console offered Scale for all three. */
+export function scaling(s: { spec?: Record<string, any> }): { by: 'count' | 'auto' | 'none'; min: number; max: number } {
+  const spec = s.spec ?? {};
+  if (spec.mode === 'global') return { by: 'none', min: 0, max: 0 };
+  const a = spec.autoscale as { min?: number; max?: number } | undefined;
+  if (a) return { by: 'auto', min: Number(a.min ?? 1), max: Number(a.max ?? a.min ?? 1) };
+  return { by: 'count', min: 0, max: Infinity };
+}

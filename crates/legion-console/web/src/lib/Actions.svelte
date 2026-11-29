@@ -5,6 +5,7 @@
   // only look, the buttons are there, disabled, with the reason.
   import { goto } from '$app/navigation';
   import { api, followStatus, removal, type LObject } from './api.ts';
+  import { scaling } from '#lib/kinds.ts';
   import { cannotWrite } from './session.svelte.ts';
   import { t } from './i18n.svelte.ts';
   import { ask } from './confirm.svelte.ts';
@@ -32,7 +33,7 @@
   const kind = $derived(object.kind);
   const ns = $derived(object.metadata.namespace ?? '');
   const name = $derived(object.metadata.name);
-  const why = $derived(cannotWrite(scoped ? '' : ns));
+  const why = $derived(cannotWrite(scoped ? '' : ns, kind));
   const label = $derived(`${kind} ${ns ? `${ns}/` : ''}${name}`);
   let error = $state('');
   let busy = $state(false);
@@ -74,7 +75,7 @@
   async function lead() {
     const ok = await ask(
       t(
-        'Make {name} the leader? For about 10 s nothing is placed or changed while the leader hands over; no node goes down and running tasks carry on.',
+        'Make {name} the leader? For about 20 s nothing is placed or changed while the leader hands over; no node goes down and running tasks carry on.',
         { name }
       ),
       { action: t('Lead') }
@@ -89,6 +90,9 @@
 
   // Follows the stored count, not every new status of the Service.
   const stored = $derived(Number(object.spec?.replicas ?? 0));
+  // Only a count of its own is set here: a global Service runs a task per
+  // node, an autoscaled one's autoscaler sets it.
+  const how = $derived(scaling(object));
   $effect(() => {
     replicas = stored;
   });
@@ -189,18 +193,22 @@
         goto(`/build?namespace=${encodeURIComponent(ns)}&service=${encodeURIComponent(name)}`)}
       ><Ico icon={Hammer} size={14} />{t('Build a new image')}</button
     >
-    <span class="group">
-      <label class="inline-label"
-        ><span class="muted">{t('Replicas')}</span>
-        <input type="number" min="0" bind:value={replicas} disabled={!!why} /></label
-      >
-      <button
-        disabled={!!why || busy}
-        title={why ?? ''}
-        onclick={scale}
-        >{t('Scale')}</button
-      >
-    </span>
+    {#if how.by === 'count'}
+      <span class="group">
+        <label class="inline-label"
+          ><span class="muted">{t('Replicas')}</span>
+          <input type="number" min="0" bind:value={replicas} disabled={!!why} /></label
+        >
+        <button
+          disabled={!!why || busy}
+          title={why ?? ''}
+          onclick={scale}
+          >{t('Scale')}</button
+        >
+      </span>
+    {:else if how.by === 'auto'}
+      <span class="muted">{t('Autoscaled, {min} to {max} tasks', { min: how.min, max: how.max })}</span>
+    {/if}
     <button
       disabled={!!why || busy || !object.status?.update}
       title={why ?? (object.status?.update ? t('Back to the spec before the latest update') : t('No update to roll back'))}

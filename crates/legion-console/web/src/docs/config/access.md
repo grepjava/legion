@@ -114,7 +114,7 @@ When you sign in, the console asks who you are (`/api/me`): your name, whether y
 
 The console's check is a guide. The API decides every request again, on the leader, and refuses what the role does not allow, with a message such as `user alice has role view in namespace shop; to change Services takes edit`.
 
-> **Note:** The console treats `edit` and `admin` alike when it enables buttons. An `edit` user sees RoleBindings' **Delete** and **Edit YAML** enabled, but the API refuses the change: changing RoleBindings takes `admin`.
+> **Note:** The console asks for the role the API does: `edit` to change most objects and to read Secrets, `admin` to change RoleBindings. A button you may not use is disabled, with the reason in its tooltip.
 
 ## Permissions
 
