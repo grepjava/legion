@@ -86,7 +86,7 @@ spec:
     containers:
       - name: web
         image: {IMAGE}
-        command: [/usr/sbin/inetd, -d, /etc/inetd.conf]
+        command: [/usr/sbin/inetd, -d, -R, "0", /etc/inetd.conf]
         env: [{{ name: TEAM, value: {namespace} }}]
         ports: [{{ containerPort: 8080 }}]
         configs:

@@ -82,7 +82,7 @@ spec:
     containers:
       - name: web
         image: docker.io/freebsd/freebsd-notoolchain:15.1
-        command: [/usr/sbin/inetd, -d, /etc/inetd.conf]
+        command: [/usr/sbin/inetd, -d, -R, "0", /etc/inetd.conf]
         ports: [{ name: http, containerPort: 8080 }]
         configs:
           - { name: services, target: /etc/services }
@@ -104,7 +104,7 @@ spec:
     containers:
       - name: db
         image: docker.io/freebsd/freebsd-notoolchain:15.1
-        command: [/usr/sbin/inetd, -d, /etc/inetd.conf]
+        command: [/usr/sbin/inetd, -d, -R, "0", /etc/inetd.conf]
         ports: [{ name: store, containerPort: 7000 }]
         configs:
           - { name: services, target: /etc/services }
@@ -126,7 +126,7 @@ spec:
     containers:
       - name: cache
         image: docker.io/freebsd/freebsd-notoolchain:15.1
-        command: [/usr/sbin/inetd, -d, /etc/inetd.conf]
+        command: [/usr/sbin/inetd, -d, -R, "0", /etc/inetd.conf]
         ports: [{ name: store, containerPort: 7000 }]
         configs:
           - { name: services, target: /etc/services }

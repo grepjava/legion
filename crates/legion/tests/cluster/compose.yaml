@@ -10,7 +10,7 @@
 services:
   web:
     image: docker.io/freebsd/freebsd-notoolchain:15.1
-    command: [/usr/sbin/inetd, -d, /etc/inetd.conf]
+    command: [/usr/sbin/inetd, -d, -R, "0", /etc/inetd.conf]
     environment:
       VERSION: "${WEB_VERSION:-1}"
     ports: ["30080:8080"]
@@ -29,7 +29,7 @@ services:
       resources: { limits: { memory: 128M, pids: 64 } }
   api:
     image: docker.io/freebsd/freebsd-notoolchain:15.1
-    command: [/usr/sbin/inetd, -d, /etc/inetd.conf]
+    command: [/usr/sbin/inetd, -d, -R, "0", /etc/inetd.conf]
     configs:
       - { source: services, target: /etc/services }
       - { source: inetd-api, target: /etc/inetd.conf }
@@ -43,7 +43,7 @@ services:
         containers:
           - name: api
             image: docker.io/freebsd/freebsd-notoolchain:15.1
-            command: [/usr/sbin/inetd, -d, /etc/inetd.conf]
+            command: [/usr/sbin/inetd, -d, -R, "0", /etc/inetd.conf]
             ports: [{ containerPort: 7000 }]
             configs:
               - { name: services, target: /etc/services }
