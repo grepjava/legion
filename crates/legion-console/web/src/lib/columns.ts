@@ -13,10 +13,47 @@ export interface Column {
   quiet?: boolean;
   /** Where the value leads, when it names another object: a node. */
   href?: (o: LObject) => string;
+  /** Shown only in the list, or only on the object's Details: a fact
+   * the page shows otherwise, or one too long for a row. */
+  only?: 'list' | 'details';
+}
+
+/** The columns a list of `kind` shows, or the facts its page's Details
+ * shows. */
+export const listColumns = (kind: string) => columns(kind).filter((c) => c.only !== 'details');
+export const detailColumns = (kind: string) => columns(kind).filter((c) => c.only !== 'list');
+
+/** A Route's certificate from an ACME authority, as its status says it
+ * (RouteStatus::acme): what to show, and the tone of it. Empty for a
+ * Route that gets none that way. */
+export function routeCertificate(o: LObject, nowMs = Date.now()): { text: string; tone: string } {
+  if (!o.spec?.tls?.acme) return { text: '', tone: '' };
+  const a = o.status?.acme as
+    | { challenges?: Record<string, string>; notAfter?: string; error?: string; failures?: number }
+    | undefined;
+  const until = a?.notAfter ? Date.parse(a.notAfter) : NaN;
+  const date = Number.isNaN(until) ? '' : new Date(until).toLocaleDateString();
+  if (a?.error) {
+    return {
+      text: date && until > nowMs ? t('failing; the one held is valid until {date}', { date }) : t('failing'),
+      tone: 'bad'
+    };
+  }
+  if (Object.keys(a?.challenges ?? {}).length) return { text: t('validating'), tone: 'wait' };
+  if (date) {
+    return until > nowMs
+      ? { text: t('valid until {date}', { date }), tone: until - nowMs < 7 * 86_400_000 ? 'wait' : 'good' }
+      : { text: t('expired {date}', { date }), tone: 'bad' };
+  }
+  return { text: t('pending'), tone: 'wait' };
 }
 
 /** A node's page, for a column naming one. */
 const nodeHref = (name: unknown) => (name ? `/k/Node/_/${encodeURIComponent(String(name))}` : '');
+
+/** Let's Encrypt's directory, a Route's ACME authority when it names
+ * none (legion_api::route::LETS_ENCRYPT). */
+const LETS_ENCRYPT = 'https://acme-v02.api.letsencrypt.org/directory';
 
 const s = (v: unknown) => (v === undefined || v === null ? '' : String(v));
 
@@ -146,6 +183,16 @@ export function columns(kind: string): Column[] {
         { label: t('Size'), value: (o) => s(o.spec?.size) },
         { label: t('Lost'), value: (o) => s(o.status?.lost) },
         {
+          // Its page says more of a move (lib/VolumeMove.svelte).
+          label: t('Moving'),
+          only: 'list',
+          value: (o) => {
+            const m = o.status?.migration;
+            return m ? t('to {node}, {phase}', { node: m.to, phase: m.phase }) : '';
+          },
+          tone: (o) => (o.status?.migration?.message ? 'bad' : 'wait')
+        },
+        {
           label: t('Replica'),
           value: (o) => {
             const r = o.status?.replica;
@@ -158,8 +205,54 @@ export function columns(kind: string): Column[] {
     case 'Route':
       return [
         { label: t('Host'), value: (o) => s(o.spec?.host) },
-        { label: t('Service'), value: (o) => s(o.spec?.service) },
-        { label: t('TLS'), value: (o) => (o.spec?.tls ? t('yes') : '') }
+        { label: t('Path'), value: (o) => s(o.spec?.path ?? '/') },
+        {
+          label: t('Service'),
+          value: (o) => s(o.spec?.service),
+          href: (o) =>
+            o.spec?.service
+              ? `/k/Service/${encodeURIComponent(o.metadata.namespace ?? '')}/${encodeURIComponent(o.spec.service)}`
+              : ''
+        },
+        { label: t('Port'), value: (o) => s(o.spec?.port) },
+        {
+          label: t('TLS'),
+          value: (o) => {
+            const tls = o.spec?.tls;
+            if (!tls) return '';
+            return tls.acme ? t('ACME, in Secret {secret}', { secret: tls.secret }) : t('Secret {secret}', { secret: tls.secret });
+          }
+        },
+        {
+          label: t('Certificate'),
+          value: (o) => routeCertificate(o).text,
+          tone: (o) => routeCertificate(o).tone
+        },
+        {
+          label: t('ACME authority'),
+          only: 'details',
+          value: (o) => {
+            const acme = o.spec?.tls?.acme;
+            if (!acme) return '';
+            const dir = s(acme.directory ?? LETS_ENCRYPT);
+            const who = dir === LETS_ENCRYPT ? t('Let’s Encrypt') : dir;
+            return acme.email ? t('{authority}, as {email}', { authority: who, email: acme.email }) : who;
+          }
+        },
+        {
+          label: t('Why'),
+          only: 'details',
+          value: (o) => {
+            const a = o.status?.acme;
+            if (!a?.error) return '';
+            return a.failures > 1 ? t('{error} ({n} failures in a row)', { error: a.error, n: a.failures }) : s(a.error);
+          }
+        },
+        {
+          label: t('Next try'),
+          only: 'details',
+          value: (o) => (o.status?.acme?.retryAt ? new Date(o.status.acme.retryAt).toLocaleString() : '')
+        }
       ];
     case 'NetworkPolicy':
       return [

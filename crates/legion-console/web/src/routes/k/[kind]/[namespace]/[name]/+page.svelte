@@ -4,7 +4,7 @@
   import { page } from '$app/state';
   import { fromAddress, keepInAddress } from '#lib/address.svelte.ts';
   import { api, follow, type LObject } from '#lib/api.ts';
-  import { blocking, columns, serviceState, tone } from '#lib/columns.ts';
+  import { blocking, detailColumns, serviceState, tone } from '#lib/columns.ts';
   import { EVENT_KINDS, plural } from '#lib/kinds.ts';
   import { t } from '#lib/i18n.svelte.ts';
   import Actions from '#lib/Actions.svelte';
@@ -26,6 +26,7 @@
   import VolumeData from '#lib/VolumeData.svelte';
   import VolumeReplica from '#lib/VolumeReplica.svelte';
   import VolumeProtection from '#lib/VolumeProtection.svelte';
+  import VolumeMove from '#lib/VolumeMove.svelte';
   import BuildLog from '#lib/BuildLog.svelte';
   import Events from '#lib/Events.svelte';
   import { cannotWrite, openWorkbench, session } from '#lib/session.svelte.ts';
@@ -136,7 +137,7 @@
     ...(EVENT_KINDS.includes(kind) ? [{ id: 'events', label: t('Events') }] : []),
     { id: 'yaml', label: t('YAML') }
   ] as { id: typeof tab; label: string }[]);
-  const cols = $derived(columns(kind));
+  const cols = $derived(detailColumns(kind));
   // What the strip shows of it: a VM's monitor for its kind, and its state.
   const isVm = $derived.by(() => {
     const o = object as LObject | null;
@@ -303,6 +304,7 @@
         </p>
       </div>
     {/if}
+    {#if kind === 'Volume'}<VolumeMove volume={object} />{/if}
     <dl class="facts card details-card">
       {#each cols as c (c.label)}
         {#if c.value(object)}

@@ -12,7 +12,7 @@ The **Protection** tab of a Volume's page sets what keeps its data safe, without
 - **Backups**: copies sent to a [backup target](/docs/storage/backup-targets) on a schedule.
 - The Volume's **size**: its ZFS quota.
 
-Each change is shown as a diff before it is saved. The tab only applies to ZFS Volumes. For an NFS, iSCSI or plugin Volume it says: "Its data is on nfs storage, as available as what serves it: nothing to set here."
+Each change is shown as a diff before it is saved. The tab only applies to ZFS Volumes. For an NFS, iSCSI or plugin Volume it says: "Its data is on nfs storage, as available as what serves it: nothing to set here." Its **Data** tab likewise offers no snapshots, backups or restores: see [Volumes](/docs/storage/volumes#the-data-tab).
 
 ## Opening it
 
@@ -72,7 +72,7 @@ Each schedule has an **Every** field (a duration such as `1h` or `1d`) and a **K
 3. Choose how to fail over, and optionally the node in **Keep it on**.
 4. Choose **Review the change**.
 5. Read the diff under **What would change** and the notes under it. For example: "The first copy to a node the leader picks is whole: all of its data." and "Up to 300 s of writes may be lost with node n1."
-6. Choose **Save**. The tab says "Saved."
+6. Choose **Save**. A message says the change was saved, and the form closes.
 
 The [Replica](/docs/storage/volume-replicas) tab then appears on the Volume's page.
 

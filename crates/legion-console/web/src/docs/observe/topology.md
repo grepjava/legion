@@ -170,7 +170,7 @@ Right-click a Route, published port, Service, pod, Volume or node box. With the 
 | A Service | **Open**, **Start** or **Stop**, **Pause** or **Resume**, **Restart**, **Scale** (0 to 5), **Move to**, **Duplicate onto**, **Protect its data** (when it mounts a Volume), **Roll back**, **Logs**, **Events**, **Edit YAML**, **Delete**. |
 | A pod | **Open**, **Logs**, **Console**, **Events**, **Its Service**. |
 | A node box | **Open**, **Activate**, **Pause**, **Drain**, and **Lead** on a manager that does not lead. |
-| A Volume | **Open**, **Protection**, **Snapshots and backups**, **Move to**. |
+| A Volume | **Open**, **Protection**, **Snapshots and backups**, **Move to**. The last two only for a ZFS Volume: another driver's data is kept, snapshotted and backed up where it lives. |
 | A published port | **Open in browser** (with `https://` or `http://`), **Copy address**, **Its Service**, **Edit ports**, **Stop publishing**. |
 | A Route | **Open**, **Open in browser**, **Copy address**, **Its Service**, **Edit YAML**, **Delete**. |
 

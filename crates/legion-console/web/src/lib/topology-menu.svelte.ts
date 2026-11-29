@@ -11,6 +11,7 @@ import { ask } from './confirm.svelte.ts';
 import { busyWhile, toast } from './toast.svelte.ts';
 import { scaling } from './kinds.ts';
 import { onlyOn } from './topology.ts';
+import { cannotMove, notZfs } from './volume.ts';
 import { cannotWrite } from './session.svelte.ts';
 import { t } from './i18n.svelte.ts';
 import type { MenuItem } from './ContextMenu.svelte';
@@ -410,20 +411,29 @@ export async function moveVolume(v: string, node: string, scene: Scene) {
     done(async () => ((await api.set('Volume', ns, v, 'node', node)).changed ? t('{name} moving to {node}', { name: v, node }) : t('Nothing to change')));
 }
 
-/** What a Volume's menu offers. */
-export function volumeMenu(v: string, on: string, scene: Scene): MenuItem[] {
+/** What a Volume's menu offers: snapshots, backups and moves only for a
+ * ZFS Volume (lib/volume.ts), as the managers refuse them for another
+ * driver; the menu offered them for every Volume. */
+export function volumeMenu(v: string, on: string, scene: Scene, vol?: LObject): MenuItem[] {
   const ns = scene.namespace;
   const why = cannotWrite(ns) ?? undefined;
   const elsewhere = scene.nodes.filter((n) => n !== on);
+  const other = vol ? notZfs(vol) : '';
+  const unmovable = vol ? cannotMove(vol) : '';
   return [
     { label: t('Open'), icon: ExternalLink, run: () => goto(page('Volume', ns, v)) },
     { label: t('Protection'), icon: LifeBuoy, run: () => goto(page('Volume', ns, v, 'protection')) },
-    { label: t('Snapshots and backups'), icon: Clock, run: () => goto(page('Volume', ns, v, 'data')) },
+    {
+      label: t('Snapshots and backups'),
+      icon: Clock,
+      disabled: other || undefined,
+      run: () => goto(page('Volume', ns, v, 'data'))
+    },
     {
       label: t('Move to'),
       icon: Truck,
       separated: true,
-      disabled: why ?? (elsewhere.length ? undefined : t('no other node')),
+      disabled: why ?? (unmovable || (elsewhere.length ? undefined : t('no other node'))),
       children: elsewhere.map((n) => ({ label: n, run: () => moveVolume(v, n, scene) }))
     }
   ];

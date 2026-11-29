@@ -6,6 +6,7 @@
   import Events from './Events.svelte';
   import { EVENT_KINDS } from './kinds.ts';
   import { t } from './i18n.svelte.ts';
+  import { cannotSnapshot } from './volume.ts';
 
   let { object }: { object: LObject } = $props();
   const kind = $derived(object.kind);
@@ -14,11 +15,14 @@
 
   let snapshots: string[] | null = $state(null);
   let snapError = $state('');
+  // Why it has no snapshots to list: not ZFS, not placed yet, or lost.
+  const noSnapshot = $derived(kind === 'Volume' ? cannotSnapshot(object) : '');
   $effect(() => {
     if (kind !== 'Volume') return;
     let stopped = false;
     snapshots = null;
     snapError = '';
+    if (noSnapshot) return;
     api.volumeSnapshots(ns, name).then(
       (r) => {
         if (!stopped) snapshots = r.snapshots;
@@ -37,7 +41,9 @@
   {#if kind === 'Volume'}
     <section>
       <h3>{t('Snapshots')}</h3>
-      {#if snapError}
+      {#if noSnapshot}
+        <p class="muted">{noSnapshot}</p>
+      {:else if snapError}
         <p class="error">{snapError}</p>
       {:else if snapshots === null}
         <div class="skeleton-row" aria-hidden="true"></div>

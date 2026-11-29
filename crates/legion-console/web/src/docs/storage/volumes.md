@@ -45,12 +45,12 @@ The page begins with status tiles. A tile appears only when the console has data
 
 | Column | What it shows |
 |---|---|
-| **Volume** | `namespace/name`, linked to the Volume's page. A red **lost** tag means the node holding the data was removed from the cluster. |
+| **Volume** | `namespace/name`, linked to the Volume's page. A red **lost** tag means the node holding the data was removed from the cluster. An amber **moving to n2, copying** tag means its data is moving to another node. It turns red when the last attempt failed; hover it for the reason. |
 | **Driver** | `zfs`, `nfs`, `iscsi` or `plugin`. |
 | **Node** | The node holding the data, or the node the spec asks for. `—` until a task first uses it. |
 | **ZFS space / Quota** | For a ZFS Volume the node reports: used of total space, the percentage and a meter. Otherwise the `size` from the spec, or `—`. |
 | **Mounted by** | Each Service whose pod mounts this Volume, linked to the Service: one naming it under `volume:`, or a stateful Service whose claim made it (`<claim>-<service>-<ordinal>`). **detached** when none does. |
-| **Actions** | **Snapshots & Migrate** and **Backup** (ZFS only), and **Delete**. |
+| **Actions** | **Snapshots & Migrate** and **Backup** (ZFS only), and **Delete**. **Backup** is disabled until a task has used the Volume, and for a lost Volume: there is no data to back up. Its tooltip says why. |
 
 Under the table is **Restore Volume from ZFS backup stream**, a form that uploads a backup file. See [How to restore a backup file](#how-to-restore-a-backup-file).
 
@@ -60,23 +60,37 @@ The top of the page shows the Volume's name, its namespace and these buttons:
 
 - **Keep events open** opens the Volume's events in the workbench at the bottom of the screen.
 - **Edit YAML** opens the Volume in [Apply YAML](/docs/create/apply).
-- **Move**, with a node name field, moves the data to another node.
+- **Move**, with a node name field, moves the data to another node. It is disabled for an NFS, iSCSI or plugin Volume, whose data is not on a node.
 - **Delete** deletes the Volume.
 
 The tabs are:
 
 | Tab | What it holds |
 |---|---|
-| **Details** | Notes on the Volume, then its facts: **Driver**, **Node** (linked to the node), **Size**, **Lost** (the node it was lost with), **Replica** (the replica's state, node and the time of the last copy), **Version**, **UID** and **Labels**. Empty facts are left out. |
-| **Data** | Snapshot schedules, ZFS snapshots, scheduled backups, a backup download and a restore form. See [The Data tab](#the-data-tab). |
+| **Details** | Notes on the Volume, a move of its data while one runs or has just ended (see [Following a move](#following-a-move)), then its facts: **Driver**, **Node** (linked to the node), **Size**, **Lost** (the node it was lost with), **Replica** (the replica's state, node and the time of the last copy), **Version**, **UID** and **Labels**. Empty facts are left out. |
+| **Data** | For a ZFS Volume: snapshot schedules, ZFS snapshots, scheduled backups, a backup download and a restore form. See [The Data tab](#the-data-tab). |
 | **Protection** | A form for the replica, snapshot schedules, backups and size. See [Protecting a Volume](/docs/storage/volume-protection). |
 | **Replica** | Only for a Volume that keeps a replica, or kept one. See [Volume replicas](/docs/storage/volume-replicas). |
 | **Events** | What happened to the Volume lately, newest first, followed live. |
-| **YAML** | The whole object, including its status. A move in progress shows here under `status.migration`. |
+| **YAML** | The whole object, including its status. A move in progress is under `status.migration`. |
 
 The page follows the Volume live. If someone deletes it while you look, a red **deleted** tag replaces the buttons.
 
+### Following a move
+
+While a Volume's data moves, the **Details** tab begins with a card for the move:
+
+- **Moving to n2**, from the node the data is on, with the phase as the Volume's status gives it. `copying` sends a full copy while the tasks run. `copied` means the copy is on the new node and the tasks stop next. `finishing` sends what changed since the copy, with the tasks stopped.
+- If the last attempt failed, the reason, in red. Legion tries again, waiting longer after each failure.
+- The stages as the leader follows them (`preparing`, `full-copy`, `stopping`, `switch-over`, `cleanup`), the current one outlined, how long the move has run and the bytes sent.
+
+When the move ends, the card says **Moved to n2**, **Move to n2 called off** or **Move to n2 failed**, with when it ended, how long it took and why. It stays as long as the leader keeps the operation, an hour. While the old node still holds a copy of the data, the page says so: the leader drops it.
+
+The same move is in the workbench's **Activity** tab.
+
 ### The Data tab
+
+Only a ZFS Volume has snapshots, backups and restores from a backup file. For an NFS, iSCSI or plugin Volume the tab says that its data is kept where it is served, and that you snapshot, back up and restore it there. The managers refuse a backup of such a Volume, and a backup file is always of a ZFS Volume.
 
 For a ZFS Volume the tab begins with two sections.
 
@@ -84,17 +98,17 @@ For a ZFS Volume the tab begins with two sections.
 
 **ZFS snapshots** lists the Volume's snapshots, oldest first, with a search box. Each row has **Roll back**, **Copy to a new Volume** and **Delete**. Above the table, a field and **Take snapshot** make a new one, and **Refresh** reads the list again. Legion's own snapshots start with `legion-`. Of those, only the scheduled ones (`legion-auto-<every>-<time>`) are listed.
 
-For every driver, the tab then shows:
+The tab then shows:
 
 - **Scheduled backups**: the target, how often and how many are kept, when the last backup ran, and a table of the backups the target holds, newest first. Each backup has **Restore…**.
-- **Backup**: **Download a backup** streams a backup file of the Volume to your browser.
+- **Backup**: **Download a backup** streams a backup file of the Volume to your browser. Until a task has used the Volume, or once it is lost, the tab says instead that there is no data to back up.
 - **Restore**: a file field, a node field and **Restore**, which uploads a backup file.
 
 ### The generic list
 
-The `/k/Volume` list shows **Name**, **Namespace**, **Driver**, **Node**, **Size**, **Lost** and **Replica**. The filter takes words, which match names, and labels as `key=value`, `key!=value` or `!key`. The count beside it reads "n of total, live".
+The `/k/Volume` list shows **Name**, **Namespace**, **Driver**, **Node**, **Size**, **Lost**, **Moving** (the node its data moves to and the phase, while it moves) and **Replica**. The filter takes words, which match names, and labels as `key=value`, `key!=value` or `!key`. The count beside it reads "n of total, live".
 
-Click the arrow before a name to open the row. It shows the Volume's **Snapshots** and what happened to it **Lately**. Tick rows to act on them: the toolbar then offers **Delete** and **Clear**.
+Click the arrow before a name to open the row. It shows the Volume's **Snapshots** and what happened to it **Lately**. For a Volume that is not ZFS, not placed yet or lost, **Snapshots** says why it has none. Tick rows to act on them: the toolbar then offers **Delete** and **Clear**.
 
 ## Tasks
 
@@ -174,12 +188,14 @@ A ZFS Volume's data can move to another node. Legion copies the data while the t
 2. The console asks "Move pgdata to n2? Its tasks stop while its data moves." Under the question it checks what the move would do: tasks that stop, the data that moves and its size, and anything that blocks the move. **Move** stays disabled while the check runs or something blocks it.
 3. Confirm. The page says "pgdata moves to n2".
 
-Follow the move in the workbench's **Activity** tab. It shows each stage (`preparing`, `full-copy`, `stopping`, `switch-over`, `cleanup`) and the bytes sent.
+Follow the move on the Volume's **Details** tab (see [Following a move](#following-a-move)), or in the workbench's **Activity** tab. Both show each stage (`preparing`, `full-copy`, `stopping`, `switch-over`, `cleanup`) and the bytes sent. On the Volumes page, the row's **moving** tag says where it goes and the phase.
 
 ### How to download a backup
 
 - On the Volumes page, choose **Backup** on a ZFS Volume.
 - Or on the **Data** tab, choose **Download a backup**.
+
+Only a ZFS Volume a task has used can be backed up. Back up an NFS, iSCSI or plugin Volume's data where it is kept.
 
 The file is named `<namespace>-<name>-<time>.volume`. The backup is a snapshot taken while the tasks run. It is crash-consistent: an application whose files must agree, such as a database, recovers from it as from a power cut.
 
@@ -243,3 +259,7 @@ When you may only look, buttons stay visible but disabled. Their tooltip says wh
 **A move does not start.** The confirmation lists what blocks it, after "Blocks:". Fix that first. If the check could not run, it says "Not checked first:" and the reason.
 
 **Space shows `—`.** The node has not reported the Volume's space yet, or the driver is not ZFS.
+
+**A move says "The last attempt failed".** The reason follows, for example a node out of space. Legion tries again by itself, waiting longer each time. Fix the cause, or move the Volume elsewhere.
+
+**"No data yet: no task has used it."** A ZFS Volume has no dataset until its first task starts: there is nothing to back up yet.

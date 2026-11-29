@@ -36,16 +36,25 @@ The list is at `/k/Route`. A Route's page is at `/k/Route/<namespace>/<name>`.
 | **Name** | The Route's name, linked to its page. |
 | **Namespace** | Its namespace. |
 | **Host** | The host it serves. |
-| **Service** | The Service it sends requests to. |
-| **TLS** | **yes** when it serves HTTPS, else `—`. |
+| **Path** | The path prefix, `/` when the Route names none. |
+| **Service** | The Service it sends requests to, linked to its page. |
+| **Port** | The Service's port, when the Route names one. |
+| **TLS** | For HTTPS, the Secret holding the certificate: **Secret shop-cert**, or **ACME, in Secret shop-cert** when the leader gets the certificate. Empty for plain HTTP. |
+| **Certificate** | For a Route with `tls.acme`: **pending** before the first order, **validating** while the authority checks the host, **valid until** a date (amber within a week of it), **expired**, or **failing** in red when the last order failed. |
 
 The filter takes words, which match names, and labels as `key=value`, `key!=value` or `!key`. The count beside it reads "n of total, live": the list updates as Routes change. Click a heading to sort. Tick rows to delete several at once.
 
 ### A Route's page
 
-The **Details** tab shows notes on the Route, then **Host**, **Service**, **TLS**, **Version**, **UID** and **Labels**. You can add and remove labels there.
+The **Details** tab shows notes on the Route, then **Host**, **Path**, **Service**, **Port**, **TLS** and **Certificate**, as in the list. For a Route with `tls.acme` it also shows:
 
-The **YAML** tab shows the whole Route, including its `path` and `port`. For a Route with `tls.acme`, its `status.acme` says when the certificate expires (`notAfter`), or why the last order failed (`error`) and when the next try is (`retryAt`).
+- **ACME authority**: Let's Encrypt, or the directory the Route names, and the account's email if it gives one.
+- **Why**: why the last order failed, and how many failed in a row.
+- **Next try**: when the leader orders again after a failure.
+
+Then come **Version**, **UID** and **Labels**. Empty facts are left out. You can add and remove labels there.
+
+The **YAML** tab shows the whole Route. Its `status.acme` holds the same certificate state: `notAfter`, `error`, `failures` and `retryAt`.
 
 **Edit YAML** opens the Route in [Apply YAML](/docs/create/apply). **Delete** deletes it.
 
@@ -127,6 +136,6 @@ Any role in a namespace lets you see its Routes. Creating, changing, labelling a
 
 **The HTTPS handshake fails.** The node has no certificate for the host. Check that the Secret holds a certificate and a key in PEM. If nodes are labelled `legion.ingress=true`, only those nodes can read certificates, so HTTPS works only on them.
 
-**The ACME certificate does not arrive.** Read `status.acme.error` on the **YAML** tab. After a failure the leader waits 10 minutes, then twice as long each time, up to a day. A changed Route is tried again at once.
+**The ACME certificate does not arrive.** Read **Why** on the Route's **Details** tab, or `status.acme.error` on the **YAML** tab. After a failure the leader waits 10 minutes, then twice as long each time, up to a day. A changed Route is tried again at once.
 
 **Applying is refused because another namespace has the host.** A host, and a `*.` host covering it, belong to one namespace's Routes.

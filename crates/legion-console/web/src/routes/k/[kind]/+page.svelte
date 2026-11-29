@@ -8,7 +8,7 @@
   import { Table } from '#lib/table.svelte.ts';
   import { busyWhile, toast } from '#lib/toast.svelte.ts';
   import { ChevronRight, RotateCw, Trash2, X } from '@lucide/svelte';
-  import { columns, tone } from '#lib/columns.ts';
+  import { listColumns, tone } from '#lib/columns.ts';
   import { matches, parse } from '#lib/filter.ts';
   import { EVENT_KINDS, plural } from '#lib/kinds.ts';
   import Ico from '#lib/Ico.svelte';
@@ -62,7 +62,7 @@
     );
   });
 
-  const cols = $derived(columns(kind));
+  const cols = $derived(listColumns(kind));
   const terms = $derived(parse(filter));
   // Kinds differ in their columns: a new kind is sorted by name.
   $effect(() => {

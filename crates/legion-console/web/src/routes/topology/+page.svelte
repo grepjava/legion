@@ -962,8 +962,8 @@
               href={link('Volume', v)}
               data-drag="Volume"
               data-name={v}
-              oncontextmenu={(e) => openMenu(e, volumeMenu(v, volumeNode(v), scene), t('Volume {name}', { name: v }))}
-              onkeydown={(e) => menuKey(e, () => volumeMenu(v, volumeNode(v), scene), t('Volume {name}', { name: v }))}
+              oncontextmenu={(e) => openMenu(e, volumeMenu(v, volumeNode(v), scene, volumes.find((x) => x.metadata.name === v)), t('Volume {name}', { name: v }))}
+              onkeydown={(e) => menuKey(e, () => volumeMenu(v, volumeNode(v), scene, volumes.find((x) => x.metadata.name === v)), t('Volume {name}', { name: v }))}
               aria-label={t('Volume {name}: {note}', { name: v, note: volumeNote(v) })}
             >
               <rect class="box vol {vh}" x={X_VOL} y={y(i) - BOX_H / 2} width={VOL_W} height={BOX_H} rx="8" />

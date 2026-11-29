@@ -19,6 +19,7 @@
   import { t, tn } from '#lib/i18n.svelte.ts';
   import { cannotWrite, cannotWriteAnywhere, namespaces, session } from '#lib/session.svelte.ts';
   import { volumeUses } from '#lib/topology.ts';
+  import { cannotBackUp, cannotSnapshot } from '#lib/volume.ts';
   import Tile from '#lib/Tile.svelte';
   import { Table } from '#lib/table.svelte.ts';
   import SortTh from '#lib/SortTh.svelte';
@@ -179,7 +180,7 @@
     migrateNode = v.spec?.node ?? '';
     snapError = '';
     snapDialog?.showModal();
-    if ((v.spec?.driver ?? 'zfs') === 'zfs' && v.status?.node && !v.status?.lost) {
+    if (!cannotSnapshot(v)) {
       snapBusy = true;
       try {
         const r = await api.volumeSnapshots(v.metadata.namespace ?? '', v.metadata.name);
@@ -538,6 +539,13 @@
             <td>
               <a href="/k/Volume/{ns}/{v.metadata.name}">{ns}/{v.metadata.name}</a>
               {#if v.status?.lost}<span class="state bad">{t('lost')}</span>{/if}
+              {#if v.status?.migration}
+                <span
+                  class="state {v.status.migration.message ? 'bad' : 'wait'}"
+                  title={v.status.migration.message ?? ''}
+                  >{t('moving to {node}, {phase}', { node: v.status.migration.to, phase: v.status.migration.phase })}</span
+                >
+              {/if}
             </td>
             <td><span class="tag mono">{drv}</span></td>
             <td>{v.status?.node ?? v.spec?.node ?? '—'}</td>
@@ -574,9 +582,14 @@
                 <button type="button" class="sm" onclick={() => openManage(v)}>
                   {t('Snapshots & Migrate')}
                 </button>
-                <a class="button sm" href={downloads.volume(ns, v.metadata.name)} download>
-                  {t('Backup')}
-                </a>
+                {@const noBackup = cannotBackUp(v)}
+                {#if noBackup}
+                  <button type="button" class="sm" disabled title={noBackup}>{t('Backup')}</button>
+                {:else}
+                  <a class="button sm" href={downloads.volume(ns, v.metadata.name)} download>
+                    {t('Backup')}
+                  </a>
+                {/if}
               {/if}
               <button
                 type="button"

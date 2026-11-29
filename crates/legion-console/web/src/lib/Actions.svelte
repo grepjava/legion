@@ -9,6 +9,7 @@
   import { cannotWrite } from './session.svelte.ts';
   import { t } from './i18n.svelte.ts';
   import { ask } from './confirm.svelte.ts';
+  import { cannotMove } from './volume.ts';
   import { busyWhile, toast } from './toast.svelte.ts';
   import Ico from './Ico.svelte';
   import {
@@ -298,11 +299,12 @@
       <button disabled={!!why || busy} title={why ?? ''} onclick={() => role('manager')}><Ico icon={ArrowUpFromLine} size={14} />{t('Promote')}</button>
     {/if}
   {:else if kind === 'Volume'}
+    {@const unmovable = cannotMove(object)}
     <span class="group">
-      <input placeholder={t('node')} bind:value={moveTo} aria-label={t('Move to node')} disabled={!!why} />
+      <input placeholder={t('node')} bind:value={moveTo} aria-label={t('Move to node')} disabled={!!why || !!unmovable} title={unmovable} />
       <button
-        disabled={!!why || busy || !moveTo}
-        title={why ?? t('Moves its data to that node, stopping its tasks meanwhile')}
+        disabled={!!why || !!unmovable || busy || !moveTo}
+        title={why ?? (unmovable || t('Moves its data to that node, stopping its tasks meanwhile'))}
         onclick={async () =>
           (await ask(t('Move {name} to {node}? Its tasks stop while its data moves.', { name, node: moveTo }), {
             action: t('Move'),

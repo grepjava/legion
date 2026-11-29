@@ -4,7 +4,9 @@
   // `clone` manage it: its snapshot schedules and how they went, live ZFS
   // snapshots (create, rollback, delete, copy into a new Volume), a
   // crash-consistent backup downloaded as a file, and a backup file
-  // restored onto a node.
+  // restored onto a node. All of it for a ZFS Volume only, as the managers
+  // allow (lib/volume.ts); another driver's data is kept where it is
+  // served, and the tab says so.
   import { droppable } from '#lib/drop.svelte.ts';
   import { api, downloads, type LObject } from './api.ts';
   import { cannotWrite } from './session.svelte.ts';
@@ -13,14 +15,19 @@
   import SortTh from './SortTh.svelte';
   import TableBar from './TableBar.svelte';
   import Pager from './Pager.svelte';
+  import { cannotBackUp, cannotSnapshot, notZfs } from './volume.ts';
 
   let { volume }: { volume: LObject } = $props();
   const ns = $derived(volume.metadata.namespace ?? '');
   const name = $derived(volume.metadata.name);
-  const driver = $derived(volume.spec?.driver ?? 'zfs');
   const placedNode = $derived(volume.status?.node ?? '');
   const lost = $derived(Boolean(volume.status?.lost));
   const why = $derived(cannotWrite(ns));
+  // Only a ZFS dataset has snapshots, backups and restores from a backup
+  // file: why not, for another driver; and why not now, for a ZFS one.
+  const other = $derived(notZfs(volume));
+  const noBackup = $derived(cannotBackUp(volume));
+  const noSnapshot = $derived(cannotSnapshot(volume));
 
   let file: FileList | undefined = $state();
   let node = $state('');
@@ -35,7 +42,7 @@
   const table = new Table(() => snapshots, { sorts: { name: (s) => s } });
 
   async function loadSnapshots() {
-    if (driver !== 'zfs' || !placedNode || lost) {
+    if (noSnapshot) {
       snapshots = [];
       return;
     }
@@ -53,7 +60,7 @@
   $effect(() => {
     void ns;
     void name;
-    void driver;
+    void noSnapshot;
     void placedNode;
     void lost;
     loadSnapshots();
@@ -113,7 +120,7 @@
   let restoreAs = $state('');
   const heldName = (h: string) => h.split(/[@/]/).pop()?.replace(/\.zfs$/, '') ?? h;
   async function loadBackups() {
-    if (!backupSpec) return;
+    if (!backupSpec || other) return;
     heldError = '';
     try {
       held = (await api.volumeBackups(ns, name)).backups;
@@ -246,7 +253,12 @@
   }
 </script>
 
-{#if driver === 'zfs'}
+{#if other}
+  <p class="muted" data-not-zfs>
+    {other}
+    {t('Snapshots, backups and restores from a backup file are for ZFS Volumes only.')}
+  </p>
+{:else}
   <h2>{t('Snapshot schedules')}</h2>
   {#if schedules.length}
     <ul class="plain schedules">
@@ -277,10 +289,8 @@
   {/if}
 
   <h2>{t('ZFS snapshots')}</h2>
-  {#if !placedNode}
-    <p class="muted">{t('Snapshots become available once the Volume is placed on a node.')}</p>
-  {:else if lost}
-    <p class="muted">{t('Volume node is lost; restore a backup first.')}</p>
+  {#if noSnapshot}
+    <p class="muted">{noSnapshot}</p>
   {:else}
     <form class="controls" onsubmit={createSnapshot}>
       <input
@@ -364,7 +374,6 @@
       <p class="empty">{t('No ZFS snapshots yet.')}</p>
     {/if}
   {/if}
-{/if}
 
 <h2>{t('Scheduled backups')}</h2>
 {#if backupSpec}
@@ -442,7 +451,11 @@
     'A snapshot taken as its tasks run (crash-consistent): an application whose files must agree, such as a database, recovers as from a power cut.'
   )}
 </p>
-<a class="button" href={downloads.volume(ns, name)} download>{t('Download a backup')}</a>
+{#if noBackup}
+  <p class="muted" data-no-backup>{noBackup}</p>
+{:else}
+  <a class="button" href={downloads.volume(ns, name)} download>{t('Download a backup')}</a>
+{/if}
 
 <h2>{t('Restore')}</h2>
 {#if lost}
@@ -456,6 +469,7 @@
   >
   {#if busy}<span class="muted">{t('uploading…')}</span>{/if}
 </form>
+{/if}
 {#if why}<p class="muted">{t('Read only: {why}.', { why })}</p>{/if}
 {#if error}<p class="error" role="alert">{error}</p>{/if}
 {#if message}<p class="ok" role="status">{message}</p>{/if}
