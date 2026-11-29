@@ -84,6 +84,22 @@
     list-style: none;
     cursor: pointer;
   }
+  /* In the top bar: as the bar's other icon buttons are (a summary is not
+     a button, so the kit drew it bare beside them). */
+  .row-menu.bar > summary {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.16rem 0.45rem;
+    min-height: 24px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+    color: var(--text);
+  }
+  .row-menu.bar > summary:hover,
+  .row-menu.bar[open] > summary {
+    background: var(--surface2);
+  }
   summary::-webkit-details-marker {
     display: none;
   }
