@@ -204,4 +204,27 @@ fn a_witness_keeps_the_quorum_and_a_full_manager_takes_over() {
     });
     let lead_after = leader(&lab, &witness).expect("a leader");
     assert_ne!(lead_after, "n3", "a witness never leads");
+
+    // Leadership stays where the election left it, unless a manager is
+    // preferred (`legion.lead`): then the leader hands it back once that
+    // one has been ready and caught up for a minute.
+    step("the old leader preferred (legion.lead=true): it leads again");
+    let out = lab.legion_at(
+        &other_server,
+        &lab.admin(),
+        &["node", "label", lead.as_str(), "legion.lead=true"],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let labelled = Instant::now();
+    wait("the preferred manager leads", 240, || {
+        leader(&lab, &witness).as_deref() == Some(lead.as_str())
+    });
+    eprintln!(
+        "{lead} leads {} s after it was preferred",
+        labelled.elapsed().as_secs()
+    );
+    assert!(
+        ["n1", "n2"].iter().all(|n| lab.node_state(n) == "ready"),
+        "no node marked down"
+    );
 }
