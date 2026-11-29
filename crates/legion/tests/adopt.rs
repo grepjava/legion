@@ -730,15 +730,16 @@ fn a_pod_that_must_not_run_twice_stops_when_the_daemon_dies() {
     lab.kill();
     let killed = Instant::now();
     // Not before the managers would have marked the node down: the lease
-    // was renewed as the last heartbeat was answered, 16 s ahead.
-    std::thread::sleep(Duration::from_secs(8));
+    // was renewed as the last heartbeat was answered, 40 s ahead (20
+    // periods of 2 s, as the leader says).
+    std::thread::sleep(Duration::from_secs(20));
     assert!(running(&guard_jail), "stopped before its lease ran out");
-    wait("the guard stopped by its supervisor", 45, || {
+    wait("the guard stopped by its supervisor", 75, || {
         !running(&guard_jail)
     });
     let after = killed.elapsed();
     assert!(
-        after >= Duration::from_secs(12),
+        after >= Duration::from_secs(30),
         "stopped {after:?} after the kill: before the lease ran out"
     );
     let said = sh(&format!(

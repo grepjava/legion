@@ -258,7 +258,7 @@ fn app_updates_and_survives_losing_a_node() {
             .unwrap();
         assert!(out.status.success(), "{}", text(&out.stderr));
     }
-    wait("n3 down", 60, || lab.node_state("n3") == "down");
+    wait("n3 down", 120, || lab.node_state("n3") == "down");
     wait("the app back on n1 and n2", 300, || {
         lab.app_ready()
             && !lab.placed("shop", "web").contains(&"n3".to_owned())

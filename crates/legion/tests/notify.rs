@@ -160,7 +160,7 @@ fn a_node_down_reaches_a_webhook_once_across_a_change_of_leader() {
     let out = lab.ssh(&lab.vms[i], "pkill -KILL -f 'legion-lab daemon'");
     assert!(out.status.success(), "{}", text(&out.stderr));
     let id = format!("node-down//Node/{down}");
-    wait("node-down at the webhook", 60, || {
+    wait("node-down at the webhook", 120, || {
         hook.count("raised", &id) == 1
     });
     eprintln!(
@@ -200,7 +200,7 @@ fn a_node_down_reaches_a_webhook_once_across_a_change_of_leader() {
         .map(|(s, _)| s.clone())
         .unwrap();
     let lead_id = format!("node-down//Node/{lead}");
-    wait("the leader's node-down at the webhook", 60, || {
+    wait("the leader's node-down at the webhook", 180, || {
         hook.count("raised", &lead_id) == 1
     });
     eprintln!(

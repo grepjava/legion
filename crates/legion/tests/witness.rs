@@ -131,7 +131,7 @@ fn a_witness_keeps_the_quorum_and_a_full_manager_takes_over() {
     let placed = running(&lab, &lab.server());
     let said = lab.ok(&["node", "lead", to]);
     eprintln!("{}", said.trim());
-    wait("the other full manager leads", 60, || {
+    wait("the other full manager leads", 120, || {
         leader(&lab, &witness).as_deref() == Some(to)
     });
     assert_eq!(

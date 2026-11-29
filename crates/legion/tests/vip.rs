@@ -249,7 +249,7 @@ fn the_floating_address_follows_the_leader() {
 
     step("stopped cleanly, the leader hands the address on");
     lab.stop(first, "TERM");
-    wait("a new leader holding the address", 60, || {
+    wait("a new leader holding the address", 120, || {
         lab.leader()
             .is_some_and(|l| l != first && lab.masters() == [l])
     });
@@ -262,7 +262,7 @@ fn the_floating_address_follows_the_leader() {
     lab.start(first);
     wait("the first manager back", 30, || lab.up(first));
     lab.stop(second, "KILL");
-    wait("another leader holding the address", 60, || {
+    wait("another leader holding the address", 120, || {
         lab.leader()
             .is_some_and(|l| l != second && lab.masters() == [l])
     });
