@@ -280,7 +280,18 @@ fn app_updates_and_survives_losing_a_node() {
                 eprintln!("=== legion {}
 {}{}", args.join(" "), text(&out.stdout), text(&out.stderr));
             }
-            lab.daemon_logs(&["WARN", "ERROR", "leader", "elect", "down", "majority"], 60);
+            lab.daemon_logs(
+                &["WARN", "ERROR", "readiness", "pf", "probe", "majority", "down"],
+                80,
+            );
+            for t in lab.list("tasks", "shop") {
+                if t["spec"]["service"] == "api" {
+                    eprintln!(
+                        "=== {} on {}: {}",
+                        t["metadata"]["name"], t["spec"]["node"], t["status"]
+                    );
+                }
+            }
             panic!("timed out waiting for the app back on n1 and n2");
         }
         std::thread::sleep(Duration::from_millis(500));
