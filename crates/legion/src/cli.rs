@@ -2175,8 +2175,22 @@ async fn stack(objects: &mut Objects, command: StackCommand) -> anyhow::Result<(
             if found.is_empty() {
                 bail!("no stack {stack} in namespace {namespace}");
             }
-            for o in found {
-                delete(objects, &o).await?;
+            // Every object tried, the failures said together: stopping at
+            // the first left a stack half removed, its Services gone and
+            // its Secrets kept, with nothing saying what was left.
+            let mut failed = Vec::new();
+            for o in &found {
+                if let Err(e) = delete(objects, o).await {
+                    failed.push(format!("{e:#}"));
+                }
+            }
+            if !failed.is_empty() {
+                bail!(
+                    "{} of {} objects of stack {stack} not removed (run it again to retry):\n  {}",
+                    failed.len(),
+                    found.len(),
+                    failed.join("\n  ")
+                );
             }
         }
         StackCommand::Ls { namespace } => {
@@ -2220,15 +2234,22 @@ async fn stop_stack(
     if services.is_empty() {
         bail!("no stack {stack} in namespace {namespace}");
     }
-    for s in services {
-        let said = stop(
-            objects,
-            Some(namespace.clone()),
-            s.metadata.name.clone(),
-            stop_it,
-        )
-        .await?;
-        println!("{said}");
+    // Each service tried, as `stack rm` does, the failures said together.
+    let mut failed = Vec::new();
+    for s in &services {
+        match stop(objects, Some(namespace.clone()), s.metadata.name.clone(), stop_it).await {
+            Ok(said) => println!("{said}"),
+            Err(e) => failed.push(format!("{}: {e:#}", s.metadata.name)),
+        }
+    }
+    if !failed.is_empty() {
+        bail!(
+            "{} of {} services of stack {stack} not {}:\n  {}",
+            failed.len(),
+            services.len(),
+            if stop_it { "stopped" } else { "started" },
+            failed.join("\n  ")
+        );
     }
     Ok(())
 }

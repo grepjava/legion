@@ -57,8 +57,24 @@
     message = '';
     error = '';
     try {
-      for (const s of st.services) await run(s);
-      message = t('{stack}: {what}', { stack: st.name, what });
+      // Each service tried, the failures said together, as Remove does.
+      const failed: string[] = [];
+      for (const s of st.services) {
+        try {
+          await run(s);
+        } catch (err) {
+          failed.push(`${s.metadata.name}: ${(err as Error).message}`);
+        }
+      }
+      if (failed.length)
+        error = t('{n} of {total} services of {stack} were not {what}. {failures}', {
+          n: failed.length,
+          total: st.services.length,
+          stack: st.name,
+          what,
+          failures: failed.join('; ')
+        });
+      else message = t('{stack}: {what}', { stack: st.name, what });
     } catch (err) {
       error = (err as Error).message;
     } finally {
@@ -86,13 +102,29 @@
     busy = `${st.namespace}/${st.name}`;
     error = '';
     try {
+      // Every object tried, the failures said together: stopping at the
+      // first left a stack half removed with nothing saying what was left.
+      const failed: string[] = [];
+      let tried = 0;
       for (const kind of ['Service', 'Secret', 'Config']) {
         const all = (await api.list(kind, st.namespace)).objects;
         for (const o of all.filter((o) => o.metadata.labels?.[STACK] === st.name)) {
-          await api.remove(kind, st.namespace, o.metadata.name);
+          tried++;
+          try {
+            await api.remove(kind, st.namespace, o.metadata.name);
+          } catch (err) {
+            failed.push(`${kind} ${o.metadata.name}: ${(err as Error).message}`);
+          }
         }
       }
-      message = t('{stack} removed; its Volumes stay', { stack: st.name });
+      if (failed.length) {
+        error = t('{n} of {total} objects of {stack} were not removed; Remove again to retry. {failures}', {
+          n: failed.length,
+          total: tried,
+          stack: st.name,
+          failures: failed.join('; ')
+        });
+      } else message = t('{stack} removed; its Volumes stay', { stack: st.name });
     } catch (err) {
       error = (err as Error).message;
     } finally {

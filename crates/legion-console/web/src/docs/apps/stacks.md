@@ -57,7 +57,7 @@ Each Service keeps its spec but runs no tasks, as **Stop** on a Service does. Th
 
 The page says `{stack} removed; its Volumes stay`. To delete the Volumes too, delete them on the [Volumes](/docs/storage/volumes) page. The namespace the stack was deployed in is not deleted.
 
-> **Note:** Remove deletes the objects labelled with the stack's name one by one. If one fails, the page shows the error and the rest are not removed. Choose **Remove** again once the cause is dealt with.
+> **Note:** Remove tries every object labelled with the stack's name, even when one fails. If some could not be removed, the page names each with its error; choose **Remove** again once the cause is dealt with. **Stop all** and **Start all** do the same for the Services.
 
 ## Permissions
 
