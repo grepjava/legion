@@ -105,6 +105,10 @@ members are told their role only on nodes that read it.
   at a time, so the object appears only once complete; a part failing on
   the way is sent again, and an upload left unfinished is aborted at the
   next run. The console's Backup targets page adds and changes them.
+- **A Volume received from another node mounts under a root with no
+  mountpoint** (`--zfs-root` on a dataset with `mountpoint=none`): a move's
+  switch-over, a restore and a rollback failed with "no mountpoint set",
+  as only a Volume made on the node got the default mountpoint.
 - **Sends are compressed.** Every `zfs send` (replicas, moves, backups)
   sends blocks as the pool stores them (`-L -c -e`): a lz4 database at
   2x sends half what it did.
