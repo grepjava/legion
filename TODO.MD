@@ -15,6 +15,7 @@ In order of priority:
 4. [Console sign-in with host accounts and passkeys](#4-console-sign-in-with-host-accounts-and-passkeys): not now (decided 22 November 2026: the certificate and one-time link suit, as Kubernetes' do)
 5. [Ready-to-deploy applications](#5-ready-to-deploy-applications): built
 6. [Console polish](#6-console-polish): built
+7. [Console gaps found writing its documentation](#7-console-gaps-found-writing-its-documentation): to do
 
 ## 1. Scheduled Volume snapshots and backups
 
@@ -243,3 +244,39 @@ and memory charts; sizes no longer break between number and unit; the
 **Done when** the lab's console tests and an axe-core pass hold after the
 change, and the same screens, side by side with Sylve's, read as one
 consistent product.
+
+## 7. Console gaps found writing its documentation
+
+Found on 29 November 2026, while the console's built-in documentation was
+written from its code; twelve others were fixed that night (CHANGELOG,
+Web console). These remain:
+
+1. **The command palette** has no entries for Availability, Builder,
+   Backup targets or Clusters, and some of its entries' details are in
+   English only, not passed through `t()`.
+2. **The Network page's reach matrix** is read once when the page opens
+   and never again, unlike the rest of the console; Jobs are not in it.
+3. **A CronJob's page** lists none of its runs and has no Events tab; its
+   runs are found only by filtering Jobs on `legion.cronjob=NAME`.
+4. **Bulk delete** of Volumes, Namespaces or Nodes asks for the count
+   chosen to be typed, where an object's own page asks for its name: weaker
+   for what cannot come back.
+5. **Deleting a Namespace** deletes only its settings; what is in it stays
+   (the console now says so). Whether it should take its contents too, as
+   Kubernetes' does, is a design question to settle first.
+6. **The smaller ones**: Availability's "Every namespace" link (`?ns=*`)
+   likely does nothing; Topology's "All I can see" shows `default` for the
+   cluster admin, its drag works only grouped by node, and a click opens a
+   page rather than filling the side panel; Availability's "Saved." is
+   never seen; a task's Files tab takes `edit` even to browse; a Node's
+   notes are saved to `default`; a Volume's move under way shows nowhere on
+   its page; a Route's page lacks its path, port and ACME state; Route and
+   NetworkPolicy rows open an events panel that is always empty; the Data
+   tab offers backup and restore for Volumes that are not ZFS; Images says
+   "Pruned n unused layers/images" for layers; the admin's namespace picker
+   and the user's roles are read once at sign-in; a witness cannot be
+   removed from the console; the Builder opened for a Service can deploy a
+   new one.
+
+**Done when** each is fixed with a test, or settled as it is, and the
+documentation says what the console does.
