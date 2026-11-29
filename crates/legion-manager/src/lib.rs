@@ -44,6 +44,7 @@ mod migrate;
 mod mirror;
 mod notify;
 mod oidc;
+mod prefer;
 mod quota;
 mod raft_net;
 mod removed;
@@ -511,6 +512,12 @@ impl Manager {
             let api = api.clone();
             supervised("keeping", stop.clone(), move || history::run(api.clone()))
         };
+        let preferring = {
+            let api = api.clone();
+            supervised("preferred leader", stop.clone(), move || {
+                prefer::run(api.clone(), api.closing.clone())
+            })
+        };
         let standing = {
             let api = api.clone();
             supervised("elections", stop.clone(), move || {
@@ -701,6 +708,7 @@ impl Manager {
         ended("keeping", keeping).await;
         ended("silence", silence).await;
         ended("elections", standing).await;
+        ended("preferred leader", preferring).await;
         ended("mirroring", mirroring).await;
         ended("alerting", alerting).await;
         ended("notifying", notifying).await;

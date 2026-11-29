@@ -26,6 +26,12 @@ pub const DOWN_AFTER_HEARTBEATS_BEFORE: u32 = 8;
 /// nodes with it may.
 pub const LABEL_INGRESS: &str = "legion.ingress";
 
+/// Label (`true`) marking the manager the cluster prefers as its leader:
+/// the leader hands leadership to it once it has been ready, voting and
+/// caught up for a minute (`legion-manager`'s `prefer.rs`), so after a
+/// restart of that machine it leads again.
+pub const LABEL_LEAD: &str = "legion.lead";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeSpec {
