@@ -410,7 +410,7 @@ The change is applied only over the version you opened. If someone changed the o
 | CronJob | It makes no more runs. |
 | Node | It leaves the cluster: its tasks are placed elsewhere, and it has to join again to come back. |
 | Volume | Its data is destroyed. The API refuses while a task uses it. |
-| Namespace | What is in it goes too. |
+| Namespace | Its isolation, quota and what its pods may do go back to the defaults. What is in it stays: delete that first if it should go. |
 
 ### How to add or remove a label
 
@@ -779,7 +779,7 @@ Use [Deploy](/deploy) for a Service from an image, [Import compose](/import) for
 2. Choose **Scale**.
 3. If the count is above one, above the current one, and the pod mounts a Volume directly (not a stateful claim), the console asks first. Its tasks would share that Volume, which is fine for files only read and fatal for a database. Choose **Scale** to go on.
 
-The message says \`{name} scaled to {n}\`, or \`{name} already has {n}\` if nothing changed. A global Service takes no replica count: the API refuses the change. An autoscaled Service sets its own count between \`min\` and \`max\`.
+The message says \`{name} scaled to {n}\`, or \`{name} already has {n}\` if nothing changed. A global Service has no **Replicas** box: it runs a task on every node. An autoscaled one shows \`Autoscaled, {min} to {max} tasks\` instead, as its autoscaler sets the count; change \`autoscale\` to change that.
 
 ### How to roll out a new image
 
@@ -843,7 +843,6 @@ A user who may only look sees the buttons disabled, with the reason.
 | **Roll back** disabled, \`No update to roll back\` | The Service has had no update. |
 | \`{image} (tag moved)\` | The tag now names another image. Choose **Restart** to run it. |
 | \`The Service changed meanwhile\` | Someone changed it after the page read it. Look again and roll out once more. |
-| An error naming \`spec.replicas\` | A global Service takes no replica count; an autoscaled Service needs the count between \`min\` and \`max\`. |
 `,"../docs/apps/stacks.md":`---
 title: Stacks
 summary: See the services a compose file became together, and stop, start or remove them as one.
@@ -903,7 +902,7 @@ Each Service keeps its spec but runs no tasks, as **Stop** on a Service does. Th
 
 The page says \`{stack} removed; its Volumes stay\`. To delete the Volumes too, delete them on the [Volumes](/docs/storage/volumes) page. The namespace the stack was deployed in is not deleted.
 
-> **Note:** Remove deletes the objects labelled with the stack's name one by one. If one fails, the page shows the error and the rest are not removed. Choose **Remove** again once the cause is dealt with.
+> **Note:** Remove tries every object labelled with the stack's name, even when one fails. If some could not be removed, the page names each with its error; choose **Remove** again once the cause is dealt with. **Stop all** and **Start all** do the same for the Services.
 
 ## Permissions
 
@@ -1336,7 +1335,6 @@ The drain's progress shows in the bottom bar's activity. A replicated database's
 
 On a manager's page that is not the leader, select **Lead** and confirm. The leader goes quiet while its lease runs out, then the manager you chose is elected. Nothing is placed or changed meanwhile; no node goes down and running tasks carry on. The toast says how long nothing was written.
 
-> **Note:** The confirmation says about 10 s. With the election timeouts in use since 2026-11-29 it takes about 20 s.
 
 To have a manager take leadership back by itself after a restart, label it \`legion.lead=true\`. See [Preferred leader and primary](/docs/concepts/preferred-placement).
 
@@ -1535,7 +1533,7 @@ The console has no upgrade function. Upgrade one machine at a time: the managers
 
 ## Permissions
 
-Everything on this page is the cluster admin's alone. The API refuses a user (\`only the cluster admin may\`), and **Rotate the CA** is disabled for them.
+Everything on this page is the cluster admin's alone. For anyone else its buttons are disabled, with the reason in their tooltip, and the API refuses the requests (\`only the cluster admin may\`).
 
 ## Troubleshooting
 
@@ -2249,7 +2247,7 @@ When you sign in, the console asks who you are (\`/api/me\`): your name, whether
 
 The console's check is a guide. The API decides every request again, on the leader, and refuses what the role does not allow, with a message such as \`user alice has role view in namespace shop; to change Services takes edit\`.
 
-> **Note:** The console treats \`edit\` and \`admin\` alike when it enables buttons. An \`edit\` user sees RoleBindings' **Delete** and **Edit YAML** enabled, but the API refuses the change: changing RoleBindings takes \`admin\`.
+> **Note:** The console asks for the role the API does: \`edit\` to change most objects and to read Secrets, \`admin\` to change RoleBindings. A button you may not use is disabled, with the reason in its tooltip.
 
 ## Permissions
 
@@ -2714,7 +2712,7 @@ A tighter quota or security setting holds for what comes next. The **Quota** vie
 ### How to delete a namespace
 
 1. Open its page and select **Delete**.
-2. The confirmation says \`What is in it goes too.\` Type the namespace's name to go on.
+2. The confirmation says \`Its isolation, quota and what its pods may do go back to the defaults. What is in it stays: delete that first if it should go.\` Type the namespace's name to go on.
 
 To delete several, choose their rows in the list and select **Delete**; the confirmation asks for the number of namespaces typed.
 
@@ -2950,7 +2948,7 @@ The cluster admin may do everything. See [Access and roles](/docs/config/access)
 
 ## Troubleshooting
 
-- **The list is empty, but there are Secrets.** With **All I can see**, the list leaves out namespaces where you have only \`view\`. It then says \`No Secrets here yet.\`
+- **Secrets in some namespaces are not shown.** Reading Secrets takes \`edit\`. Where you have only \`view\`, the list says so and names those namespaces.
 - **\`user NAME has role view in namespace NS; to read Secrets takes edit\`.** You chose a namespace where you have \`view\`. Ask a namespace admin for \`edit\`.
 - **The buttons are disabled with \`Read only: ...\`.** Your role does not let you change objects there. The reason is the text after \`Read only:\`.
 - **spec: set exactly one of data and text.** The Secret gave both, or neither.
@@ -3441,7 +3439,7 @@ The page has the inputs on one side and the objects on the other.
 | Field | What it is |
 |---|---|
 | **Stack** | The stack's name. Every object made is labelled \`legion.stack: <stack>\`. Required. |
-| **Namespace** | The namespace to deploy in. Empty: a namespace of the stack's name. |
+| **Namespace** | The namespace to deploy in. Empty: for the cluster admin, a namespace of the stack's name; for anyone else, the namespace chosen at the top, or the only one you may change. The hint beside the field says which. |
 | **Variables** | A field for each \`\${NAME}\` the file uses, with its default as the placeholder. \`(required)\` marks one with no default. |
 | Compose file | The file. Paste it, or drop a file on it. |
 | **Save as a template** | **Name**, **In namespace** and **Save**: keeps the file as a template. |
@@ -3470,7 +3468,7 @@ For what each compose key becomes, see \`docs/COMPOSE.md\` in the Legion source.
 1. Open **Create** > **Import compose**.
 2. Paste the compose file in the editor, or drop it there.
 3. Type the **Stack** name, for example \`site\`.
-4. Leave **Namespace** empty to deploy into a namespace of the stack's name, or type another.
+4. Leave **Namespace** empty to deploy into the namespace its hint names, or type another.
 5. Fill in the **Variables**.
 6. Read the warnings and the objects.
 7. Choose **Show changes** to check with the server.
@@ -3513,10 +3511,10 @@ This file has one variable, \`IMAGE\`, with a default. It becomes a Service \`we
 | What | Role needed |
 |---|---|
 | Convert and look at the objects | Any signed-in user |
-| **Show changes** and **Deploy** | \`edit\` or \`admin\` in the target namespace (the one typed, or the stack's name), or the cluster admin |
+| **Show changes** and **Deploy** | \`edit\` or \`admin\` in the target namespace (the one typed, or the one the empty field stands for), or the cluster admin |
 | **Save** a template | \`edit\` or \`admin\` in the namespace typed under **In namespace** |
 
-With **Namespace** empty, the target is a namespace named as the stack, where you may have no role. A user of one namespace should type that namespace in **Namespace**.
+With **Namespace** empty, a user deploys into the namespace they work in. Type another to deploy there.
 
 ## Troubleshooting
 
@@ -4620,8 +4618,8 @@ What each entry does, and what it asks first:
 | **Start** | Starts a stopped Service again. |
 | **Pause** and **Resume** | Pause the Service's Tasks, or let them run again. |
 | **Restart** | Asks, then replaces its Tasks, as an update replaces them. |
-| **Scale** | Sets the number of replicas. The current number is marked **(now)**. More than one is disabled for a Service that mounts a Volume, as more replicas would share its data. |
-| **Move to** | Moves the Service to a node. See [How to move a Service to another node](#how-to-move-a-service-to-another-node). |
+| **Scale** | Sets the number of replicas, 0 to 5. The current number is marked **(now)**. More than one is disabled for a Service that mounts a Volume, as more replicas would share its data. Disabled for a global Service, which runs a task on every node, and for an autoscaled one, whose autoscaler sets the count. |
+| **Move to** | Moves the Service to a node: any that takes tasks, other than the one it is pinned to or the one all its tasks are on. Dropping it on the node it is on already moves nothing. See [How to move a Service to another node](#how-to-move-a-service-to-another-node). |
 | **Duplicate onto** | Makes a copy of the Service on a node. See [How to duplicate a Service onto a node](#how-to-duplicate-a-service-onto-a-node). |
 | **Protect its data** | Opens its first Volume's **Protection** tab with a replica filled in. |
 | **Roll back** | Asks, then rolls the Service back to its spec before its latest update. Disabled when there is no update to roll back. |
@@ -4629,7 +4627,7 @@ What each entry does, and what it asks first:
 | **Edit YAML**, **Edit ports** | Open the object in [Apply YAML](/docs/create/apply). |
 | **Delete** | Asks you to type the name, then deletes the Service (its Tasks are stopped and removed) or the Route. For a Service the dialog first checks what deleting it would do. |
 | **Activate**, **Pause**, **Drain** | Ask, then set the node's availability: active takes new Tasks; pause takes none, its Tasks stay; drain moves its Tasks to other nodes. The drain dialog first checks what would move and what would block it. |
-| **Lead** | Asks, then makes that manager the leader. For about 10 seconds nothing is placed or changed while the leader hands over; no node goes down and running Tasks carry on. |
+| **Lead** | Asks, then makes that manager the leader. For about 20 seconds nothing is placed or changed while the leader hands over; no node goes down and running Tasks carry on. |
 | **Open in browser** | Opens the port at the address you reach the console at (any node answers a port published on every node), or the Route's URL. Disabled for a port not published yet, for a port that is not TCP, and for a Route whose host is a wildcard. |
 | **Copy address** | Copies the address or URL. |
 | **Stop publishing** | Asks, then removes the port's publishing from the Service. It is still reached inside the cluster. |
@@ -5472,9 +5470,26 @@ The generic list at \`/k/BackupTarget\` shows **Name**, **Where** and **Kind**.
 
 ## Tasks
 
+### How to make the key's Secret
+
+A target's key is kept in a Secret, as the Secret's text: the SSH private key for a ZFS host, the secret access key for a bucket. On [Apply YAML](/apply), apply one such as this, the key pasted under \`text: |\` as its file holds it:
+
+\`\`\`
+apiVersion: legion/v1
+kind: Secret
+metadata: { name: backup-key, namespace: default }
+spec:
+  text: |
+    -----BEGIN OPENSSH PRIVATE KEY-----
+    ...
+    -----END OPENSSH PRIVATE KEY-----
+\`\`\`
+
+Reading and changing Secrets takes the \`edit\` role in their namespace. See [Secrets](/docs/config/secrets).
+
 ### How to add a ZFS host over SSH
 
-1. Make a Secret holding the SSH private key, for example \`legion secret create backup-key --from-file id_ed25519\`.
+1. Make a Secret holding the SSH private key: see [How to make the key's Secret](#how-to-make-the-key-s-secret).
 2. Choose **Add a target**.
 3. Type a **Name**, for example \`offsite\`.
 4. Under **Kind**, choose **A ZFS host over SSH**.
@@ -5508,7 +5523,7 @@ spec:
 
 ### How to add an S3-compatible bucket
 
-1. Make a Secret holding the secret access key, for example \`legion secret create s3-key --from-file secret-key\`.
+1. Make a Secret holding the secret access key: see [How to make the key's Secret](#how-to-make-the-key-s-secret).
 2. Choose **Add a target**, type a **Name**, and choose **An S3-compatible bucket**.
 3. Type the **Endpoint**, starting with \`http://\` or \`https://\` and with no path, for example \`https://s3.eu-west-1.amazonaws.com\`.
 4. Type the **Region**. Use \`us-east-1\` for services that have no regions of their own.
@@ -6288,7 +6303,7 @@ The page begins with status tiles. A tile appears only when the console has data
 | **Driver** | \`zfs\`, \`nfs\`, \`iscsi\` or \`plugin\`. |
 | **Node** | The node holding the data, or the node the spec asks for. \`—\` until a task first uses it. |
 | **ZFS space / Quota** | For a ZFS Volume the node reports: used of total space, the percentage and a meter. Otherwise the \`size\` from the spec, or \`—\`. |
-| **Mounted by** | Each Service whose pod names this Volume, linked to the Service. **detached** when no Service names it. |
+| **Mounted by** | Each Service whose pod mounts this Volume, linked to the Service: one naming it under \`volume:\`, or a stateful Service whose claim made it (\`<claim>-<service>-<ordinal>\`). **detached** when none does. |
 | **Actions** | **Snapshots & Migrate** and **Backup** (ZFS only), and **Delete**. |
 
 Under the table is **Restore Volume from ZFS backup stream**, a form that uploads a backup file. See [How to restore a backup file](#how-to-restore-a-backup-file).
@@ -6475,9 +6490,9 @@ When you may only look, buttons stay visible but disabled. Their tooltip says wh
 
 **"Volume node is lost; restore a backup first."** The node with the data was removed. See [How to restore a lost Volume](#how-to-restore-a-lost-volume).
 
-**A stateful Service's Volume shows detached.** The **Mounted by** column lists only Services that name the Volume directly. Volumes made from a claim show **detached** even while their task uses them. Check the Volume's **Events** tab or the Service's page instead.
+**A stateful Service's Volume shows detached.** Its claim is for an ordinal the Service no longer has (it was scaled down): the Volume is kept, with its data, for when it is scaled up again. Delete it once you no longer need that data.
 
-**Delete is disabled with "In use by a Service".** A Service's pod names the Volume. Remove it from the Service first.
+**Delete is disabled with "In use by a Service".** A Service's pod names the Volume, or a stateful Service's member uses it as its claim. Remove it from the Service, or scale the Service down, first.
 
 **A move does not start.** The confirmation lists what blocks it, after "Blocks:". Fix that first. If the check could not run, it says "Not checked first:" and the reason.
 

@@ -1,0 +1,1 @@
+function e(e){return/[^aeiou]y$/.test(e)?e.slice(0,-1)+`ies`:/(s|x|ch|sh)$/.test(e)?e+`es`:e+`s`}function t(e){let t=e.spec??{};if(t.mode===`global`)return{by:`none`,min:0,max:0};let n=t.autoscale;return n?{by:`auto`,min:Number(n.min??1),max:Number(n.max??n.min??1)}:{by:`count`,min:0,max:1/0}}export{t as n,e as t};
