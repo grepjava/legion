@@ -553,7 +553,7 @@
       },
       { key: 'network', label: t('Network'), items: [pageItem('/network', t('Network')), ...kindsIn('network')] },
       { key: 'config', label: t('Configuration and access'), items: kindsIn('config') },
-      { key: 'help', label: t('Help'), items: [{ ...pageItem('/docs', t('Documentation')), prefix: true }] }
+      { key: 'help', label: t('Help'), items: [{ ...pageItem('/docs', t('Codex')), prefix: true }] }
     ]
       .map((g) => ({ ...g, items: shown(g.items) }))
       .filter((g) => g.items.length);
@@ -750,7 +750,7 @@
           aria-label={t('Filter menu')}
         />
         <div class="tree-switch" role="radiogroup" aria-label={t('The side bar shows')}>
-          {#each [{ id: 'pages', label: t('Pages') }, { id: 'namespace', label: t('Namespaces') }, ...(session.me.all ? [{ id: 'node', label: t('Nodes') }] : []), { id: 'docs', label: t('Docs') }] as m (m.id)}
+          {#each [{ id: 'pages', label: t('Pages') }, { id: 'namespace', label: t('Namespaces') }, ...(session.me.all ? [{ id: 'node', label: t('Nodes') }] : []), { id: 'docs', label: t('Codex') }] as m (m.id)}
             <button
               type="button"
               role="radio"

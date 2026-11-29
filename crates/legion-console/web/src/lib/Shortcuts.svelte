@@ -42,7 +42,7 @@
     '/stacks': t('Stacks'),
     '/deploy': t('Deploy'),
     '/apply': t('Apply YAML'),
-    '/docs': t('Documentation'),
+    '/docs': t('Codex'),
     '/cluster': t('Operations')
   });
 </script>
