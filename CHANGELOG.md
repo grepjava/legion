@@ -120,6 +120,13 @@ members are told their role only on nodes that read it.
 
 ### High availability
 
+- **An agent goes back to its own manager.** After a failover (its manager
+  restarting) an agent stayed on the other manager for good, so a manager
+  node's own agent reached the cluster through another host: when that
+  host's link stalled, the node, the leader itself, was judged down and its
+  pods that must not run twice stopped. Away from it, every heartbeat 30 s
+  apart tries it first (3 s at most) and stays once it answers.
+
 - **`legion ha`** ([docs/HA.md](docs/HA.md)) lists the cluster's single
   points of failure, each with how to put it right: too few managers or
   only one that may lead, one node running every task, a service with one
