@@ -65,6 +65,7 @@ const TICK: Duration = Duration::from_millis(200);
 const SUPERVISOR_GONE: Duration = Duration::from_secs(6);
 /// How often unused images are looked for, and how long one stays after
 /// its last container (or its pull, or the agent's start) before it goes.
+/// Only images a registry serves go; `localhost/` ones are kept.
 const PRUNE_EVERY: Duration = Duration::from_secs(600);
 const UNUSED_FOR: Duration = Duration::from_secs(3600);
 
@@ -929,6 +930,13 @@ async fn prune_pass(images: &Store, dir: &Path, used: &Used, now: tokio::time::I
     let mut removed = BTreeSet::new();
     for image in &known {
         for name in &image.references {
+            // Built or loaded here (`localhost/`): no registry serves it,
+            // so once removed no task could pull it again. Kept, however
+            // long unused: a database's replica placed on a node a day
+            // later found its image gone (seen 2026-11-29).
+            if Reference::parse(name).is_ok_and(|r| r.is_local()) {
+                continue;
+            }
             let since = last_used.entry(name.clone()).or_insert(now);
             if in_use.contains(name) {
                 *since = now;
@@ -3565,7 +3573,9 @@ exit 0
         let state_dir = t.path().join("state");
         std::fs::create_dir_all(&state_dir).unwrap();
         let used = Used::default();
-        let name = Reference::parse("localhost/app:1").unwrap().to_string();
+        let name = Reference::parse("registry.example.org/app:1")
+            .unwrap()
+            .to_string();
         let (one, two) = (t.path().join("one"), t.path().join("two"));
         layout(&one, "etc/one", &name);
         layout(&two, "etc/two", &name);
@@ -3597,5 +3607,13 @@ exit 0
         )
         .await;
         assert!(images.get(&name).unwrap().is_some());
+
+        // Built or loaded here: no registry serves it, so it stays however
+        // long unused.
+        let local = Reference::parse("localhost/db:2").unwrap().to_string();
+        images.import(&two, &local).await.unwrap();
+        prune_pass(&images, &state_dir, &used, t0).await;
+        prune_pass(&images, &state_dir, &used, t0 + UNUSED_FOR * 24).await;
+        assert!(images.get(&local).unwrap().is_some(), "a local image kept");
     }
 }
