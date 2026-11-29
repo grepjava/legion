@@ -17,7 +17,7 @@ services:
       resources: { limits: { memory: 128M } }
   web:
     image: "${IMAGE:-localhost/examples/counter:1}"
-    command: [/usr/sbin/inetd, -d, /etc/inetd.conf]
+    command: [/usr/sbin/inetd, -d, -R, "0", /etc/inetd.conf]
     ports: ["30082:8080"]
     configs:
       - { source: services, target: /etc/services }
