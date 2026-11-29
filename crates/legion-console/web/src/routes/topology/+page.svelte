@@ -389,7 +389,9 @@
   const volLinks = $derived(
     used.flatMap((u) => {
       const y1 = y(volRow.get(u.volume)!);
-      const list = (tasksBySvc.get(u.service) ?? []).filter((tk) => taskPos.has(tk.metadata.name));
+      const list = (tasksBySvc.get(u.service) ?? []).filter(
+        (tk) => taskPos.has(tk.metadata.name) && (u.slot === undefined || tk.spec?.slot === u.slot)
+      );
       if (!list.length) {
         return [{ key: `${u.service}>${u.volume}`, x0: X_SVC_CX + SVC_R, y0: y(svcRow.get(u.service)!), y1, far: '', title: '' }];
       }

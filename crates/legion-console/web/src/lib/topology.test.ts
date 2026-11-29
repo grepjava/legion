@@ -75,6 +75,18 @@ describe('the topology', () => {
     expect(volumeUses([db, svc('web')])).toEqual([{ service: 'db', volume: 'pg' }]);
   });
 
+  it("links each member of a stateful Service to its own claim's Volume", () => {
+    const pg = svc('pg', {
+      mode: 'stateful',
+      replicas: 2,
+      pod: { volumes: [{ name: 'data', claim: { size: '1Gi' } }, { name: 'tmp', tmpfs: {} }] }
+    });
+    expect(volumeUses([pg])).toEqual([
+      { service: 'pg', volume: 'data-pg-0', slot: 0 },
+      { service: 'pg', volume: 'data-pg-1', slot: 1 }
+    ]);
+  });
+
   it('sums connections seen between shown Services and into each from outside', () => {
     const s = (name: string) => ({ kind: 'service', name }) as ConnectionEdge['from'];
     const seen = [

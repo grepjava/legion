@@ -35,8 +35,9 @@ export type Published = PublishedPort;
 export type Seen = { from: string; to: string; n: number; what: string[] };
 /** A node's band: its pods, where it starts and how tall it is. */
 export type Band = { node: string; tasks: LObject[]; top: number; h: number };
-/** A Service's mounts of a Volume. */
-export type Use = { service: string; volume: string };
+/** A Service's mounts of a Volume: by every task, or by the task in
+ * `slot` alone (a stateful one's claim, a Volume per ordinal). */
+export type Use = { service: string; volume: string; slot?: number };
 
 /** Each port a service publishes outside the cluster: through the routing
  * mesh on every node (`ingress`), or on the nodes running its tasks. */
@@ -79,13 +80,21 @@ export function currentTasks(tasks: LObject[]): LObject[] {
   });
 }
 
-/** The Volumes each Service mounts. */
+/** The Volumes each Service mounts: those it names, and a stateful one's
+ * claims, `<claim>-<service>-<ordinal>` for each ordinal it wants (a
+ * database's members drew no line to their data before). */
 export function volumeUses(services: LObject[]): Use[] {
-  return services.flatMap((s) =>
-    ((s.spec?.pod?.volumes ?? []) as { volume?: { name: string } }[])
-      .filter((v) => v.volume)
-      .map((v) => ({ service: s.metadata.name, volume: v.volume!.name }))
-  );
+  return services.flatMap((s) => {
+    const name = s.metadata.name;
+    const ordinals = s.spec?.mode === 'stateful' ? Number(s.spec?.replicas ?? 1) : 0;
+    return ((s.spec?.pod?.volumes ?? []) as { name: string; volume?: { name: string }; claim?: object }[]).flatMap(
+      (v): Use[] => {
+        if (v.volume) return [{ service: name, volume: v.volume.name }];
+        if (!v.claim) return [];
+        return Array.from({ length: ordinals }, (_, n) => ({ service: name, volume: `${v.name}-${name}-${n}`, slot: n }));
+      }
+    );
+  });
 }
 
 /** What the nodes saw: between two of `shown`'s Services, summed over
