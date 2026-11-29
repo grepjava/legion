@@ -5372,7 +5372,7 @@ The switch under the filter has four choices:
 | **Pages** | The console's pages, in groups. This is the default. |
 | **Namespaces** | A tree of objects by namespace: each namespace, its Services with their running Tasks under them, Tasks that belong to no Service, and its Volumes. |
 | **Nodes** | A tree of objects by node: each node (managers marked **manager**), the running Tasks on it and the Volumes whose data is on it. Only the cluster admin has this choice. |
-| **Docs** | The documentation's contents: its sections and their topics, the one open marked. The filter narrows them by title. Opening a documentation page switches to it, and leaving puts back the choice that was showing. |
+| **Codex** | The documentation's contents: its sections and their topics, the one open marked. The filter narrows them by title. Opening a documentation page switches to it, and leaving puts back the choice that was showing. |
 
 The choice is kept in your browser for your next visit.
 
