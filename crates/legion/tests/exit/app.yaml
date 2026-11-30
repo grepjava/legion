@@ -42,7 +42,9 @@ spec:
       [ -z "$(printf %s "$line" | tr -d '\r')" ] && break
     done
     reply() { printf 'HTTP/1.0 %s\r\nContent-Type: text/plain\r\n\r\n%s\n' "$1" "$2"; }
-    ask() { printf '%s\n' "$2" | nc -N -w 2 "$1" 7000; }
+    # 4 s: pf drops a SYN that lands on a port whose old state lingers,
+    # now and then, and TCP sends it again a second later.
+    ask() { printf '%s\n' "$2" | nc -N -w 4 "$1" 7000; }
     case "$path" in
       /healthz) reply "200 OK" ok ;;
       /count) n=$(ask db "INCR count") && [ -n "$n" ] && reply "200 OK" "$n" || reply "503 Service Unavailable" "no db" ;;

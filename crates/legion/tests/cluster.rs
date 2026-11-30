@@ -486,8 +486,8 @@ fn the_cluster_upgrades_one_node_at_a_time() {
         failures.len(),
         failures.iter().take(5).collect::<Vec<_>>()
     );
-    // A request is sent up to 5 s before its answer is recorded.
-    let slack = Duration::from_secs(10);
+    // A request is sent up to 11 s before its answer is recorded.
+    let slack = Duration::from_secs(15);
     let outside: Vec<_> = failures
         .iter()
         .filter(|r| {

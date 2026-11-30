@@ -813,7 +813,9 @@ pub fn http_get(addr: &str, port: u16) -> Result<String, String> {
     let addr: std::net::SocketAddr = format!("{addr}:{port}").parse().unwrap();
     let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3))
         .map_err(|e| format!("connect: {e}"))?;
-    s.set_read_timeout(Some(Duration::from_secs(5)))
+    // Room for a SYN of the server's own sent again (pf drops one that
+    // lands on a port whose old state lingers) on top of its answer.
+    s.set_read_timeout(Some(Duration::from_secs(8)))
         .map_err(|e| e.to_string())?;
     write!(s, "GET / HTTP/1.0\r\n\r\n").map_err(|e| format!("write: {e}"))?;
     let mut resp = String::new();

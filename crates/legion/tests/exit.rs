@@ -247,7 +247,9 @@ fn get_at(addr: &str, path: &str) -> Option<(u16, String)> {
 fn get_host(addr: &str, host: &str, path: &str) -> Option<(u16, String)> {
     let addr: SocketAddr = addr.parse().ok()?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    // Room for a SYN of the server's own sent again (pf drops one that
+    // lands on a port whose old state lingers) on top of its answer.
+    s.set_read_timeout(Some(Duration::from_secs(8))).ok()?;
     let host = if host.is_empty() {
         String::new()
     } else {

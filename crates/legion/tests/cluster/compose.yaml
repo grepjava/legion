@@ -74,7 +74,9 @@ configs:
       case "$$path" in
         /healthz) reply "200 OK" ok ;;
         /) t0=$$(date +%s)
-           api=$$(nc -N -w 2 api 7000 </dev/null); rc=$$?
+           # 4 s: pf drops a SYN that lands on a port whose old state
+           # lingers, now and then, and TCP sends it again a second later.
+           api=$$(nc -N -w 4 api 7000 </dev/null); rc=$$?
            if [ -n "$$api" ]; then
              reply "200 OK" "web $$VERSION $$(hostname) api $$api"
            else
