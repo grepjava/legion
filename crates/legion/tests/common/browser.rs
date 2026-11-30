@@ -241,9 +241,21 @@ impl Browser {
 
     /// Opens `url` and waits for its document to load.
     pub fn goto(&mut self, url: &str) {
-        let r = self.page("Page.navigate", json!({ "url": url }));
-        if let Some(e) = r.get("errorText").and_then(Value::as_str) {
-            panic!("opening {url}: {e}");
+        // Chrome aborts a navigation begun as it sees the network change
+        // (`ERR_NETWORK_CHANGED`, as after the console test's offline
+        // emulation is lifted, seen 2026-11-30): the same navigation
+        // made again a moment later loads. Any other error is the page's.
+        let mut tries = 0;
+        loop {
+            let r = self.page("Page.navigate", json!({ "url": url }));
+            match r.get("errorText").and_then(Value::as_str) {
+                None => break,
+                Some(e) if e.contains("ERR_NETWORK_CHANGED") && tries < 5 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+                Some(e) => panic!("opening {url}: {e}"),
+            }
         }
         self.until(&format!("{url} loaded"), 30, |b| {
             b.eval("document.readyState === 'complete'") == json!(true)
