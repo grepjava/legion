@@ -1252,6 +1252,7 @@ async fn act(
                 .delete(pb::DeleteRequest {
                     r#ref: Some(r#ref),
                     expected_version: None,
+                    with_contents: false,
                 })
                 .await
                 .map(|_| format!("{} deleted", key.replace("//", "/")))

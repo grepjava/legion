@@ -93,6 +93,16 @@ List objects of a kind.
 ### `legion delete <KIND> <NAME> [-n <NS>] [--dry-run|--force]`
 Delete an object.
 
+A namespace is deleted only when it holds nothing; holding anything, it is
+refused with what it holds. `legion delete namespace NS --with-contents
+[--yes]` deletes it with everything in it: it lists what goes and asks for
+the namespace's name typed (`--yes` skips that), then the leader deletes
+its CronJobs, Jobs and Services, then their Routes, NetworkPolicies,
+Builds, Configs, Secrets and RoleBindings, then its Volumes once their
+tasks have gone, and the namespace last. It stops and says what is left if
+something stays (a Volume held for ten minutes). Volume replicas and
+backups at a target stay.
+
 #### Checks before disruption
 `legion node drain`, `legion volume move`, and `legion delete` of a node or
 a Service ask the leader first what the change would do. The leader runs

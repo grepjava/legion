@@ -438,6 +438,15 @@ enum Command {
         /// complete.
         #[arg(long, conflicts_with = "dry_run")]
         force: bool,
+        /// A namespace: with everything in it, its workloads first and its
+        /// Volumes, with their data, last (refused otherwise while it holds
+        /// anything). Says what goes and asks for the namespace's name
+        /// typed, or `--yes`. Volume replicas and backups at a target stay.
+        #[arg(long)]
+        with_contents: bool,
+        /// With `--with-contents`: go ahead without asking.
+        #[arg(long, requires = "with_contents")]
+        yes: bool,
     },
     /// Deploy, convert or remove compose stacks.
     Stack {

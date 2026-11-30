@@ -1024,9 +1024,17 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
             kind,
             name,
             namespace,
+            with_contents,
+            yes,
             ..
         } => {
             let kind = parse_kind(&kind)?;
+            if with_contents {
+                if kind != Kind::Namespace {
+                    anyhow::bail!("--with-contents is for a namespace");
+                }
+                confirm_namespace_contents(&mut objects, &name, yes).await?;
+            }
             let resp = objects
                 .delete(DeleteRequest {
                     r#ref: Some(ObjectRef {
@@ -1035,10 +1043,15 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
                         name: name.clone(),
                     }),
                     expected_version: None,
+                    with_contents,
                 })
                 .await?
                 .into_inner();
-            println!("{kind}/{name} deleted (version {})", resp.version);
+            if with_contents {
+                println!("{kind}/{name} deleted with everything in it (version {})", resp.version);
+            } else {
+                println!("{kind}/{name} deleted (version {})", resp.version);
+            }
         }
         Command::Node {
             command:
@@ -2387,10 +2400,76 @@ async fn delete(objects: &mut Objects, o: &Object) -> anyhow::Result<()> {
                 name: o.metadata.name.clone(),
             }),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .with_context(|| format!("deleting {}", o.key()))?;
     println!("{} deleted", o.key());
+    Ok(())
+}
+
+/// What deleting namespace `ns` with its contents takes with it, said by
+/// kind with the names, its Volumes' data last; then the namespace's name
+/// typed, unless `yes` (needed when nothing can be typed).
+async fn confirm_namespace_contents(objects: &mut Objects, ns: &str, yes: bool) -> anyhow::Result<()> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let mut lines = Vec::new();
+    for kind in [
+        Kind::CronJob,
+        Kind::Job,
+        Kind::Service,
+        Kind::Route,
+        Kind::NetworkPolicy,
+        Kind::Build,
+        Kind::Config,
+        Kind::Secret,
+        Kind::RoleBinding,
+        Kind::Volume,
+    ] {
+        let mut names: Vec<String> = objects
+            .list(ListRequest {
+                kind: kind.to_string(),
+                namespace: ns.to_owned(),
+                ..Default::default()
+            })
+            .await?
+            .into_inner()
+            .objects
+            .into_iter()
+            .map(|o| o.name)
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        names.sort();
+        let note = if kind == Kind::Volume {
+            ": their data is destroyed (replicas and backups at a target stay)"
+        } else {
+            ""
+        };
+        lines.push(format!("  {} {kind}: {}{note}", names.len(), names.join(", ")));
+    }
+    if lines.is_empty() {
+        println!("namespace {ns} holds nothing");
+    } else {
+        println!("Deleting namespace {ns} takes with it:");
+        for l in &lines {
+            println!("{l}");
+        }
+    }
+    if yes {
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!("deleting namespace {ns} with everything in it: confirm with --yes");
+    }
+    print!("Type the namespace's name to go on: ");
+    std::io::stdout().flush()?;
+    let mut typed = String::new();
+    std::io::stdin().lock().read_line(&mut typed)?;
+    if typed.trim() != ns {
+        anyhow::bail!("not deleted");
+    }
     Ok(())
 }
 
@@ -2444,6 +2523,7 @@ fn disruption(command: &Command) -> anyhow::Result<Option<(Change, bool, bool)>>
             namespace: ns,
             dry_run,
             force,
+            ..
         } => match parse_kind(kind)? {
             Kind::Node => Some((Change::RemoveNode { node: name.clone() }, *dry_run, *force)),
             Kind::Service => Some((
