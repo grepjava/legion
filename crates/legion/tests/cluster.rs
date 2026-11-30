@@ -631,6 +631,33 @@ impl Held {
     }
 }
 
+/// pf's own account of the states it dropped packets on, on every node:
+/// with `on`, its debug level set to misc and the kernel's buffer cleared;
+/// without, the level set back to urgent and what it logged counted, for a
+/// SYN on a port whose old state lingered (`state reuse`) and for packets
+/// out of a state's window (`BAD state`), with a few of each.
+fn pf_debug(lab: &Lab, on: bool) {
+    let script = if on {
+        "pfctl -q -x misc && dmesg -c > /dev/null"
+    } else {
+        "pfctl -q -x urgent; for w in 'state reuse' 'BAD state'; do \
+         echo \"$w: $(dmesg | grep -c \"$w\")\"; dmesg | grep \"$w\" | tail -3; done"
+    };
+    let here = Command::new("/bin/sh")
+        .args(["-c", script])
+        .output()
+        .unwrap();
+    if !on {
+        eprintln!("pf on n1: {}", text(&here.stdout).trim_end());
+    }
+    for (i, vm) in lab.vms.iter().enumerate() {
+        let out = lab.ssh(vm, script);
+        if !on {
+            eprintln!("pf on n{}: {}", i + 2, text(&out.stdout).trim_end());
+        }
+    }
+}
+
 /// The running tasks of `service` in namespace conn: each one's name, node
 /// and address.
 fn running(lab: &Lab, service: &str) -> Vec<(String, String, String)> {
@@ -845,6 +872,7 @@ fn connections_outlive_daemon_restarts() {
     // Each node's own stalls: a 200 ms sleep that took 2 s or more, as the
     // lab's VMs do now and then, which would hold an echo up with nothing
     // wrong in the network.
+    pf_debug(&lab, true);
     let watch = "p=$(date +%s); while :; do sleep 0.2; n=$(date +%s); \
                  [ $((n - p)) -ge 2 ] && echo \"$p $n\"; p=$n; done";
     let _ = std::fs::remove_file("/tmp/legion-stalls");
@@ -935,6 +963,7 @@ fn connections_outlive_daemon_restarts() {
             .lines()
             .collect::<Vec<_>>()
     );
+    pf_debug(&lab, false);
     for (i, vm) in lab.vms.iter().enumerate() {
         let out = lab.ssh(
             vm,
