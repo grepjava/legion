@@ -425,8 +425,69 @@ fn two_teams_share_a_cluster() {
         "does not allow",
     );
 
+    step("beta's namespace is not deleted while it holds anything; with its contents, all of it goes");
+    let keeper = lab.dir.join("keeper.yaml");
+    std::fs::write(
+        &keeper,
+        format!(
+            r#"apiVersion: legion/v1
+kind: Volume
+metadata: {{ name: data, namespace: beta }}
+spec: {{}}
+---
+apiVersion: legion/v1
+kind: Service
+metadata: {{ name: keeper, namespace: beta }}
+spec:
+  replicas: 1
+  pod:
+    volumes: [{{ name: data, volume: {{ name: data }} }}]
+    containers:
+      - name: c
+        image: {IMAGE}
+        command: [/bin/sh, -c, "while :; do date >> /data/log; sleep 1; done"]
+        volumeMounts: [{{ name: data, path: /data }}]
+"#
+        ),
+    )
+    .unwrap();
+    lab.ok(&["apply", "-f", keeper.to_str().unwrap()]);
+    wait("keeper writing to its Volume", 180, || {
+        lab.list("tasks", "beta")
+            .iter()
+            .any(|t| t["spec"]["service"] == "keeper" && t["status"]["state"] == "running")
+    });
+    let alone = lab
+        .legion_within(60, &["delete", "namespace", "beta"])
+        .expect("the refusal comes at once");
+    assert!(!alone.status.success(), "beta was deleted alone");
+    assert!(
+        text(&alone.stderr).contains("namespace beta holds"),
+        "{}",
+        text(&alone.stderr)
+    );
+    let started = std::time::Instant::now();
+    let all = lab
+        .legion_within(900, &["delete", "namespace", "beta", "--with-contents", "--yes"])
+        .expect("beta deleted with its contents within 15 min");
+    assert!(all.status.success(), "{}", text(&all.stderr));
+    eprintln!(
+        "beta deleted with everything in it in {} s: {}",
+        started.elapsed().as_secs(),
+        text(&all.stdout).trim()
+    );
+    for kind in ["services", "tasks", "volumes", "secrets", "configs", "rolebindings"] {
+        assert!(lab.list(kind, "beta").is_empty(), "{kind} left in beta");
+    }
+    assert!(
+        !lab.list("namespaces", "")
+            .iter()
+            .any(|n| n["metadata"]["name"] == "beta"),
+        "the namespace beta is still there"
+    );
+
     step("clean up as the teams");
-    for t in [&alpha, &beta] {
+    for t in [&alpha] {
         let services = lab.list_as(t, "services", &["-n", t.namespace]);
         for s in services {
             let name = s["metadata"]["name"].as_str().unwrap().to_owned();
@@ -438,7 +499,7 @@ fn two_teams_share_a_cluster() {
     }
     lab.ok_as(&alpha.identity, &["delete", "job", "batch", "-n", "alpha"]);
     wait("every task gone", 180, || {
-        ["alpha", "beta"].iter().all(|ns| {
+        ["alpha"].iter().all(|ns| {
             lab.list("tasks", ns)
                 .iter()
                 .all(|t| t["status"]["state"] != "running")
