@@ -652,12 +652,13 @@ fn running(lab: &Lab, service: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// Each failed connection: its unix second and error.
+/// Each failed or slow connection: its unix second and what happened,
+/// `slow` first for one that was answered.
 type Failures = Vec<(u64, String)>;
 
 /// New connections to `addr`, one every 200 ms until stopped, each sending
-/// a line and waiting up to 2 s for its echo: the unix second and error of
-/// each that failed, and how many were made.
+/// a line and waiting up to 10 s for its echo: the unix second and error of
+/// each that failed or took a second or more, and how many were made.
 struct Dialer {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<(u64, Failures)>>,
@@ -674,10 +675,11 @@ impl Dialer {
                 let sock: std::net::SocketAddr = addr.parse().unwrap();
                 while !stop.load(Ordering::Relaxed) {
                     n += 1;
+                    let began = Instant::now();
                     let r = (|| -> std::io::Result<()> {
                         let mut c =
-                            std::net::TcpStream::connect_timeout(&sock, Duration::from_secs(2))?;
-                        c.set_read_timeout(Some(Duration::from_secs(2)))?;
+                            std::net::TcpStream::connect_timeout(&sock, Duration::from_secs(10))?;
+                        c.set_read_timeout(Some(Duration::from_secs(10)))?;
                         c.write_all(b"hi\n")?;
                         let mut buf = [0u8; 3];
                         c.read_exact(&mut buf)?;
@@ -686,8 +688,13 @@ impl Dialer {
                         }
                         Ok(())
                     })();
-                    if let Err(e) = r {
-                        failed.push((unix_now(), e.to_string()));
+                    let took = began.elapsed();
+                    match r {
+                        Err(e) => failed.push((unix_now(), format!("after {took:?}: {e}"))),
+                        Ok(()) if took >= Duration::from_secs(1) => {
+                            failed.push((unix_now(), format!("slow: {took:?}")));
+                        }
+                        Ok(()) => {}
                     }
                     std::thread::sleep(Duration::from_millis(200));
                 }
@@ -713,9 +720,9 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-/// What a dialer task logged: how many it dialed (to the last 50) and the
-/// unix second and nc's exit of each that failed.
-fn dialed(lab: &Lab, task: &str) -> (u64, Vec<String>) {
+/// What a dialer task logged: how many it dialed (to the last 50), and its
+/// lines for those that failed and those that were slow.
+fn dialed(lab: &Lab, task: &str) -> (u64, Vec<String>, Vec<String>) {
     let out = lab.legion(&["logs", task, "-n", "conn"], &[]);
     let log = text(&out.stdout);
     let n = log
@@ -723,12 +730,13 @@ fn dialed(lab: &Lab, task: &str) -> (u64, Vec<String>) {
         .filter_map(|l| l.strip_prefix("dialed ")?.trim().parse().ok())
         .max()
         .unwrap_or(0);
-    let failed = log
-        .lines()
-        .filter_map(|l| l.strip_prefix("FAIL "))
-        .map(str::to_owned)
-        .collect();
-    (n, failed)
+    let with = |prefix: &str| {
+        log.lines()
+            .filter_map(|l| l.strip_prefix(prefix))
+            .map(str::to_owned)
+            .collect()
+    };
+    (n, with("FAIL "), with("SLOW "))
 }
 
 /// The echoed seconds a client task logged, and whether its connection
@@ -834,6 +842,22 @@ fn connections_outlive_daemon_restarts() {
         })
         .collect();
     let pod_dialers = running(&lab, "dialer");
+    // Each node's own stalls: a 200 ms sleep that took 2 s or more, as the
+    // lab's VMs do now and then, which would hold an echo up with nothing
+    // wrong in the network.
+    let watch = "p=$(date +%s); while :; do sleep 0.2; n=$(date +%s); \
+                 [ $((n - p)) -ge 2 ] && echo \"$p $n\"; p=$n; done";
+    let _ = std::fs::remove_file("/tmp/legion-stalls");
+    let mut stalls_here = Command::new("/bin/sh")
+        .args(["-c", &format!("{watch} > /tmp/legion-stalls")])
+        .spawn()
+        .unwrap();
+    for vm in &lab.vms {
+        lab.ssh(
+            vm,
+            &format!("daemon -f -p /tmp/legion-stalls.pid sh -c '{watch} > /tmp/legion-stalls'"),
+        );
+    }
     let from = Instant::now();
     std::thread::sleep(Duration::from_secs(5));
     conn_states(&lab, "before");
@@ -902,6 +926,26 @@ fn connections_outlive_daemon_restarts() {
         }
     }
     eprintln!("restarts (unix seconds, stop to ready): {restarts:?}");
+    let _ = stalls_here.kill();
+    let _ = stalls_here.wait();
+    eprintln!(
+        "n1 stalled (unix seconds, from to): {:?}",
+        std::fs::read_to_string("/tmp/legion-stalls")
+            .unwrap_or_default()
+            .lines()
+            .collect::<Vec<_>>()
+    );
+    for (i, vm) in lab.vms.iter().enumerate() {
+        let out = lab.ssh(
+            vm,
+            "pkill -F /tmp/legion-stalls.pid; cat /tmp/legion-stalls",
+        );
+        eprintln!(
+            "n{} stalled (unix seconds, from to): {:?}",
+            i + 2,
+            text(&out.stdout).lines().collect::<Vec<_>>()
+        );
+    }
     // The VMs' clocks against this host's, to place what their pods log.
     for (i, vm) in lab.vms.iter().enumerate() {
         let here = unix_now() as i64;
@@ -912,20 +956,22 @@ fn connections_outlive_daemon_restarts() {
         eprintln!("n{}'s clock is {} s ahead of n1's", i + 2, there - here);
     }
     for (what, d) in dialers {
-        let (n, failed) = d.finish();
+        let (n, odd) = d.finish();
+        let failed = odd.iter().filter(|(_, e)| !e.starts_with("slow")).count();
         eprintln!(
-            "{what}: {n} new connections, {} failed: {failed:?}",
-            failed.len()
+            "{what}: {n} new connections, {failed} failed, {} slow: {odd:?}",
+            odd.len() - failed
         );
-        if !failed.is_empty() {
+        if failed > 0 {
             broken.push(what);
         }
     }
     for (task, node, _) in &pod_dialers {
-        let (n, failed) = dialed(&lab, task);
+        let (n, failed, slow) = dialed(&lab, task);
         eprintln!(
-            "{task} on {node} => echo's VIP: {n}+ new connections, {} failed: {failed:?}",
-            failed.len()
+            "{task} on {node} => echo's VIP: {n}+ new connections, {} failed: {failed:?}, {} slow: {slow:?}",
+            failed.len(),
+            slow.len()
         );
         if !failed.is_empty() || n == 0 {
             broken.push(format!("{task} on {node} => VIP"));
