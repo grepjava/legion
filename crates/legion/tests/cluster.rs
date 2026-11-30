@@ -543,3 +543,245 @@ fn the_cluster_upgrades_one_node_at_a_time() {
     }
     step("done");
 }
+
+/// A connection held to `addr`: a line sent every second and its echo read
+/// back, until stopped. What it records: each echo's time, and the error
+/// that ended it, if one did.
+struct Held {
+    addr: String,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<(Vec<Instant>, Option<String>)>>,
+}
+
+impl Held {
+    fn open(addr: String) -> Held {
+        use std::io::{BufRead, BufReader, Write};
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (stop, addr) = (stop.clone(), addr.clone());
+            std::thread::spawn(move || {
+                let mut echoes = Vec::new();
+                let stream = match std::net::TcpStream::connect_timeout(
+                    &addr.parse().unwrap(),
+                    Duration::from_secs(5),
+                ) {
+                    Ok(s) => s,
+                    Err(e) => return (echoes, Some(format!("connect: {e}"))),
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut out = stream.try_clone().unwrap();
+                let mut lines = BufReader::new(stream);
+                let mut n = 0u64;
+                let mut line = String::new();
+                while !stop.load(Ordering::Relaxed) {
+                    n += 1;
+                    if let Err(e) = writeln!(out, "{n}") {
+                        return (echoes, Some(format!("send {n}: {e}")));
+                    }
+                    // Every echo owed, the newest last; a timeout leaves
+                    // the rest for the next round.
+                    loop {
+                        match lines.read_line(&mut line) {
+                            Ok(0) => return (echoes, Some(format!("closed after {n}"))),
+                            Ok(_) if line.ends_with('\n') => {
+                                let got = line.trim().parse::<u64>().ok();
+                                line.clear();
+                                echoes.push(Instant::now());
+                                if got == Some(n) {
+                                    break;
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(e)
+                                if matches!(
+                                    e.kind(),
+                                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                                ) =>
+                            {
+                                break;
+                            }
+                            Err(e) => return (echoes, Some(format!("receive: {e}"))),
+                        }
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                (echoes, None)
+            })
+        };
+        Held {
+            addr,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Stops it: the longest it went without an echo, and what ended it.
+    fn finish(mut self, from: Instant) -> (Duration, Option<String>) {
+        self.stop.store(true, Ordering::Relaxed);
+        let (echoes, err) = self.thread.take().unwrap().join().unwrap();
+        let mut last = from;
+        let mut gap = Duration::ZERO;
+        for e in echoes.iter().chain([&Instant::now()]) {
+            gap = gap.max(e.saturating_duration_since(last));
+            last = *e;
+        }
+        (gap, err)
+    }
+}
+
+/// The running tasks of `service` in namespace conn: each one's name, node
+/// and address.
+fn running(lab: &Lab, service: &str) -> Vec<(String, String, String)> {
+    lab.list("tasks", "conn")
+        .iter()
+        .filter(|t| {
+            t["spec"]["service"] == service
+                && t["spec"]["desiredState"] == "running"
+                && t["status"]["state"] == "running"
+        })
+        .map(|t| {
+            let s = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+            (
+                s(&t["metadata"]["name"]),
+                s(&t["spec"]["node"]),
+                s(&t["status"]["ip"]),
+            )
+        })
+        .collect()
+}
+
+/// The echoed seconds a client task logged, and whether its connection
+/// was lost.
+fn client_echoes(lab: &Lab, task: &str) -> (Vec<u64>, bool) {
+    let out = lab.legion(&["logs", task, "-n", "conn"], &[]);
+    let log = text(&out.stdout);
+    let echoes = log
+        .lines()
+        .filter_map(|l| l.strip_prefix("echo ")?.trim().parse().ok())
+        .collect();
+    (echoes, log.lines().any(|l| l.trim() == "LOST"))
+}
+
+/// pf's states to and from port 7000 on this host and the VMs: what a
+/// failure leaves to compare.
+fn conn_states(lab: &Lab, when: &str) {
+    let here = Command::new("pfctl").args(["-ss"]).output().unwrap();
+    let mine: Vec<String> = text(&here.stdout)
+        .lines()
+        .filter(|l| l.contains(":7000"))
+        .map(str::to_owned)
+        .collect();
+    eprintln!(
+        "pf states on n1 {when}: {}\n{}",
+        mine.len(),
+        mine.join("\n")
+    );
+    for (i, vm) in lab.vms.iter().enumerate() {
+        let out = lab.ssh(vm, "pfctl -ss | grep ':7000' || true");
+        let s = text(&out.stdout);
+        eprintln!(
+            "pf states on n{} {when}: {}\n{}",
+            i + 2,
+            s.lines().count(),
+            s.trim_end()
+        );
+    }
+}
+
+/// A daemon restarted, as a service restart or an upgrade does, leaves the
+/// connections its pods hold as they were: from this host to each pod's
+/// address, here and on the other nodes, and from pods to a Service's VIP
+/// on each node. Each node is restarted in turn, this one last, with a
+/// line echoed every second on every connection throughout.
+#[test]
+#[ignore = "needs root, the lab's VMs and ZFS on FreeBSD; see the module docs"]
+fn connections_outlive_daemon_restarts() {
+    let mut lab = Lab::from_env();
+    let step = |what: &str| eprintln!("--- {what}");
+
+    step("three managers, echo and its clients");
+    lab.start_host(&[]);
+    lab.ok(&["init"]);
+    let token = lab.ok(&["join-token", "manager"]).trim().to_owned();
+    for i in 0..2 {
+        lab.join(i, &token, Role::Manager);
+    }
+    wait("three ready nodes", 120, || {
+        ["n1", "n2", "n3"]
+            .iter()
+            .all(|n| lab.node_state(n) == "ready")
+    });
+    let compose = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cluster/echo.yaml");
+    lab.ok(&["stack", "deploy", "conn", "-c", compose.to_str().unwrap()]);
+    wait("three echoes and three clients", 600, || {
+        running(&lab, "echo").len() == 3 && running(&lab, "client").len() == 3
+    });
+    let echoes = running(&lab, "echo");
+    let clients = running(&lab, "client");
+    wait("every client connected and echoed", 120, || {
+        clients
+            .iter()
+            .all(|(task, _, _)| client_echoes(&lab, task).0.len() >= 3)
+    });
+    let held: Vec<(String, Held)> = echoes
+        .iter()
+        .map(|(task, node, ip)| {
+            (
+                format!("n1 -> {task} on {node}"),
+                Held::open(format!("{ip}:7000")),
+            )
+        })
+        .collect();
+    let from = Instant::now();
+    std::thread::sleep(Duration::from_secs(5));
+    conn_states(&lab, "before");
+
+    step("restart n3, then n2, then n1");
+    for i in [1, 0] {
+        let name = format!("n{}", i + 2);
+        lab.restart_vm(i, Role::Manager);
+        wait(&format!("{name} back"), 120, || {
+            lab.node_state(&name) == "ready"
+        });
+        std::thread::sleep(Duration::from_secs(15));
+        conn_states(&lab, &format!("after {name}'s restart"));
+    }
+    lab.restart_host(&[]);
+    wait("n1 back", 120, || lab.node_state("n1") == "ready");
+    std::thread::sleep(Duration::from_secs(15));
+    conn_states(&lab, "after n1's restart");
+
+    step("every connection still echoes");
+    let mut broken = Vec::new();
+    for (what, h) in held {
+        let addr = h.addr.clone();
+        let (gap, err) = h.finish(from);
+        eprintln!("{what} ({addr}): longest without an echo {gap:?}, ended by {err:?}");
+        if gap > Duration::from_secs(10) || err.is_some() {
+            broken.push(what);
+        }
+    }
+    let after = running(&lab, "client");
+    for (task, node, _) in &clients {
+        let (seen, lost) = client_echoes(&lab, task);
+        let gap = seen.windows(2).map(|w| w[1].saturating_sub(w[0])).max();
+        eprintln!(
+            "{task} on {node} -> echo's VIP: {} echoes, longest gap {gap:?} s, lost {lost}",
+            seen.len()
+        );
+        let still = after.iter().any(|(t, _, _)| t == task);
+        if lost || !still || gap.is_none_or(|g| g > 10) {
+            broken.push(format!("{task} on {node} -> VIP"));
+        }
+    }
+    if !broken.is_empty() {
+        lab.daemon_logs(&["pf", "state", "anchor", "bridge", "route"], 40);
+    }
+    assert!(
+        broken.is_empty(),
+        "connections broken by the restarts: {broken:?}"
+    );
+    step("done");
+}

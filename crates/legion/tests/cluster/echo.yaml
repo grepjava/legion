@@ -1,0 +1,53 @@
+# Connections held across daemon restarts (cluster.rs,
+# connections_outlive_daemon_restarts), FreeBSD base tools only.
+#
+#   echo    inetd running cat per connection on port 7000: what is sent
+#           comes back. Reached by its pods' addresses and through its VIP.
+#   client  one connection to echo's VIP, held for as long as the pod
+#           runs: a line a second sent, each echoed line logged as
+#           `echo <seconds>`. `LOST` once the connection ends.
+services:
+  echo:
+    image: docker.io/freebsd/freebsd-notoolchain:15.1
+    command: [/usr/sbin/inetd, -d, -R, "0", /etc/inetd.conf]
+    configs:
+      - { source: services, target: /etc/services }
+      - { source: inetd-echo, target: /etc/inetd.conf }
+    deploy:
+      replicas: 3
+      resources: { limits: { memory: 64M, pids: 64 } }
+    x-legion:
+      endpoint: { ports: [{ port: 7000 }] }
+      pod:
+        containers:
+          - name: echo
+            image: docker.io/freebsd/freebsd-notoolchain:15.1
+            command: [/usr/sbin/inetd, -d, -R, "0", /etc/inetd.conf]
+            ports: [{ containerPort: 7000 }]
+            configs:
+              - { name: services, target: /etc/services }
+              - { name: inetd-echo, target: /etc/inetd.conf }
+            probes:
+              readiness: { tcp: { port: 7000 }, period: 2s }
+            resources: { limits: { memory: 64Mi, maxproc: 64 } }
+  client:
+    image: docker.io/freebsd/freebsd-notoolchain:15.1
+    command:
+      - /bin/sh
+      - -c
+      - >-
+        until nc -z -w 2 echo 7000; do sleep 1; done;
+        echo CONNECTED;
+        while :; do date +%s; sleep 1; done | nc echo 7000 |
+        while read -r l; do echo "echo $$l"; done;
+        echo LOST; sleep 100000
+    deploy:
+      replicas: 3
+      resources: { limits: { memory: 64M, pids: 64 } }
+configs:
+  services:
+    content: |
+      legion-echo   7000/tcp
+  inetd-echo:
+    content: |
+      legion-echo stream tcp nowait root /bin/cat cat
