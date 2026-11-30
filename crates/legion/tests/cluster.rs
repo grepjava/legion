@@ -734,11 +734,16 @@ fn dialed(lab: &Lab, task: &str) -> (u64, Vec<String>) {
 /// The echoed seconds a client task logged, and whether its connection
 /// was lost.
 fn client_echoes(lab: &Lab, task: &str) -> (Vec<u64>, bool) {
+    logged_echoes(lab, task, "echo ")
+}
+
+/// The seconds a task logged after `prefix`, and whether it logged `LOST`.
+fn logged_echoes(lab: &Lab, task: &str, prefix: &str) -> (Vec<u64>, bool) {
     let out = lab.legion(&["logs", task, "-n", "conn"], &[]);
     let log = text(&out.stdout);
     let echoes = log
         .lines()
-        .filter_map(|l| l.strip_prefix("echo ")?.trim().parse().ok())
+        .filter_map(|l| l.strip_prefix(prefix)?.trim().parse().ok())
         .collect();
     (echoes, log.lines().any(|l| l.trim() == "LOST"))
 }
@@ -772,10 +777,10 @@ fn conn_states(lab: &Lab, when: &str) {
 /// A daemon restarted, as a service restart or an upgrade does, leaves the
 /// connections its pods hold as they were: from this host to each pod's
 /// address, here and on the other nodes, and from pods to a Service's VIP
-/// on each node; and new connections made throughout, from this host to
-/// each pod and from pods to the VIP, as the upgrade drill's web asks api,
-/// all answer. Each node is restarted in turn, this one last, with a line
-/// echoed every second on every held connection throughout.
+/// on each node, busy (a line a second) or idle (45 s between lines); and
+/// new connections made throughout, from this host to each pod and from
+/// pods to the VIP as the upgrade drill's web asks api, all answer. Each
+/// node is restarted in turn, this one last.
 #[test]
 #[ignore = "needs root, the lab's VMs and ZFS on FreeBSD; see the module docs"]
 fn connections_outlive_daemon_restarts() {
@@ -800,9 +805,11 @@ fn connections_outlive_daemon_restarts() {
         running(&lab, "echo").len() == 3
             && running(&lab, "client").len() == 3
             && running(&lab, "dialer").len() == 3
+            && running(&lab, "idler").len() == 3
     });
     let echoes = running(&lab, "echo");
     let clients = running(&lab, "client");
+    let idlers = running(&lab, "idler");
     wait("every client connected and echoed", 120, || {
         clients
             .iter()
@@ -852,6 +859,15 @@ fn connections_outlive_daemon_restarts() {
     std::thread::sleep(Duration::from_secs(15));
     conn_states(&lab, "after n1's restart");
 
+    // An idler's line every 45 s: four echoed, three of them after an idle
+    // spell longer than a one-sided state lasts, the last after n1's restart.
+    wait("four lines echoed to each idler", 240, || {
+        idlers.iter().all(|(task, _, _)| {
+            let (seen, lost) = logged_echoes(&lab, task, "idle ");
+            seen.len() >= 4 || lost
+        })
+    });
+
     step("every connection still echoes");
     let mut broken = Vec::new();
     for (what, h) in held {
@@ -873,6 +889,16 @@ fn connections_outlive_daemon_restarts() {
         let still = after.iter().any(|(t, _, _)| t == task);
         if lost || !still || gap.is_none_or(|g| g > 10) {
             broken.push(format!("{task} on {node} -> VIP"));
+        }
+    }
+    for (task, node, _) in &idlers {
+        let (seen, lost) = logged_echoes(&lab, task, "idle ");
+        eprintln!(
+            "{task} on {node} -> echo's VIP, idle 45 s between lines: {} echoes {seen:?}, lost {lost}",
+            seen.len()
+        );
+        if lost || seen.len() < 4 {
+            broken.push(format!("{task} on {node} -> VIP, idle"));
         }
     }
     eprintln!("restarts (unix seconds, stop to ready): {restarts:?}");

@@ -44,6 +44,22 @@ services:
     deploy:
       replicas: 3
       resources: { limits: { memory: 64M, pids: 64 } }
+  idler:
+    # As client, but a line every 45 s: a pooled connection, idle longer
+    # than pf keeps a state that has seen one side only (tcp.opening, 30 s).
+    # Each echoed line logged as `idle <seconds>`, `LOST` once it ends.
+    image: docker.io/freebsd/freebsd-notoolchain:15.1
+    command:
+      - /bin/sh
+      - -c
+      - >-
+        until nc -z -w 2 echo 7000; do sleep 1; done;
+        while :; do date +%s; sleep 45; done | nc echo 7000 |
+        while read -r l; do echo "idle $$l"; done;
+        echo LOST; sleep 100000
+    deploy:
+      replicas: 3
+      resources: { limits: { memory: 64M, pids: 64 } }
   dialer:
     # A new connection to echo's VIP every 200 ms, as web asks api in the
     # upgrade drill: `FAIL <seconds> after <n>s rc=<exit> <output>` for each
