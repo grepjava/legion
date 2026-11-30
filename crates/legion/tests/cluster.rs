@@ -652,6 +652,85 @@ fn running(lab: &Lab, service: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
+/// Each failed connection: its unix second and error.
+type Failures = Vec<(u64, String)>;
+
+/// New connections to `addr`, one every 200 ms until stopped, each sending
+/// a line and waiting up to 2 s for its echo: the unix second and error of
+/// each that failed, and how many were made.
+struct Dialer {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<(u64, Failures)>>,
+}
+
+impl Dialer {
+    fn start(addr: String) -> Dialer {
+        use std::io::{Read, Write};
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let (mut n, mut failed) = (0, Vec::new());
+                let sock: std::net::SocketAddr = addr.parse().unwrap();
+                while !stop.load(Ordering::Relaxed) {
+                    n += 1;
+                    let r = (|| -> std::io::Result<()> {
+                        let mut c =
+                            std::net::TcpStream::connect_timeout(&sock, Duration::from_secs(2))?;
+                        c.set_read_timeout(Some(Duration::from_secs(2)))?;
+                        c.write_all(b"hi\n")?;
+                        let mut buf = [0u8; 3];
+                        c.read_exact(&mut buf)?;
+                        if &buf != b"hi\n" {
+                            return Err(std::io::Error::other("wrong echo"));
+                        }
+                        Ok(())
+                    })();
+                    if let Err(e) = r {
+                        failed.push((unix_now(), e.to_string()));
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                (n, failed)
+            })
+        };
+        Dialer {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn finish(mut self) -> (u64, Failures) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.take().unwrap().join().unwrap()
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// What a dialer task logged: how many it dialed (to the last 50) and the
+/// unix second and nc's exit of each that failed.
+fn dialed(lab: &Lab, task: &str) -> (u64, Vec<String>) {
+    let out = lab.legion(&["logs", task, "-n", "conn"], &[]);
+    let log = text(&out.stdout);
+    let n = log
+        .lines()
+        .filter_map(|l| l.strip_prefix("dialed ")?.trim().parse().ok())
+        .max()
+        .unwrap_or(0);
+    let failed = log
+        .lines()
+        .filter_map(|l| l.strip_prefix("FAIL "))
+        .map(str::to_owned)
+        .collect();
+    (n, failed)
+}
+
 /// The echoed seconds a client task logged, and whether its connection
 /// was lost.
 fn client_echoes(lab: &Lab, task: &str) -> (Vec<u64>, bool) {
@@ -693,8 +772,10 @@ fn conn_states(lab: &Lab, when: &str) {
 /// A daemon restarted, as a service restart or an upgrade does, leaves the
 /// connections its pods hold as they were: from this host to each pod's
 /// address, here and on the other nodes, and from pods to a Service's VIP
-/// on each node. Each node is restarted in turn, this one last, with a
-/// line echoed every second on every connection throughout.
+/// on each node; and new connections made throughout, from this host to
+/// each pod and from pods to the VIP, as the upgrade drill's web asks api,
+/// all answer. Each node is restarted in turn, this one last, with a line
+/// echoed every second on every held connection throughout.
 #[test]
 #[ignore = "needs root, the lab's VMs and ZFS on FreeBSD; see the module docs"]
 fn connections_outlive_daemon_restarts() {
@@ -716,7 +797,9 @@ fn connections_outlive_daemon_restarts() {
     let compose = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cluster/echo.yaml");
     lab.ok(&["stack", "deploy", "conn", "-c", compose.to_str().unwrap()]);
     wait("three echoes and three clients", 600, || {
-        running(&lab, "echo").len() == 3 && running(&lab, "client").len() == 3
+        running(&lab, "echo").len() == 3
+            && running(&lab, "client").len() == 3
+            && running(&lab, "dialer").len() == 3
     });
     let echoes = running(&lab, "echo");
     let clients = running(&lab, "client");
@@ -734,22 +817,38 @@ fn connections_outlive_daemon_restarts() {
             )
         })
         .collect();
+    let dialers: Vec<(String, Dialer)> = echoes
+        .iter()
+        .map(|(task, node, ip)| {
+            (
+                format!("n1 => {task} on {node}"),
+                Dialer::start(format!("{ip}:7000")),
+            )
+        })
+        .collect();
+    let pod_dialers = running(&lab, "dialer");
     let from = Instant::now();
     std::thread::sleep(Duration::from_secs(5));
     conn_states(&lab, "before");
+    // Each restart's unix seconds, from the daemon's stop to its node ready.
+    let mut restarts: Vec<(String, u64, u64)> = Vec::new();
 
     step("restart n3, then n2, then n1");
     for i in [1, 0] {
         let name = format!("n{}", i + 2);
+        let at = unix_now();
         lab.restart_vm(i, Role::Manager);
         wait(&format!("{name} back"), 120, || {
             lab.node_state(&name) == "ready"
         });
+        restarts.push((name.clone(), at, unix_now()));
         std::thread::sleep(Duration::from_secs(15));
         conn_states(&lab, &format!("after {name}'s restart"));
     }
+    let at = unix_now();
     lab.restart_host(&[]);
     wait("n1 back", 120, || lab.node_state("n1") == "ready");
+    restarts.push(("n1".into(), at, unix_now()));
     std::thread::sleep(Duration::from_secs(15));
     conn_states(&lab, "after n1's restart");
 
@@ -774,6 +873,27 @@ fn connections_outlive_daemon_restarts() {
         let still = after.iter().any(|(t, _, _)| t == task);
         if lost || !still || gap.is_none_or(|g| g > 10) {
             broken.push(format!("{task} on {node} -> VIP"));
+        }
+    }
+    eprintln!("restarts (unix seconds, stop to ready): {restarts:?}");
+    for (what, d) in dialers {
+        let (n, failed) = d.finish();
+        eprintln!(
+            "{what}: {n} new connections, {} failed: {failed:?}",
+            failed.len()
+        );
+        if !failed.is_empty() {
+            broken.push(what);
+        }
+    }
+    for (task, node, _) in &pod_dialers {
+        let (n, failed) = dialed(&lab, task);
+        eprintln!(
+            "{task} on {node} => echo's VIP: {n}+ new connections, {} failed: {failed:?}",
+            failed.len()
+        );
+        if !failed.is_empty() || n == 0 {
+            broken.push(format!("{task} on {node} => VIP"));
         }
     }
     if !broken.is_empty() {

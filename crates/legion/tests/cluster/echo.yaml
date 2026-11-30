@@ -44,6 +44,25 @@ services:
     deploy:
       replicas: 3
       resources: { limits: { memory: 64M, pids: 64 } }
+  dialer:
+    # A new connection to echo's VIP every 200 ms, as web asks api in the
+    # upgrade drill: `FAIL <seconds> <exit>` for each not echoed within
+    # 2 s, `dialed <n>` every 50.
+    image: docker.io/freebsd/freebsd-notoolchain:15.1
+    command:
+      - /bin/sh
+      - -c
+      - >-
+        n=0;
+        while :; do
+        r=$$(echo hi | nc -N -w 2 echo 7000); rc=$$?;
+        [ "$$r" = hi ] || echo "FAIL $$(date +%s) $$rc";
+        n=$$((n+1)); [ $$((n % 50)) = 0 ] && echo "dialed $$n";
+        sleep 0.2;
+        done
+    deploy:
+      replicas: 3
+      resources: { limits: { memory: 64M, pids: 64 } }
 configs:
   services:
     content: |
