@@ -876,6 +876,15 @@ fn connections_outlive_daemon_restarts() {
         }
     }
     eprintln!("restarts (unix seconds, stop to ready): {restarts:?}");
+    // The VMs' clocks against this host's, to place what their pods log.
+    for (i, vm) in lab.vms.iter().enumerate() {
+        let here = unix_now() as i64;
+        let there: i64 = text(&lab.ssh(vm, "date +%s").stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        eprintln!("n{}'s clock is {} s ahead of n1's", i + 2, there - here);
+    }
     for (what, d) in dialers {
         let (n, failed) = d.finish();
         eprintln!(
@@ -897,6 +906,21 @@ fn connections_outlive_daemon_restarts() {
         }
     }
     if !broken.is_empty() {
+        // What inetd said as it took connections, when one failed.
+        for (task, node, _) in &echoes {
+            let out = lab.legion(&["logs", task, "-n", "conn"], &[]);
+            let log = text(&out.stdout);
+            let odd: Vec<&str> = log
+                .lines()
+                .filter(|l| !l.contains("accept") && !l.contains("connection from"))
+                .collect();
+            eprintln!(
+                "{task} on {node}: {} log lines, {} other than accepting: {:?}",
+                log.lines().count(),
+                odd.len(),
+                odd.iter().rev().take(20).collect::<Vec<_>>()
+            );
+        }
         lab.daemon_logs(&["pf", "state", "anchor", "bridge", "route"], 40);
     }
     assert!(

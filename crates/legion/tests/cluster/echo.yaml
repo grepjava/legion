@@ -46,8 +46,8 @@ services:
       resources: { limits: { memory: 64M, pids: 64 } }
   dialer:
     # A new connection to echo's VIP every 200 ms, as web asks api in the
-    # upgrade drill: `FAIL <seconds> <exit>` for each not echoed within
-    # 2 s, `dialed <n>` every 50.
+    # upgrade drill: `FAIL <seconds> after <n>s rc=<exit> <output>` for each
+    # not echoed within 2 s, `dialed <n>` every 50.
     image: docker.io/freebsd/freebsd-notoolchain:15.1
     command:
       - /bin/sh
@@ -55,8 +55,9 @@ services:
       - >-
         n=0;
         while :; do
-        r=$$(echo hi | nc -N -w 2 echo 7000); rc=$$?;
-        [ "$$r" = hi ] || echo "FAIL $$(date +%s) $$rc";
+        t0=$$(date +%s);
+        r=$$(echo hi | nc -N -w 2 echo 7000 2>&1); rc=$$?;
+        [ "$$r" = hi ] || echo "FAIL $$t0 after $$(( $$(date +%s) - t0 ))s rc=$$rc $$r";
         n=$$((n+1)); [ $$((n % 50)) = 0 ] && echo "dialed $$n";
         sleep 0.2;
         done
