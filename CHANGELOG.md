@@ -292,6 +292,15 @@ members are told their role only on nodes that read it.
 - Each node's load and pools; scrubs, errors seen and Volume promotion from
   their keys.
 
+### Namespaces
+
+- **A Namespace is deleted only when empty**, or with everything in it when
+  asked: `legion delete namespace NS --with-contents` or the console's
+  **Delete with everything in it**. Its workloads go first, its Volumes
+  (their data) last, once nothing holds them; replicas and backups at a
+  target stay. Deleted alone before, its Services ran on without its quota,
+  isolation and allowances.
+
 ### CLI
 
 - **A command piped into another that stops reading** (`legion reach |

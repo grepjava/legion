@@ -15,7 +15,7 @@ In order of priority:
 4. [Console sign-in with host accounts and passkeys](#4-console-sign-in-with-host-accounts-and-passkeys): not now (decided 22 November 2026: the certificate and one-time link suit, as Kubernetes' do)
 5. [Ready-to-deploy applications](#5-ready-to-deploy-applications): built
 6. [Console polish](#6-console-polish): built
-7. [Console gaps found writing its documentation](#7-console-gaps-found-writing-its-documentation): built, but for 5 (a design question)
+7. [Console gaps found writing its documentation](#7-console-gaps-found-writing-its-documentation): built
 
 ## 1. Scheduled Volume snapshots and backups
 
@@ -282,6 +282,7 @@ Web console). These remain:
 documentation says what the console does.
 
 **Built** (30 November 2026): 1 to 4 and 6, each with its siblings and
-tests (CHANGELOG, Web console). Left: 5, deleting a Namespace's contents
-with it, for the user to decide. Of 6, a task's Files tab keeps needing
+tests (CHANGELOG, Web console). 5 settled on 30 November 2026 and built: a
+Namespace holding anything is refused, or deleted with its contents when
+asked (`--with-contents`, Delete with everything in it), Volumes last. Of 6, a task's Files tab keeps needing
 `edit`: the files hold its mounted Secrets, which take `edit` to read.
