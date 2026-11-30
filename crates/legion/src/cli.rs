@@ -1048,7 +1048,10 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
                 .await?
                 .into_inner();
             if with_contents {
-                println!("{kind}/{name} deleted with everything in it (version {})", resp.version);
+                println!(
+                    "{kind}/{name} deleted with everything in it (version {})",
+                    resp.version
+                );
             } else {
                 println!("{kind}/{name} deleted (version {})", resp.version);
             }
@@ -2252,7 +2255,14 @@ async fn stop_stack(
     // Each service tried, as `stack rm` does, the failures said together.
     let mut failed = Vec::new();
     for s in &services {
-        match stop(objects, Some(namespace.clone()), s.metadata.name.clone(), stop_it).await {
+        match stop(
+            objects,
+            Some(namespace.clone()),
+            s.metadata.name.clone(),
+            stop_it,
+        )
+        .await
+        {
             Ok(said) => println!("{said}"),
             Err(e) => failed.push(format!("{}: {e:#}", s.metadata.name)),
         }
@@ -2411,7 +2421,11 @@ async fn delete(objects: &mut Objects, o: &Object) -> anyhow::Result<()> {
 /// What deleting namespace `ns` with its contents takes with it, said by
 /// kind with the names, its Volumes' data last; then the namespace's name
 /// typed, unless `yes` (needed when nothing can be typed).
-async fn confirm_namespace_contents(objects: &mut Objects, ns: &str, yes: bool) -> anyhow::Result<()> {
+async fn confirm_namespace_contents(
+    objects: &mut Objects,
+    ns: &str,
+    yes: bool,
+) -> anyhow::Result<()> {
     use std::io::{BufRead, IsTerminal, Write};
     let mut lines = Vec::new();
     for kind in [
@@ -2447,7 +2461,11 @@ async fn confirm_namespace_contents(objects: &mut Objects, ns: &str, yes: bool) 
         } else {
             ""
         };
-        lines.push(format!("  {} {kind}: {}{note}", names.len(), names.join(", ")));
+        lines.push(format!(
+            "  {} {kind}: {}{note}",
+            names.len(),
+            names.join(", ")
+        ));
     }
     if lines.is_empty() {
         println!("namespace {ns} holds nothing");

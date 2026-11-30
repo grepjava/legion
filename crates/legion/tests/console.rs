@@ -280,7 +280,8 @@ spec: { text: team-b's }
     // --- Phase 1 -------------------------------------------------------
     step("phase 1: the viewer signs in and sees only team-a");
     let mut v = c.sign_in("vera", &vera);
-    let choices = v.eval("[...document.querySelectorAll('label.ns-picker option')].map((o) => o.value)");
+    let choices =
+        v.eval("[...document.querySelectorAll('label.ns-picker option')].map((o) => o.value)");
     assert_eq!(
         choices,
         serde_json::json!(["", "team-a"]),
@@ -434,7 +435,9 @@ spec: { text: team-b's }
     c.page(&mut v, &format!("/k/Task/team-a/{task}"));
     v.shows("Keep a shell open", 30);
     assert_read_only(&mut v, "a Task");
-    let (enabled, why) = v.button("Keep a shell open").expect("a Keep a shell open button");
+    let (enabled, why) = v
+        .button("Keep a shell open")
+        .expect("a Keep a shell open button");
     assert!(!enabled && why.contains("view"), "Keep a shell open: {why}");
     drop(v);
     drop(e);

@@ -425,7 +425,9 @@ fn two_teams_share_a_cluster() {
         "does not allow",
     );
 
-    step("beta's namespace is not deleted while it holds anything; with its contents, all of it goes");
+    step(
+        "beta's namespace is not deleted while it holds anything; with its contents, all of it goes",
+    );
     let keeper = lab.dir.join("keeper.yaml");
     std::fs::write(
         &keeper,
@@ -468,7 +470,10 @@ spec:
     );
     let started = std::time::Instant::now();
     let all = lab
-        .legion_within(900, &["delete", "namespace", "beta", "--with-contents", "--yes"])
+        .legion_within(
+            900,
+            &["delete", "namespace", "beta", "--with-contents", "--yes"],
+        )
         .expect("beta deleted with its contents within 15 min");
     assert!(all.status.success(), "{}", text(&all.stderr));
     eprintln!(
@@ -476,7 +481,14 @@ spec:
         started.elapsed().as_secs(),
         text(&all.stdout).trim()
     );
-    for kind in ["services", "tasks", "volumes", "secrets", "configs", "rolebindings"] {
+    for kind in [
+        "services",
+        "tasks",
+        "volumes",
+        "secrets",
+        "configs",
+        "rolebindings",
+    ] {
         assert!(lab.list(kind, "beta").is_empty(), "{kind} left in beta");
     }
     assert!(
