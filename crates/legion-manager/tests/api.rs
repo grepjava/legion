@@ -371,6 +371,7 @@ async fn single_manager_crud_and_watch() {
             name: "forged".into(),
         }),
         expected_version: None,
+        with_contents: false,
     })
     .await
     .unwrap();
@@ -451,6 +452,7 @@ async fn single_manager_crud_and_watch() {
     api.delete(DeleteRequest {
         r#ref: Some(web_ref.clone()),
         expected_version: None,
+        with_contents: false,
     })
     .await
     .unwrap();
@@ -487,6 +489,7 @@ async fn single_manager_crud_and_watch() {
             name: "api".into(),
         }),
         expected_version: None,
+        with_contents: false,
     })
     .await
     .unwrap();
@@ -1505,6 +1508,7 @@ fn delete_node(name: &str) -> DeleteRequest {
             name: name.into(),
         }),
         expected_version: None,
+        with_contents: false,
     }
 }
 
@@ -1696,6 +1700,7 @@ async fn a_removed_worker_stays_out_until_it_joins_again() {
         .delete(DeleteRequest {
             r#ref: w1(),
             expected_version: Some(u64::MAX),
+            with_contents: false,
         })
         .await
         .unwrap_err();
@@ -1714,6 +1719,7 @@ async fn a_removed_worker_stays_out_until_it_joins_again() {
         .delete(DeleteRequest {
             r#ref: w1(),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .unwrap();
@@ -2270,6 +2276,7 @@ async fn workers_follow_their_work_through_any_manager() {
                 name: "front".into(),
             }),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .unwrap();
@@ -4261,6 +4268,7 @@ async fn a_volume_changed_during_its_delete_is_checked_again() {
                         name,
                     }),
                     expected_version: None,
+                    with_contents: false,
                 })
                 .await
         })
@@ -4319,6 +4327,7 @@ async fn a_volume_in_use_is_not_deleted() {
                         name,
                     }),
                     expected_version: None,
+                    with_contents: false,
                 })
                 .await
         }
@@ -5060,6 +5069,7 @@ async fn a_users_session_ends_when_their_binding_goes() {
         .delete(DeleteRequest {
             r#ref: Some(get("RoleBinding", "shop", "alice")),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .unwrap();
@@ -5228,6 +5238,7 @@ async fn a_removed_manager_leaves_the_membership_and_is_refused() {
             name: name.into(),
         }),
         expected_version: None,
+        with_contents: false,
     };
     let mut objects = first.objects().await;
     objects.delete(node("m3")).await.unwrap();
@@ -5440,6 +5451,7 @@ async fn revocation_holds_through_a_follower() {
         .delete(DeleteRequest {
             r#ref: Some(get("RoleBinding", "shop", "alice")),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .unwrap();
@@ -5447,6 +5459,7 @@ async fn revocation_holds_through_a_follower() {
         .delete(DeleteRequest {
             r#ref: Some(get("Node", "", "w1")),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .unwrap();
@@ -5585,6 +5598,7 @@ async fn changes_and_refusals_are_audited_without_their_contents() {
         .delete(DeleteRequest {
             r#ref: Some(get("Secret", "shop", "db")),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .unwrap();
@@ -6673,6 +6687,7 @@ async fn a_move_says_each_stage_and_refuses_a_cancel_past_its_switch_over() {
                 name: "data".into(),
             }),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .expect_err("deleted in its switch-over");
@@ -7718,6 +7733,7 @@ async fn a_users_event_stream_ends_when_their_binding_goes() {
         .delete(DeleteRequest {
             r#ref: Some(get("RoleBinding", "shop", "alice")),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .unwrap();
@@ -7831,6 +7847,7 @@ async fn a_witness_gone_for_good_is_removed_by_name() {
             name: name.into(),
         }),
         expected_version: None,
+        with_contents: false,
     };
     let mut o = first.objects().await;
     o.delete(remove("w")).await.unwrap();
@@ -7875,4 +7892,93 @@ async fn a_witness_gone_for_good_is_removed_by_name() {
         assert_eq!(err.code(), tonic::Code::NotFound, "{name}: {err}");
     }
     second.stop().await;
+}
+
+/// A Namespace holding anything is not deleted alone (its Services ran on
+/// without its quota and isolation): the refusal says what it holds. With
+/// its contents, everything in it goes, then the Namespace.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_namespace_goes_empty_or_with_what_is_in_it() {
+    let m = Running::start().await;
+    m.cluster().await.init(InitRequest {}).await.unwrap();
+    let mut api = m.objects().await;
+    let put = |kind: &str, namespace: &str, name: &str, spec: serde_json::Value| Object {
+        kind: kind.into(),
+        namespace: namespace.into(),
+        name: name.into(),
+        spec_json: spec.to_string().into_bytes(),
+        ..Default::default()
+    };
+    let ns_ref = |name: &str| ObjectRef {
+        kind: "Namespace".into(),
+        namespace: String::new(),
+        name: name.into(),
+    };
+    for o in [
+        put("Namespace", "", "shop", serde_json::json!({})),
+        put("Namespace", "", "empty", serde_json::json!({})),
+        put("Secret", "shop", "key", serde_json::json!({ "text": "s3cret" })),
+        put("Secret", "shop", "cert", serde_json::json!({ "text": "pem" })),
+        put("Volume", "shop", "data", serde_json::json!({})),
+        put(
+            "Service",
+            "shop",
+            "web",
+            serde_json::json!({ "replicas": 0, "pod": { "containers": [{ "name": "web", "image": "web:1" }] } }),
+        ),
+    ] {
+        eventually(|| {
+            let mut api = api.clone();
+            let o = o.clone();
+            async move { api.apply(apply(o)).await }
+        })
+        .await;
+    }
+
+    let refused = api
+        .delete(DeleteRequest {
+            r#ref: Some(ns_ref("shop")),
+            expected_version: None,
+            with_contents: false,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
+    assert!(
+        refused
+            .message()
+            .contains("holds 1 Service, 2 Secrets and 1 Volume"),
+        "{refused}"
+    );
+    let shop = legion_api::ObjectKey::new(legion_api::Kind::Namespace, "", "shop");
+    assert!(m.store.get(&shop).unwrap().is_some(), "refused, so still there");
+
+    // An empty one goes as before.
+    api.delete(DeleteRequest {
+        r#ref: Some(ns_ref("empty")),
+        expected_version: None,
+        with_contents: false,
+    })
+    .await
+    .unwrap();
+
+    api.delete(DeleteRequest {
+        r#ref: Some(ns_ref("shop")),
+        expected_version: None,
+        with_contents: true,
+    })
+    .await
+    .unwrap();
+    assert!(m.store.get(&shop).unwrap().is_none());
+    for kind in [
+        legion_api::Kind::Service,
+        legion_api::Kind::Secret,
+        legion_api::Kind::Volume,
+    ] {
+        assert!(
+            m.store.list(kind, Some("shop")).unwrap().objects.is_empty(),
+            "{kind:?} left in shop"
+        );
+    }
+    m.stop().await;
 }

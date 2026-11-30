@@ -60,6 +60,8 @@ pub enum OperationKind {
     Restore,
     ReplicaCopy,
     Backup,
+    /// A namespace deleted with what is in it.
+    DeleteNamespace,
 }
 
 impl OperationKind {
@@ -70,6 +72,7 @@ impl OperationKind {
             OperationKind::Restore => "restore",
             OperationKind::ReplicaCopy => "replica-copy",
             OperationKind::Backup => "backup",
+            OperationKind::DeleteNamespace => "delete-namespace",
         }
     }
 }

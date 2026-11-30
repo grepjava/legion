@@ -39,6 +39,7 @@ pub mod images;
 pub mod join;
 pub mod logsearch;
 mod managers;
+mod namespaces;
 pub mod metrics;
 mod migrate;
 mod mirror;

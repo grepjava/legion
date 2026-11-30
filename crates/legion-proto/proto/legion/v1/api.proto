@@ -78,6 +78,9 @@ message ListResponse {
 message DeleteRequest {
   ObjectRef ref = 1;
   optional uint64 expected_version = 2;
+  // A Namespace: with everything in it (it is refused while it holds
+  // anything otherwise). Its workloads go first, its Volumes last.
+  bool with_contents = 3;
 }
 
 message DeleteResponse {

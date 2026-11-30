@@ -393,6 +393,7 @@ async fn apply_to_running_pods() {
                 name: "web".into(),
             }),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .unwrap();
@@ -463,6 +464,7 @@ async fn a_job_runs_to_completion() {
                 name: "backup".into(),
             }),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .unwrap();

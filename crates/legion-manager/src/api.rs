@@ -1549,10 +1549,38 @@ impl ApiService {
         {
             return Ok(Response::new(DeleteResponse { version }));
         }
+        // A Namespace goes empty, or with what is in it when asked: alone,
+        // it left its Services running without its quota and isolation.
+        if key.kind == Kind::Namespace {
+            if req.with_contents {
+                let by = match caller {
+                    Caller::User(name) => name.clone(),
+                    Caller::All => String::new(),
+                };
+                // Run to the end even if the caller goes.
+                let api = self.clone();
+                let name = key.name.clone();
+                let version = tokio::spawn(async move { api.delete_namespace_with_contents(&name, &by).await })
+                    .await
+                    .map_err(internal)??;
+                return Ok(Response::new(DeleteResponse { version }));
+            }
+            let holds = crate::namespaces::contents(&self.store, &key.name)?;
+            if !holds.is_empty() {
+                return Err(crate::namespaces::refusal(&key.name, &holds));
+            }
+        }
+        let version = self.delete_key(&key, req.expected_version).await?;
+        Ok(Response::new(DeleteResponse { version }))
+    }
+
+    /// Deletes `key`, as a delete asked for it: a Volume on the version
+    /// checked free, a Node's removal run to its end. Its new version.
+    async fn delete_key(&self, key: &ObjectKey, expected_version: Option<u64>) -> Result<u64, Status> {
+        let key = key.clone();
         let mut attempts = APPLY_ATTEMPTS;
         let deleted = loop {
-            let mut precondition = req
-                .expected_version
+            let mut precondition = expected_version
                 .map_or(Precondition::None, Precondition::Version);
             // Deleted on the version checked: a node claiming it meanwhile
             // changes the version. The check is then made again, which
@@ -1560,7 +1588,7 @@ impl ApiService {
             // that changing the Volume made untrue.
             if key.kind == Kind::Volume
                 && let Some(checked) = check_volume_delete(&self.store, &key)?
-                && req.expected_version.is_none_or(|v| v == checked)
+                && expected_version.is_none_or(|v| v == checked)
             {
                 precondition = Precondition::Version(checked);
             }
@@ -1571,7 +1599,7 @@ impl ApiService {
                 // writes, it would leave a live node refused.
                 let api = self.clone();
                 let key = key.clone();
-                tokio::spawn(async move { api.remove_node(&key, req.expected_version).await })
+                tokio::spawn(async move { api.remove_node(&key, expected_version).await })
                     .await
                     .map_err(internal)??
             } else {
@@ -1584,13 +1612,13 @@ impl ApiService {
             attempts -= 1;
             let again = matches!(deleted, Outcome::Conflict { .. })
                 && key.kind == Kind::Volume
-                && req.expected_version.is_none();
+                && expected_version.is_none();
             if !again || attempts == 0 {
                 break deleted;
             }
         };
         match deleted {
-            Outcome::Deleted { version } => Ok(Response::new(DeleteResponse { version })),
+            Outcome::Deleted { version } => Ok(version),
             Outcome::NotFound => Err(not_found(&key)),
             Outcome::Conflict { .. } => Err(conflict(
                 &key,
@@ -1598,6 +1626,92 @@ impl ApiService {
             )),
             other => Err(Status::internal(format!("unexpected outcome {other:?}"))),
         }
+    }
+
+    /// Deletes namespace `ns` with what is in it (crate::namespaces): its
+    /// workloads, then what they used, then its Volumes once their tasks
+    /// have gone and their nodes let go of them, then the Namespace. Shown
+    /// as an operation under way; stops at what it could not delete,
+    /// saying what is left.
+    pub(crate) async fn delete_namespace_with_contents(&self, ns: &str, by: &str) -> Result<u64, Status> {
+        use legion_api::activity::{OperationKind, Stage};
+        let holds = crate::namespaces::contents(&self.store, ns)?;
+        let op = self.activity.begin(
+            OperationKind::DeleteNamespace,
+            crate::audit::target("Namespace", "", ns),
+            format!(
+                "namespace {ns} with what is in it: {}",
+                crate::namespaces::summary(&holds)
+            ),
+            Stage::Stopping,
+            by.to_owned(),
+        );
+        let result = self.empty_namespace(ns, &op).await;
+        match &result {
+            Ok(_) => op.finish(Ok(format!(
+                "namespace {ns} deleted with {}",
+                crate::namespaces::summary(&holds)
+            ))),
+            Err(e) => op.finish(Err(e.message().to_owned())),
+        }
+        result
+    }
+
+    async fn empty_namespace(&self, ns: &str, op: &crate::activity::Reported) -> Result<u64, Status> {
+        use crate::namespaces::{ORDER, VOLUMES_WAIT, left, wait_for};
+        use legion_api::activity::Stage;
+        let names = |kind: Kind| -> Result<Vec<String>, Status> {
+            Ok(self
+                .store
+                .list(kind, Some(ns))
+                .map_err(internal)?
+                .objects
+                .into_iter()
+                .map(|o| o.metadata.name)
+                .collect())
+        };
+        let gone = |r: Result<u64, Status>| match r {
+            Ok(_) => Ok(()),
+            Err(e) if e.code() == tonic::Code::NotFound => Ok(()),
+            Err(e) => Err(e),
+        };
+        // What runs and what it used; its Volumes once nothing uses them.
+        for kind in ORDER.into_iter().filter(|k| *k != Kind::Volume) {
+            if kind == Kind::Route {
+                op.enter(Stage::Cleanup);
+            }
+            for name in names(kind)? {
+                gone(self.delete_key(&ObjectKey::new(kind, ns, &name), None).await)?;
+            }
+        }
+        let until = tokio::time::Instant::now() + VOLUMES_WAIT;
+        loop {
+            let mut waiting = None;
+            for name in names(Kind::Volume)? {
+                match self.delete_key(&ObjectKey::new(Kind::Volume, ns, &name), None).await {
+                    Ok(_) => {}
+                    Err(e) if e.code() == tonic::Code::NotFound => {}
+                    Err(e) if wait_for(&e) => waiting = Some(e),
+                    Err(e) => return Err(e),
+                }
+            }
+            let still = left(&self.store, ns)?;
+            if still.is_empty() {
+                break;
+            }
+            if tokio::time::Instant::now() >= until {
+                let what: Vec<String> = still.iter().map(|(k, n)| format!("{n} {}", k.as_str())).collect();
+                return Err(Status::deadline_exceeded(format!(
+                    "namespace {ns} still holds {} after {} min{}: delete again once they are gone",
+                    what.join(", "),
+                    VOLUMES_WAIT.as_secs() / 60,
+                    waiting.map(|e| format!(" ({})", e.message())).unwrap_or_default()
+                )));
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        self.delete_key(&ObjectKey::new(Kind::Namespace, CLUSTER_SCOPE, ns), None)
+            .await
     }
 }
 

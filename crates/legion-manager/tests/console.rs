@@ -2117,6 +2117,7 @@ async fn the_console_signs_in_with_an_identity_provider() {
                 name: "shop-team".into(),
             }),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .unwrap();

@@ -671,6 +671,7 @@ async fn what_changes_during_an_order_is_not_written_over() {
                 name: "blog".into(),
             }),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .unwrap();
@@ -732,6 +733,7 @@ async fn a_route_changed_as_its_certificate_is_written_gets_none() {
                     name: "blog".into(),
                 }),
                 expected_version: None,
+                with_contents: false,
             })
             .await
             .unwrap();

@@ -392,6 +392,7 @@ pub async fn create_user(
                     .delete(pb::DeleteRequest {
                         r#ref: Some((&wanted.key()).into()),
                         expected_version: None,
+                        with_contents: false,
                     })
                     .await
                     .map(drop),

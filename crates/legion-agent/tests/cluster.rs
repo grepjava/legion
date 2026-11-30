@@ -1105,6 +1105,7 @@ async fn a_volume_lost_with_its_node_is_restored_into() {
                 name: from.clone(),
             }),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .unwrap();
@@ -1238,6 +1239,7 @@ spec:
                     name: name.into(),
                 }),
                 expected_version: None,
+                with_contents: false,
             })
             .await
     };
@@ -1336,6 +1338,7 @@ async fn a_replicated_volume_carries_on_when_its_node_is_removed() {
                 name: from.clone(),
             }),
             expected_version: None,
+            with_contents: false,
         })
         .await
         .unwrap();

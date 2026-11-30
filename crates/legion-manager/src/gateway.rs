@@ -2444,6 +2444,9 @@ async fn apply(
 struct DeleteQuery {
     /// Only at this version.
     version: Option<u64>,
+    /// A Namespace with everything in it.
+    #[serde(default)]
+    contents: bool,
 }
 
 async fn delete_object(
@@ -2462,6 +2465,7 @@ async fn delete_object(
                 name,
             }),
             expected_version: q.version,
+            with_contents: q.contents,
         })
         .await?
         .into_inner();
