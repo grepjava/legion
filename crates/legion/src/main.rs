@@ -1360,6 +1360,22 @@ fn main() -> anyhow::Result<()> {
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
             let args = Args::parse();
+            // A command read by another (`legion reach | head`) stops
+            // quietly once that one stops reading, as Unix tools do: Rust
+            // ignores SIGPIPE, so each print after panicked ("failed
+            // printing to stdout: Broken pipe"). Not the long-running
+            // ones, which write to sockets a peer may close at any time.
+            if !matches!(
+                args.command,
+                Command::Daemon { .. } | Command::Join { .. } | Command::NodeResolver { .. }
+            ) {
+                // SAFETY: setting a signal's disposition to its default,
+                // before any other thread is started.
+                #[cfg(unix)]
+                unsafe {
+                    libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+                }
+            }
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?

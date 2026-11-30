@@ -292,6 +292,12 @@ members are told their role only on nodes that read it.
 - Each node's load and pools; scrubs, errors seen and Volume promotion from
   their keys.
 
+### CLI
+
+- **A command piped into another that stops reading** (`legion reach |
+  head`) ends quietly, as Unix tools do; it panicked with "failed printing
+  to stdout: Broken pipe".
+
 ### Web console
 
 - **Documentation, built in**: a Help section (side bar, the top bar's book,
