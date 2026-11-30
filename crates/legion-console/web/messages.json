@@ -254,7 +254,11 @@
   "Delete Service {name}? Its tasks are stopped and removed.": "",
   "Delete Volume {name}? Its data is destroyed.": "",
   "Delete backup target {name}? Volumes backed up to it stop being backed up; what it holds stays.": "",
+  "Delete everything": "",
+  "Delete namespace {name} with everything in it? {what}. Its workloads go first, its Volumes last; replicas and backups at a target stay.": "",
+  "Delete namespace {name}? It holds nothing.": "",
   "Delete snapshot @{snapshot} from {name}?": "",
+  "Delete with everything in it": "",
   "Delete {label}?": "",
   "Delete {label}? {consequence}": "",
   "Delete {n} {kinds}: {names}?": "",
@@ -446,6 +450,7 @@
   "Issuing:": "",
   "It carries on, but slowly, by hand, or only for some clients.": "",
   "It changed meanwhile: review the change again.": "",
+  "It is deleted only if it holds nothing: otherwise it is refused, saying what it holds. Delete with everything in it takes that too.": "",
   "It is now the cluster's only manager.": "",
   "It leaves the cluster: its tasks are placed elsewhere, and it has to join again to come back.": "",
   "It makes no more runs.": "",
@@ -460,7 +465,6 @@
   "Its data is on {driver} storage, as available as what serves it: nothing to set here.": "",
   "Its data is on {driver} storage, not on a node: there is nothing to move.": "",
   "Its data is on {driver} storage: snapshot, back it up and restore it where it is kept.": "",
-  "Its isolation, quota and what its pods may do go back to the defaults. What is in it stays: delete that first if it should go.": "",
   "Its node is down: the Volume can carry on from this copy now.": "",
   "Its node, {node}, is {state}: only a Volume whose node is down is handed over": "",
   "Its old copy is still on {nodes}: the leader drops it.": "",
@@ -594,6 +598,7 @@
   "Name": "",
   "Name the bucket in the host (bucket.endpoint), for services that take no other": "",
   "Namespace": "",
+  "Namespace {name} deleted with everything in it": "",
   "Namespace {ns} and the cluster.": "",
   "Namespaces": "",
   "Narrow the lines found": "",
@@ -1624,6 +1629,7 @@
     "one": "",
     "other": ""
   },
+  "{n} Volumes, their data destroyed: {names}": "",
   "{n} alerts now, some critical.": {
     "one": "",
     "other": ""
@@ -1750,6 +1756,7 @@
     "other": ""
   },
   "{n} {kinds} deleted": "",
+  "{n} {kinds}: {names}": "",
   "{ok} succeeded, {bad} failed, {active} running": "",
   "{path} already calls Legion’s anchors: pf has not loaded it yet. The fix loads it and has pf start at boot.": "",
   "{path} as it would be": "",

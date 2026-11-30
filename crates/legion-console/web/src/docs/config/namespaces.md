@@ -118,12 +118,26 @@ A tighter quota or security setting holds for what comes next. The **Quota** vie
 
 ### How to delete a namespace
 
+A namespace is deleted only when it holds nothing. Holding anything, **Delete** is refused with what it holds, for example `namespace shop holds 3 Services, 2 Volumes and 1 Secret`: deleted alone, its Services would run on without its quota, isolation and allowances.
+
+An empty namespace:
+
 1. Open its page and select **Delete**.
-2. The confirmation says `Its isolation, quota and what its pods may do go back to the defaults. What is in it stays: delete that first if it should go.` Type the namespace's name to go on.
+2. Type the namespace's name to go on.
 
-To delete several, choose their rows in the list and select **Delete**; the confirmation asks for their names typed.
+A namespace with everything in it:
 
-> **Important:** Deleting cannot be undone. Check what the namespace holds first: choose it in the namespace picker and look at its Services and Volumes.
+1. Open its page and select **Delete with everything in it**.
+2. The confirmation lists what goes, by kind with the names, and says which Volumes' data is destroyed. Type the namespace's name and choose **Delete everything**.
+3. Legion deletes its CronJobs, Jobs and Services first, so nothing uses its data any more; then its Routes, NetworkPolicies, Builds, Configs, Secrets and RoleBindings; then its Volumes, once their tasks have gone and their nodes have let go of them; then the namespace. It shows under way in the workbench's **Activity**, and the page waits for it: a minute or two with running tasks.
+
+If something cannot be deleted (a Volume still held after ten minutes), it stops and says what is left; select it again once that is dealt with. Volume replicas and backups already sent to a backup target stay.
+
+With the CLI: `legion delete namespace shop --with-contents` lists what goes and asks for the name typed (`--yes` to skip).
+
+To delete several empty namespaces, choose their rows in the list and select **Delete**; the confirmation asks for their names typed.
+
+> **Important:** Deleting cannot be undone. A Volume's data goes with it, unless it was backed up or replicated elsewhere.
 
 ### How to add a label or a note
 

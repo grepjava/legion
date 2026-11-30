@@ -5,7 +5,7 @@
   // only look, the buttons are there, disabled, with the reason.
   import { goto } from '$app/navigation';
   import { api, followStatus, removal, type LObject } from './api.ts';
-  import { scaling } from '#lib/kinds.ts';
+  import { plural, scaling } from '#lib/kinds.ts';
   import { cannotWrite } from './session.svelte.ts';
   import { t } from './i18n.svelte.ts';
   import { ask } from './confirm.svelte.ts';
@@ -122,8 +122,44 @@
     CronJob: t('It makes no more runs.'),
     Node: t('It leaves the cluster: its tasks are placed elsewhere, and it has to join again to come back.'),
     Volume: t('Its data is destroyed. The API refuses while a task uses it.'),
-    Namespace: t('Its isolation, quota and what its pods may do go back to the defaults. What is in it stays: delete that first if it should go.')
+    Namespace: t('It is deleted only if it holds nothing: otherwise it is refused, saying what it holds. Delete with everything in it takes that too.')
   });
+
+  // A namespace's kinds in the order they go with it: what runs first, its
+  // Volumes' data last (crates/legion-manager/src/namespaces.rs ORDER).
+  const CONTENTS = ['CronJob', 'Job', 'Service', 'Route', 'NetworkPolicy', 'Build', 'Config', 'Secret', 'RoleBinding', 'Volume'];
+
+  /** Deletes a namespace with everything in it, once what goes has been
+   * said and its name typed. */
+  async function removeWithContents() {
+    let held: string[] = [];
+    try {
+      const lists = await Promise.all(CONTENTS.map((k) => api.list(k, name).then((r) => [k, r.objects] as const)));
+      held = lists
+        .filter(([, objects]) => objects.length)
+        .map(([k, objects]) => {
+          const names = objects.map((o) => o.metadata.name).sort().join(', ');
+          return k === 'Volume'
+            ? t('{n} Volumes, their data destroyed: {names}', { n: objects.length, names })
+            : t('{n} {kinds}: {names}', { n: objects.length, kinds: plural(k), names });
+        });
+    } catch (e) {
+      toast((e as Error).message, true);
+      return;
+    }
+    const message = held.length
+      ? t('Delete namespace {name} with everything in it? {what}. Its workloads go first, its Volumes last; replicas and backups at a target stay.', {
+          name,
+          what: held.join('; ')
+        })
+      : t('Delete namespace {name}? It holds nothing.', { name });
+    if (!(await ask(message, { action: t('Delete everything'), danger: true, typed: name }))) return;
+    await act(async () => {
+      await api.removeNamespaceWithContents(name);
+      await goto('/k/Namespace');
+      return t('Namespace {name} deleted with everything in it', { name });
+    });
+  }
 
   async function remove() {
     const consequence = consequences()[kind];
@@ -323,6 +359,11 @@
   {/if}
 
   <button class="danger" disabled={!!why || busy} title={why ?? ''} onclick={remove}><Ico icon={Trash2} size={14} />{t('Delete')}</button>
+  {#if kind === 'Namespace'}
+    <button class="danger" disabled={!!why || busy} title={why ?? ''} onclick={removeWithContents}
+      ><Ico icon={Trash2} size={14} />{t('Delete with everything in it')}</button
+    >
+  {/if}
 </div>
 {#if why}<p class="muted">{t('Read only: {why}.', { why })}</p>{/if}
 {#if error}<p class="error" role="alert">{error}</p>{/if}

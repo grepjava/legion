@@ -132,6 +132,10 @@ export const api = {
       'DELETE',
       `/api/objects/${path(kind, namespace, name)}${version === undefined ? '' : `?version=${version}`}`
     ),
+  /** A namespace with everything in it: its workloads first, its Volumes
+   * last; answered once it has all gone, which can take minutes. */
+  removeNamespaceWithContents: (name: string) =>
+    call<{ version: number }>('DELETE', `/api/objects/${path('Namespace', '', name)}?contents=true`),
   set: (kind: string, namespace: string, name: string, field: string, value: unknown) =>
     call<{ key: string; changed: boolean }>('POST', '/api/set', {
       kind,
@@ -1462,7 +1466,7 @@ export interface DryRun {
 /** A long operation (`legion activity`, legion_api::activity). */
 export interface Operation {
   id: string;
-  kind: 'drain' | 'move' | 'restore' | 'replica-copy' | 'backup';
+  kind: 'drain' | 'move' | 'restore' | 'replica-copy' | 'backup' | 'delete-namespace';
   target: { kind?: string; namespace?: string; name?: string };
   what: string;
   /** Who asked: for the cluster admin only. */

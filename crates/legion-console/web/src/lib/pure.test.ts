@@ -195,3 +195,19 @@ describe('a confirmation typed', () => {
     expect(typedMatches('2', 'web-0 db-1')).toBe(false);
   });
 });
+
+describe("a namespace's contents", () => {
+  it('go in the order the managers delete them, every namespaced kind', async () => {
+    const rust = Object.values(
+      import.meta.glob<string>('../../../../legion-manager/src/namespaces.rs', { query: '?raw', import: 'default', eager: true })
+    )[0];
+    const order = /pub\(crate\) const ORDER: \[Kind; \d+\] = \[([^\]]*)\]/.exec(rust)?.[1] ?? '';
+    const kinds = [...order.matchAll(/Kind::(\w+)/g)].map((m) => m[1]);
+    const svelte = Object.values(
+      import.meta.glob<string>('./Actions.svelte', { query: '?raw', import: 'default', eager: true })
+    )[0];
+    const listed = /const CONTENTS = \[([^\]]*)\]/.exec(svelte)?.[1] ?? '';
+    expect(kinds.length).toBeGreaterThan(0);
+    expect([...listed.matchAll(/'(\w+)'/g)].map((m) => m[1])).toEqual(kinds);
+  });
+});
