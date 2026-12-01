@@ -44,6 +44,31 @@ const H = {
 };
 "#;
 
+/// For each script a page error names, the script fetched again here with
+/// curl, its size and the line count: a script the browser got cut short
+/// ("Unexpected end of input") is told apart from one served so.
+fn fetched_again(errors: &[String]) -> String {
+    let mut out = String::new();
+    for e in errors {
+        // `(at https://host:port/path:line:column)`: the URL is the first
+        // three parts.
+        let Some((_, at)) = e.rsplit_once("(at ") else {
+            continue;
+        };
+        let url = at.split(':').take(3).collect::<Vec<_>>().join(":");
+        if !url.starts_with("https://") {
+            continue;
+        }
+        let got = Command::new("/bin/sh")
+            .args(["-c", &format!("curl -sk '{url}' | wc -cl")])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_else(|e| e.to_string());
+        out.push_str(&format!("\nfetched again: {url}: lines and bytes {got}"));
+    }
+    out
+}
+
 pub struct Browser {
     child: Child,
     to: File,
@@ -298,8 +323,9 @@ impl Browser {
             if Instant::now() > deadline {
                 let text = self.text();
                 panic!(
-                    "{what} within {secs} s; the page shows:\n{text}\npage errors: {:?}",
-                    self.errors
+                    "{what} within {secs} s; the page shows:\n{text}\npage errors: {:?}{}",
+                    self.errors,
+                    fetched_again(&self.errors)
                 );
             }
             std::thread::sleep(Duration::from_millis(100));
