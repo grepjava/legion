@@ -306,6 +306,10 @@ members are told their role only on nodes that read it.
 - **A command piped into another that stops reading** (`legion reach |
   head`) ends quietly, as Unix tools do; it panicked with "failed printing
   to stdout: Broken pipe".
+- **`legion node drain --wait` outlasts a slow election**: it keeps asking
+  while the managers are unavailable, until its `--timeout` if one is
+  given (exit 2, saying the managers were unavailable). It gave up after
+  30 s, so an election slow under load ended the wait with an error.
 
 ### Web console
 

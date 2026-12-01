@@ -142,11 +142,9 @@ async fn wait_for_drain(
     let name = r#ref.name.clone();
     let mut last: Option<DrainStatus> = None;
     loop {
-        let o = Object::try_from(objects.get(r#ref.clone()).await?.into_inner())
-            .map_err(|e| anyhow::anyhow!("node {name}: {e}"))?;
-        let spec: NodeSpec =
-            legion_api::parse(&o.spec).map_err(|e| anyhow::anyhow!("node {name}: {e}"))?;
-        let status: NodeStatus = serde_json::from_value(o.status).unwrap_or_default();
+        // Managers unavailable longer than a single call retries (an
+        // election slow under load): asked again until the deadline, as a
+        // waiter's whole point is to outlast what happens meanwhile.
         let done = |code: i32, drain: &Option<DrainStatus>| -> anyhow::Result<i32> {
             if json {
                 let mut v = serde_json::to_value(drain)?;
@@ -157,6 +155,28 @@ async fn wait_for_drain(
             }
             Ok(code)
         };
+        let past = || deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
+        let o = match objects.get(r#ref.clone()).await {
+            Ok(o) => o.into_inner(),
+            Err(s) if s.code() == tonic::Code::Unavailable && past() => {
+                if !json {
+                    eprintln!(
+                        "node {name}: timed out waiting for the drain, the managers unavailable: {}",
+                        s.message()
+                    );
+                }
+                return done(2, &last);
+            }
+            Err(s) if s.code() == tonic::Code::Unavailable => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            Err(s) => return Err(s.into()),
+        };
+        let o = Object::try_from(o).map_err(|e| anyhow::anyhow!("node {name}: {e}"))?;
+        let spec: NodeSpec =
+            legion_api::parse(&o.spec).map_err(|e| anyhow::anyhow!("node {name}: {e}"))?;
+        let status: NodeStatus = serde_json::from_value(o.status).unwrap_or_default();
         if spec.availability != Availability::Drain {
             if !json {
                 eprintln!("node {name} is no longer draining");
@@ -175,7 +195,7 @@ async fn wait_for_drain(
         {
             return done(0, &last);
         }
-        if deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
+        if past() {
             if !json {
                 eprintln!("node {name}: timed out waiting for the drain");
             }
