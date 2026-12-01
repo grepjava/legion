@@ -1320,6 +1320,9 @@ fn a_local_image_goes_from_build_to_recovery() {
         "recovered: what {a} held cleared, the Volume restored onto {b}"
     ));
     lab.ok(&["delete", "service", "keep", "-n", "handoff"]);
+    // Removing a node still up is refused, as its Volumes would go with it:
+    // first its heartbeats missed, as an operator sees it down.
+    wait(&format!("{a} down"), 180, || lab.node_state(&a) == "down");
     lab.ok(&["delete", "node", &a]);
     wait("data-keep-0 deleted", 120, || {
         let out = lab.legion(&["delete", "volume", "data-keep-0", "-n", "handoff"], &[]);

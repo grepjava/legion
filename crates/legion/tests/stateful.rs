@@ -784,6 +784,12 @@ fn postgres_is_restored_onto_replacement_hosts() {
     let manager_at = t0.elapsed();
 
     step("the lost hosts removed: their Volumes are lost with them, nothing starts on empty data");
+    // The backup has them ready: down once their heartbeats are missed, as
+    // an operator sees them before removing them. Removing a node still up
+    // is refused, as its Volumes would go with it.
+    wait("the lost hosts down", 180, || {
+        lab.node_state("n2") == "down" && lab.node_state("n3") == "down"
+    });
     lab.ok(&["delete", "node", "n2"]);
     lab.ok(&["delete", "node", "n3"]);
     let lost = |v: &str| {
