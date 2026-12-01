@@ -178,11 +178,21 @@ fn a_pool_losing_a_device_is_degraded_on_its_node_within_30_s() {
         legion(&lab, &["status"]).status.success()
     });
     ok(&lab, &["init"]);
-    let nodes: Value = serde_json::from_str(&ok(&lab, &["list", "nodes", "-o", "json"])).unwrap();
-    let node = match &nodes {
-        Value::Array(v) => v[0]["metadata"]["name"].as_str().unwrap().to_owned(),
-        one => one["metadata"]["name"].as_str().unwrap().to_owned(),
-    };
+    // The host's node, once it has registered: `init` returns before it has.
+    let mut node = String::new();
+    wait("this host's node", 120, || {
+        let nodes: Value =
+            serde_json::from_str(&ok(&lab, &["list", "nodes", "-o", "json"])).unwrap();
+        let first = match &nodes {
+            Value::Array(v) => v.first(),
+            one => Some(one),
+        };
+        node = first
+            .and_then(|n| n["metadata"]["name"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        !node.is_empty()
+    });
 
     // Read with its host: healthy, nothing raised.
     wait("the pool in the node's status", 60, || {
