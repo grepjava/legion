@@ -313,6 +313,10 @@ members are told their role only on nodes that read it.
 
 ### Web console
 
+- **A dropped request is asked again**: what a page reads (any GET) is
+  sent again after half a second and a second when the connection drops or
+  the network changes, so a blip no longer leaves a page saying "Failed to
+  fetch". Changes are still sent once, as one may have gone through.
 - **Documentation, built in**: a Help section (side bar, the top bar's book,
   F1 or `g h`) with a topic for every page, kind and concept: contents down
   the left, what is on the page to the right, related and next topics, and

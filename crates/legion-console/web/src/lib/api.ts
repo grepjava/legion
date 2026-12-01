@@ -76,16 +76,45 @@ export function setToken(token: string) {
   csrf = token;
 }
 
+/** How long to wait before asking again, after each failed try of a read. */
+export const READ_RETRIES = [500, 1000];
+
+/**
+ * `send` tried again after each of `waits` (ms) while it fails without an
+ * answer (the connection dropped, a network change): a read is safe to
+ * repeat, so a blip does not leave a page saying "Failed to fetch". A
+ * change (`retry` false) is sent once, as it may have gone through.
+ */
+export async function sendRetrying(
+  send: () => Promise<Response>,
+  retry: boolean,
+  waits: number[] = READ_RETRIES,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))
+): Promise<Response> {
+  for (const wait of retry ? waits : []) {
+    try {
+      return await send();
+    } catch {
+      await sleep(wait);
+    }
+  }
+  return send();
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (method !== 'GET' && csrf) headers['x-legion-csrf'] = csrf;
-  const res = await fetch(path, {
-    method,
-    credentials: 'same-origin',
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body)
-  });
+  const res = await sendRetrying(
+    () =>
+      fetch(path, {
+        method,
+        credentials: 'same-origin',
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body)
+      }),
+    method === 'GET'
+  );
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) onSignedOut();
@@ -1408,7 +1437,10 @@ export function setConsoleSettings(s: ConsoleSettings): Promise<ConsoleSettings>
  * only if it lists this one back: signed in there, not, or no answer. */
 export async function meIn(peer: Peer): Promise<Me | 'signed-out' | string> {
   try {
-    const res = await fetch(new URL('/api/me', peer.url), { credentials: 'include' });
+    const res = await sendRetrying(
+      () => fetch(new URL('/api/me', peer.url), { credentials: 'include' }),
+      true
+    );
     if (res.status === 401) return 'signed-out';
     if (!res.ok) return t('it answered {status}', { status: res.status });
     return (await res.json()) as Me;
