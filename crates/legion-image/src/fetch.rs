@@ -17,7 +17,11 @@ pub async fn get(url: &str) -> Result<Vec<u8>, String> {
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| format!("making the HTTP client: {e}"))?;
-    let r = http.get(url).send().await.map_err(|e| format!("{url}: {e}"))?;
+    let r = http
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("{url}: {e}"))?;
     if !r.status().is_success() {
         return Err(format!("{url}: {}", r.status()));
     }

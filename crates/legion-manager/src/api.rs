@@ -1560,7 +1560,10 @@ impl ApiService {
                 // Run to the end even if the caller goes.
                 let api = self.clone();
                 let name = key.name.clone();
-                let version = tokio::spawn(async move { api.delete_namespace_with_contents(&name, &by).await })
+                let version =
+                    tokio::spawn(
+                        async move { api.delete_namespace_with_contents(&name, &by).await },
+                    )
                     .await
                     .map_err(internal)??;
                 return Ok(Response::new(DeleteResponse { version }));
@@ -1576,12 +1579,16 @@ impl ApiService {
 
     /// Deletes `key`, as a delete asked for it: a Volume on the version
     /// checked free, a Node's removal run to its end. Its new version.
-    async fn delete_key(&self, key: &ObjectKey, expected_version: Option<u64>) -> Result<u64, Status> {
+    async fn delete_key(
+        &self,
+        key: &ObjectKey,
+        expected_version: Option<u64>,
+    ) -> Result<u64, Status> {
         let key = key.clone();
         let mut attempts = APPLY_ATTEMPTS;
         let deleted = loop {
-            let mut precondition = expected_version
-                .map_or(Precondition::None, Precondition::Version);
+            let mut precondition =
+                expected_version.map_or(Precondition::None, Precondition::Version);
             // Deleted on the version checked: a node claiming it meanwhile
             // changes the version. The check is then made again, which
             // refuses it, as a caller who named no version asked for nothing
@@ -1633,7 +1640,11 @@ impl ApiService {
     /// have gone and their nodes let go of them, then the Namespace. Shown
     /// as an operation under way; stops at what it could not delete,
     /// saying what is left.
-    pub(crate) async fn delete_namespace_with_contents(&self, ns: &str, by: &str) -> Result<u64, Status> {
+    pub(crate) async fn delete_namespace_with_contents(
+        &self,
+        ns: &str,
+        by: &str,
+    ) -> Result<u64, Status> {
         use legion_api::activity::{OperationKind, Stage};
         let holds = crate::namespaces::contents(&self.store, ns)?;
         let op = self.activity.begin(
@@ -1657,7 +1668,11 @@ impl ApiService {
         result
     }
 
-    async fn empty_namespace(&self, ns: &str, op: &crate::activity::Reported) -> Result<u64, Status> {
+    async fn empty_namespace(
+        &self,
+        ns: &str,
+        op: &crate::activity::Reported,
+    ) -> Result<u64, Status> {
         use crate::namespaces::{ORDER, VOLUMES_WAIT, left, wait_for};
         use legion_api::activity::Stage;
         let names = |kind: Kind| -> Result<Vec<String>, Status> {
@@ -1681,14 +1696,20 @@ impl ApiService {
                 op.enter(Stage::Cleanup);
             }
             for name in names(kind)? {
-                gone(self.delete_key(&ObjectKey::new(kind, ns, &name), None).await)?;
+                gone(
+                    self.delete_key(&ObjectKey::new(kind, ns, &name), None)
+                        .await,
+                )?;
             }
         }
         let until = tokio::time::Instant::now() + VOLUMES_WAIT;
         loop {
             let mut waiting = None;
             for name in names(Kind::Volume)? {
-                match self.delete_key(&ObjectKey::new(Kind::Volume, ns, &name), None).await {
+                match self
+                    .delete_key(&ObjectKey::new(Kind::Volume, ns, &name), None)
+                    .await
+                {
                     Ok(_) => {}
                     Err(e) if e.code() == tonic::Code::NotFound => {}
                     Err(e) if wait_for(&e) => waiting = Some(e),
@@ -1700,12 +1721,17 @@ impl ApiService {
                 break;
             }
             if tokio::time::Instant::now() >= until {
-                let what: Vec<String> = still.iter().map(|(k, n)| format!("{n} {}", k.as_str())).collect();
+                let what: Vec<String> = still
+                    .iter()
+                    .map(|(k, n)| format!("{n} {}", k.as_str()))
+                    .collect();
                 return Err(Status::deadline_exceeded(format!(
                     "namespace {ns} still holds {} after {} min{}: delete again once they are gone",
                     what.join(", "),
                     VOLUMES_WAIT.as_secs() / 60,
-                    waiting.map(|e| format!(" ({})", e.message())).unwrap_or_default()
+                    waiting
+                        .map(|e| format!(" ({})", e.message()))
+                        .unwrap_or_default()
                 )));
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;

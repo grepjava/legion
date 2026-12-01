@@ -107,7 +107,11 @@ pub trait Runtime: Send + Sync + 'static {
     /// (otherwise empty), before it is started.
     fn set_input(&self, id: &str, input: &[u8]) -> impl Future<Output = Result<()>> + Send {
         let _ = (id, input);
-        async { Err(Error::Failed("this runtime gives a container no input".into())) }
+        async {
+            Err(Error::Failed(
+                "this runtime gives a container no input".into(),
+            ))
+        }
     }
     /// Starts a command in a running container with its output streamed
     /// and, with `stdin`, its input from the caller.

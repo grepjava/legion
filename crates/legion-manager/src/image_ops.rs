@@ -990,16 +990,17 @@ mod tests {
     #[test]
     fn every_image_operation_the_console_sends_is_one_the_gateway_takes() {
         let api = include_str!("../../legion-console/web/src/lib/api.ts");
-        let at = api.find("nodeImageOp: (body: {").expect("api.ts has nodeImageOp");
+        let at = api
+            .find("nodeImageOp: (body: {")
+            .expect("api.ts has nodeImageOp");
         let line = api[at..].lines().nth(1).expect("its op line");
-        let sent: Vec<&str> = line
-            .split('\'')
-            .skip(1)
-            .step_by(2)
-            .collect();
+        let sent: Vec<&str> = line.split('\'').skip(1).step_by(2).collect();
         assert!(!sent.is_empty(), "no operations read from {line:?}");
         for op in sent {
-            assert!(CHANGES.contains(&op), "the console sends {op:?}, which the gateway refuses");
+            assert!(
+                CHANGES.contains(&op),
+                "the console sends {op:?}, which the gateway refuses"
+            );
         }
     }
 

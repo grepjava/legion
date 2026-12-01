@@ -666,22 +666,20 @@ mod tests {
     #[tokio::test]
     async fn queries_past_the_bound_are_dropped() {
         let up = upstream().await;
-        let serving = |udp_queries, tcp_connections| {
-            async move {
-                let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-                let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let addrs = (udp.local_addr().unwrap(), tcp.local_addr().unwrap());
-                let (tx, rx) = watch::channel(Arc::new(zone()));
-                tokio::spawn(serve_within(
-                    udp,
-                    tcp,
-                    rx,
-                    vec![up],
-                    udp_queries,
-                    tcp_connections,
-                ));
-                (addrs, tx)
-            }
+        let serving = |udp_queries, tcp_connections| async move {
+            let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addrs = (udp.local_addr().unwrap(), tcp.local_addr().unwrap());
+            let (tx, rx) = watch::channel(Arc::new(zone()));
+            tokio::spawn(serve_within(
+                udp,
+                tcp,
+                rx,
+                vec![up],
+                udp_queries,
+                tcp_connections,
+            ));
+            (addrs, tx)
         };
         let asked = async |at: SocketAddr| {
             let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();

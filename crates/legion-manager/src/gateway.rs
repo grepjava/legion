@@ -1845,7 +1845,10 @@ async fn reach(
             serde_json::json!({ "from": e.from, "from_job": e.from_job, "to": e.to, "all_ports": e.all_ports, "ports": ports })
         })
         .collect();
-    Ok(Json(serde_json::json!({ "services": r.services, "jobs": r.jobs, "edges": edges })).into_response())
+    Ok(
+        Json(serde_json::json!({ "services": r.services, "jobs": r.jobs, "edges": edges }))
+            .into_response(),
+    )
 }
 
 /// `legion connections`: the connections a namespace's tasks open or

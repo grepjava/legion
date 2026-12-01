@@ -101,13 +101,21 @@ fn first_word(statement: &str) -> &str {
 
 /// Whether a statement is a filter rule, before which translation must go.
 fn is_filter(statement: &str) -> bool {
-    matches!(first_word(statement), "pass" | "block" | "anchor" | "antispoof" | "match")
+    matches!(
+        first_word(statement),
+        "pass" | "block" | "anchor" | "antispoof" | "match"
+    )
 }
 
 /// Which tool says it writes the file, from its comments: a file it
 /// writes again would lose lines added by hand.
 fn owner(text: &str) -> Option<&'static str> {
-    let head: String = text.lines().take(10).collect::<Vec<_>>().join("\n").to_lowercase();
+    let head: String = text
+        .lines()
+        .take(10)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_lowercase();
     if head.contains("sylve") && (head.contains("generated") || head.contains("don't edit")) {
         Some("Sylve")
     } else if head.contains("automatically generated")
@@ -148,7 +156,11 @@ pub fn plan(current: Option<&str>, sets: &[Hooks]) -> Plan {
             .filter(|l| !l.starts_with('#'))
             .map(str::to_owned)
             .collect();
-        return Plan::Change { new, added, note: None };
+        return Plan::Change {
+            new,
+            added,
+            note: None,
+        };
     }
     let mut translation: Vec<&str> = Vec::new();
     let mut filter: Vec<&str> = Vec::new();
@@ -164,7 +176,11 @@ pub fn plan(current: Option<&str>, sets: &[Hooks]) -> Plan {
     if translation.is_empty() && filter.is_empty() {
         return Plan::Nothing;
     }
-    let added: Vec<String> = translation.iter().chain(&filter).map(|l| (*l).to_owned()).collect();
+    let added: Vec<String> = translation
+        .iter()
+        .chain(&filter)
+        .map(|l| (*l).to_owned())
+        .collect();
     if let Some(who) = owner(text) {
         return Plan::Refused {
             why: format!(
@@ -209,7 +225,11 @@ pub fn plan(current: Option<&str>, sets: &[Hooks]) -> Plan {
     let note = blocks_by_default(&rules).then(|| {
         "this ruleset blocks by default, which Legion does not support: its anchors refuse only what network policy names, so pass the rest (a final `pass all`), or pods' traffic between nodes is dropped".to_owned()
     });
-    Plan::Change { new: out, added, note }
+    Plan::Change {
+        new: out,
+        added,
+        note,
+    }
 }
 
 /// The plan as lines a person reads before saying yes: what is added, and
@@ -278,7 +298,8 @@ pub fn apply(
     {
         sys.run_program("sysrc", &["pf_enable=YES"], "")
             .map_err(|e| format!("setting pf_enable=YES: {e}"))?;
-        done.steps.push("set pf_enable=YES, so pf starts at boot".into());
+        done.steps
+            .push("set pf_enable=YES, so pf starts at boot".into());
     }
     if !matches!(sys.kld_state("pf"), Ok(crate::KldState::Loaded)) {
         sys.kld_load("pf").map_err(|e| format!("loading pf: {e}"))?;
@@ -298,7 +319,10 @@ pub fn apply(
 
 /// `20261122-143005`: a backup's name, in UTC, from `t`.
 pub fn stamp(t: std::time::SystemTime) -> String {
-    let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let secs = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let (days, rest) = (secs / 86_400, secs % 86_400);
     // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
     let z = days as i64 + 719_468;
@@ -358,7 +382,11 @@ mod tests {
 
     const LEGION: Hooks = Hooks {
         anchor: "legion/*",
-        lines: ["nat-anchor \"legion/*\"", "rdr-anchor \"legion/*\"", "anchor \"legion/*\""],
+        lines: [
+            "nat-anchor \"legion/*\"",
+            "rdr-anchor \"legion/*\"",
+            "anchor \"legion/*\"",
+        ],
     };
     const LOCAL: Hooks = Hooks {
         anchor: "legion-local/*",
@@ -419,7 +447,10 @@ mod tests {
                 "anchor \"legion/*\""
             ]
         );
-        assert!(new.contains("# Filtering.\n"), "the operator's comments stay: {new}");
+        assert!(
+            new.contains("# Filtering.\n"),
+            "the operator's comments stay: {new}"
+        );
         assert_eq!(plan(Some(new), &[LEGION]), Plan::Nothing);
     }
 
@@ -465,17 +496,25 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let open = "block in all\npass all\n";
-        assert!(matches!(plan(Some(open), &[LEGION]), Plan::Change { note: None, .. }));
+        assert!(matches!(
+            plan(Some(open), &[LEGION]),
+            Plan::Change { note: None, .. }
+        ));
     }
 
     #[test]
     fn continued_lines_and_comments_are_read_as_pf_reads_them() {
         let current = "pass in proto tcp \\\n  to port { 22 80 }  # ssh, web\n";
         let rules = statements(current);
-        assert_eq!(rules, [(0, "pass in proto tcp to port { 22 80 }".to_owned())]);
+        assert_eq!(
+            rules,
+            [(0, "pass in proto tcp to port { 22 80 }".to_owned())]
+        );
         let new = new_of(&plan(Some(current), &[LEGION])).to_owned();
         assert!(
-            new.starts_with("# Added by legion doctor --fix pf: translation for Legion's anchors.\n"),
+            new.starts_with(
+                "# Added by legion doctor --fix pf: translation for Legion's anchors.\n"
+            ),
             "{new}"
         );
     }
@@ -500,16 +539,28 @@ mod tests {
         )])));
         let p = plan(Some("pass all\n"), &[LEGION]);
         let done = apply(&sys, &files, "/etc/pf.conf", &p, "20261122-1200").unwrap();
-        assert_eq!(done.backup.as_deref(), Some("/etc/pf.conf.legion-20261122-1200"));
+        assert_eq!(
+            done.backup.as_deref(),
+            Some("/etc/pf.conf.legion-20261122-1200")
+        );
         let all = files.0.borrow();
         assert_eq!(all["/etc/pf.conf.legion-20261122-1200"], "pass all\n");
         assert_eq!(all["/etc/pf.conf"], new_of(&p));
         let ran = sys.programs_run();
-        let at = |c: &str| ran.iter().position(|r| r == c).unwrap_or_else(|| panic!("{c} not run: {ran:?}"));
-        assert!(at("pfctl -nf -") < at("pfctl -f /etc/pf.conf"), "checked before loaded");
+        let at = |c: &str| {
+            ran.iter()
+                .position(|r| r == c)
+                .unwrap_or_else(|| panic!("{c} not run: {ran:?}"))
+        };
+        assert!(
+            at("pfctl -nf -") < at("pfctl -f /etc/pf.conf"),
+            "checked before loaded"
+        );
         assert!(ran.contains(&"sysrc pf_enable=YES".to_owned()), "{ran:?}");
-        assert_eq!(undo("/etc/pf.conf", done.backup.as_deref().unwrap()),
-            "cp /etc/pf.conf.legion-20261122-1200 /etc/pf.conf && pfctl -f /etc/pf.conf");
+        assert_eq!(
+            undo("/etc/pf.conf", done.backup.as_deref().unwrap()),
+            "cp /etc/pf.conf.legion-20261122-1200 /etc/pf.conf && pfctl -f /etc/pf.conf"
+        );
     }
 
     #[test]
@@ -540,7 +591,10 @@ mod tests {
     fn a_refused_plan_changes_nothing() {
         let sys = FakeSys::new();
         let files = MemFiles(RefCell::new(BTreeMap::new()));
-        let p = Plan::Refused { why: "Sylve writes it".into(), lines: vec![] };
+        let p = Plan::Refused {
+            why: "Sylve writes it".into(),
+            lines: vec![],
+        };
         assert!(apply(&sys, &files, "/etc/pf.conf", &p, "x").is_err());
         assert!(sys.programs_run().is_empty());
     }

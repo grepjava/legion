@@ -7917,8 +7917,18 @@ async fn a_namespace_goes_empty_or_with_what_is_in_it() {
     for o in [
         put("Namespace", "", "shop", serde_json::json!({})),
         put("Namespace", "", "empty", serde_json::json!({})),
-        put("Secret", "shop", "key", serde_json::json!({ "text": "s3cret" })),
-        put("Secret", "shop", "cert", serde_json::json!({ "text": "pem" })),
+        put(
+            "Secret",
+            "shop",
+            "key",
+            serde_json::json!({ "text": "s3cret" }),
+        ),
+        put(
+            "Secret",
+            "shop",
+            "cert",
+            serde_json::json!({ "text": "pem" }),
+        ),
         put("Volume", "shop", "data", serde_json::json!({})),
         put(
             "Service",
@@ -7951,7 +7961,10 @@ async fn a_namespace_goes_empty_or_with_what_is_in_it() {
         "{refused}"
     );
     let shop = legion_api::ObjectKey::new(legion_api::Kind::Namespace, "", "shop");
-    assert!(m.store.get(&shop).unwrap().is_some(), "refused, so still there");
+    assert!(
+        m.store.get(&shop).unwrap().is_some(),
+        "refused, so still there"
+    );
 
     // An empty one goes as before.
     api.delete(DeleteRequest {

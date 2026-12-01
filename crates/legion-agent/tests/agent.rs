@@ -853,7 +853,10 @@ restartPolicy: { condition: on-failure, maxAttempts: 1, delay: 0s }
     h.stop_agent().await;
     h.start_agent();
     let adopted = h.wait_state(&key, TaskState::Running).await;
-    assert_eq!(adopted.started, started, "the start kept across the agent's restart");
+    assert_eq!(
+        adopted.started, started,
+        "the start kept across the agent's restart"
+    );
     h.rt.exit("shop_app-1_a", 1);
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let st = h.status(&key);
@@ -1445,7 +1448,10 @@ async fn pinned_images_and_held_ones() {
     let key = h.task("held-2", held).await;
     let status = h.wait_state(&key, TaskState::Running).await;
     assert_eq!(h.rt.spec("shop_held-2_app").unwrap().image, "local:1");
-    assert!(status.linux_images.is_empty(), "a FreeBSD image is not said to be Linux's");
+    assert!(
+        status.linux_images.is_empty(),
+        "a FreeBSD image is not said to be Linux's"
+    );
 
     // A Linux image is said to be one, by the name the pod gives it.
     h.rt.linux_image("postgres:17-alpine");
@@ -1456,7 +1462,10 @@ async fn pinned_images_and_held_ones() {
         )
         .await;
     let status = h.wait_state(&key, TaskState::Running).await;
-    assert_eq!(status.linux_images, ["postgres:17-alpine".to_owned()].into());
+    assert_eq!(
+        status.linux_images,
+        ["postgres:17-alpine".to_owned()].into()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2181,8 +2190,13 @@ containers:
         ]
     );
     let named = std::fs::read_to_string(&hosts).unwrap();
-    assert!(named.contains("	app-1 shop_app-1_app shop_app-1_sidecar
-"), "{named}");
+    assert!(
+        named.contains(
+            "	app-1 shop_app-1_app shop_app-1_sidecar
+"
+        ),
+        "{named}"
+    );
     assert_eq!(
         std::fs::read_to_string(&resolv).unwrap(),
         "search shop.legion legion\nnameserver 10.200.0.1\noptions ndots:2\n"
@@ -3602,7 +3616,11 @@ async fn a_database_member_is_prepared_tended_and_promoted_as_told() {
     h.rt.set_plugin(Arc::new(move |op: &str, _req: &[u8]| {
         let mut st = s.lock().unwrap();
         let fail = |code: &str, msg: &str| {
-            (1, format!(r#"{{"error":{{"code":"{code}","message":"{msg}"}}}}"#), msg.to_owned())
+            (
+                1,
+                format!(r#"{{"error":{{"code":"{code}","message":"{msg}"}}}}"#),
+                msg.to_owned(),
+            )
         };
         match op {
             "prepare" => {
@@ -3663,11 +3681,11 @@ async fn a_database_member_is_prepared_tended_and_promoted_as_told() {
 
     // Running: asked where it stands, which the heartbeats carry.
     eventually("its status reported", || {
-        h.members
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|m| m.task == "shop/pg-1" && m.status.as_ref().is_some_and(|s| s.role == Role::Replica) && m.applied == 1)
+        h.members.lock().unwrap().iter().any(|m| {
+            m.task == "shop/pg-1"
+                && m.status.as_ref().is_some_and(|s| s.role == Role::Replica)
+                && m.applied == 1
+        })
     })
     .await;
     assert!(h.rt.plugin_calls().iter().any(|c| c.1 == "configure"));
@@ -3675,13 +3693,18 @@ async fn a_database_member_is_prepared_tended_and_promoted_as_told() {
     // Named primary: promoted, then configured for the new epoch.
     set(Role::Primary, 2).await;
     eventually("promoted", || {
-        h.members.lock().unwrap().iter().any(|m| {
-            m.status.as_ref().is_some_and(|s| s.role == Role::Primary) && m.applied == 2
-        })
+        h.members
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.status.as_ref().is_some_and(|s| s.role == Role::Primary) && m.applied == 2)
     })
     .await;
     assert_eq!(
-        h.rt.plugin_calls().iter().filter(|c| c.1 == "promote").count(),
+        h.rt.plugin_calls()
+            .iter()
+            .filter(|c| c.1 == "promote")
+            .count(),
         1,
         "promoted once"
     );
@@ -3690,9 +3713,17 @@ async fn a_database_member_is_prepared_tended_and_promoted_as_told() {
     state.lock().unwrap().2 = true;
     set(Role::Replica, 3).await;
     let st = h.wait_state(&key, TaskState::Failed).await;
-    assert!(st.message.contains("a primary told to follow"), "{}", st.message);
+    assert!(
+        st.message.contains("a primary told to follow"),
+        "{}",
+        st.message
+    );
     eventually("its report gone", || {
-        !h.members.lock().unwrap().iter().any(|m| m.task == "shop/pg-1")
+        !h.members
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.task == "shop/pg-1")
     })
     .await;
     h.nothing_left().await;
@@ -3711,7 +3742,11 @@ async fn a_database_member_is_prepared_tended_and_promoted_as_told() {
     });
     let key = h.task_with("shop", "pg-2", pod, member).await;
     let st = h.wait_state(&key, TaskState::Failed).await;
-    assert!(st.message.contains("diverged: another database"), "{}", st.message);
+    assert!(
+        st.message.contains("diverged: another database"),
+        "{}",
+        st.message
+    );
     assert!(st.message.contains("reclone"), "{}", st.message);
     h.nothing_left().await;
 }
