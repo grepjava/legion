@@ -203,13 +203,21 @@ impl Browser {
     /// Keeps what the page reports going wrong.
     fn event(&mut self, v: &Value) {
         match v["method"].as_str() {
-            Some("Runtime.exceptionThrown") => self.errors.push(
-                v["params"]["exceptionDetails"]["exception"]["description"]
+            Some("Runtime.exceptionThrown") => {
+                // Where, too: a script that arrived cut short says only
+                // "Invalid or unexpected token" otherwise.
+                let d = &v["params"]["exceptionDetails"];
+                let what = d["exception"]["description"]
                     .as_str()
-                    .or(v["params"]["exceptionDetails"]["text"].as_str())
-                    .unwrap_or("an exception")
-                    .to_owned(),
-            ),
+                    .or(d["text"].as_str())
+                    .unwrap_or("an exception");
+                let url = d["url"].as_str().unwrap_or("?");
+                self.errors.push(format!(
+                    "{what} (at {url}:{}:{})",
+                    d["lineNumber"].as_i64().map_or(-1, |n| n + 1),
+                    d["columnNumber"].as_i64().map_or(-1, |n| n + 1),
+                ));
+            }
             Some("Runtime.consoleAPICalled") if v["params"]["type"] == "error" => {
                 let args: Vec<String> = v["params"]["args"]
                     .as_array()
