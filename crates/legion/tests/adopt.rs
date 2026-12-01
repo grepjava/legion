@@ -514,8 +514,10 @@ fn pods_outlive_the_daemon() {
             && lab.jid(&pods[1].task).is_some_and(|jid| jid != pods[1].jid)
             && lab.ready(2)
             && lab.records().len() == 4
+            // The other pod taken over: the stored readiness may still be
+            // the last daemon's, so this daemon's log says it.
+            && lab.logged("adopted running pod") == 1
     });
-    assert_eq!(lab.logged("adopted running pod"), 1, "the other pod");
     let now = lab.pods();
     assert!(now.contains(&pods[0]), "the other pod untouched: {now:?}");
     assert!(!now.contains(&pods[1]), "a new pod: {now:?}");
@@ -757,10 +759,10 @@ fn a_pod_that_must_not_run_twice_stops_when_the_daemon_dies() {
 
     eprintln!("adopt: the next daemon");
     lab.start();
-    wait("both running again", 180, || both_ready(&lab));
+    // The services' readiness is what the last daemon reported until this
+    // one's agent reports, so its log says beat was taken over.
+    wait("both running again, beat adopted", 180, || {
+        lab.logged("adopted running pod") >= 1 && both_ready(&lab)
+    });
     assert_eq!(beat_pid(&lab), pid, "beat adopted, not replaced");
-    assert!(
-        lab.logged("adopted running pod") >= 1,
-        "the next daemon adopted beat"
-    );
 }
