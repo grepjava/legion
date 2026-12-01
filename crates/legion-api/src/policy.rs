@@ -292,11 +292,16 @@ pub struct Reach {
     pub ports: Vec<(Protocol, u16)>,
 }
 
+/// Where traffic in [`reach`] comes from: the Service or Job (none for
+/// another namespace's tasks), whether it is a Job, its namespace and its
+/// labels.
+type Source<'a> = (Option<&'a str>, bool, &'a str, &'a BTreeMap<String, String>);
+
 /// What may reach what among namespace `ns`'s services, as the nodes'
-/// guards decide it: each service of `ns`, and the tasks of other
+/// guards decide it: each service and Job of `ns`, and the tasks of other
 /// namespaces, against each service of `ns`, through both the
-/// destination's ingress and the source's egress. Jobs are left out: their
-/// tasks carry no service's labels and name no ports.
+/// destination's ingress and the source's egress. Jobs are sources only:
+/// nothing reaches them, as they name no ports.
 pub fn reach(policies: &Policies, endpoints: &[ServiceEndpoints], ns: &str) -> Vec<Reach> {
     let services: Vec<&ServiceEndpoints> = endpoints
         .iter()
@@ -306,8 +311,7 @@ pub fn reach(policies: &Policies, endpoints: &[ServiceEndpoints], ns: &str) -> V
     // Other namespaces' tasks: labelled by nothing this namespace's rules
     // name (a rule naming one other namespace allows only that one), and
     // limited in what they send by their own policies, not these.
-    let mut sources: Vec<(Option<&str>, bool, &str, &BTreeMap<String, String>)> =
-        vec![(None, false, "", &none)];
+    let mut sources: Vec<Source> = vec![(None, false, "", &none)];
     sources.extend(
         services
             .iter()
@@ -421,7 +425,13 @@ mod tests {
         assert_eq!(
             got,
             [
-                (None, false, "web".to_owned(), false, vec![(Protocol::Tcp, 80)]),
+                (
+                    None,
+                    false,
+                    "web".to_owned(),
+                    false,
+                    vec![(Protocol::Tcp, 80)]
+                ),
                 (s("web"), false, "web".to_owned(), true, vec![]),
                 (s("web"), false, "db".to_owned(), true, vec![]),
                 // The Job reaches what the namespace's own tasks may; it is
