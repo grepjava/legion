@@ -44,27 +44,33 @@ const H = {
 };
 "#;
 
-/// For each script a page error names, the script fetched again here with
-/// curl, its size and the line count: a script the browser got cut short
-/// ("Unexpected end of input") is told apart from one served so.
-fn fetched_again(errors: &[String]) -> String {
-    let mut out = String::new();
-    for e in errors {
+/// The console's scripts a page's syntax errors name, each fetched again
+/// here with curl and set against the build's own file: `(url, intact)`.
+/// Intact, the console served it right and the browser spoilt it: the lab's
+/// Chromium, Linux's under FreeBSD's Linux ABI, now and then hands a page
+/// a script cut short ("Unexpected end of input") or garbled, which TLS
+/// rules out on the way.
+fn scripts_fetched_again(errors: &[String]) -> Vec<(String, bool)> {
+    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../legion-console/dist");
+    let mut out = Vec::new();
+    for e in errors.iter().filter(|e| e.starts_with("SyntaxError")) {
         // `(at https://host:port/path:line:column)`: the URL is the first
-        // three parts.
+        // three parts, the build's path what follows the port.
         let Some((_, at)) = e.rsplit_once("(at ") else {
             continue;
         };
         let url = at.split(':').take(3).collect::<Vec<_>>().join(":");
-        if !url.starts_with("https://") {
+        let Some(path) = url
+            .strip_prefix("https://")
+            .and_then(|u| u.split_once('/'))
+            .map(|(_, p)| p.to_owned())
+        else {
             continue;
-        }
-        let got = Command::new("/bin/sh")
-            .args(["-c", &format!("curl -sk '{url}' | wc -cl")])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-            .unwrap_or_else(|e| e.to_string());
-        out.push_str(&format!("\nfetched again: {url}: lines and bytes {got}"));
+        };
+        let served = Command::new("curl").args(["-sk", url.as_str()]).output();
+        let built = std::fs::read(dist.join(&path));
+        let intact = matches!((served, built), (Ok(s), Ok(b)) if s.stdout == b);
+        out.push((url, intact));
     }
     out
 }
@@ -318,14 +324,29 @@ impl Browser {
 
     /// Waits up to `secs` for `f`, failing with what the page shows.
     pub fn until(&mut self, what: &str, secs: u64, mut f: impl FnMut(&mut Browser) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(secs);
+        let mut deadline = Instant::now() + Duration::from_secs(secs);
+        let mut reloaded = false;
         while !f(self) {
             if Instant::now() > deadline {
+                let scripts = scripts_fetched_again(&self.errors);
+                // Spoilt by the browser, served right: loaded again, once.
+                if !reloaded && !scripts.is_empty() && scripts.iter().all(|(_, ok)| *ok) {
+                    eprintln!(
+                        "the browser spoilt {:?}, which the console serves intact: reloaded ({:?})",
+                        scripts.iter().map(|(u, _)| u).collect::<Vec<_>>(),
+                        self.errors
+                    );
+                    reloaded = true;
+                    self.errors.clear();
+                    self.page("Page.reload", json!({ "ignoreCache": true }));
+                    deadline = Instant::now() + Duration::from_secs(secs);
+                    continue;
+                }
                 let text = self.text();
                 panic!(
-                    "{what} within {secs} s; the page shows:\n{text}\npage errors: {:?}{}",
-                    self.errors,
-                    fetched_again(&self.errors)
+                    "{what} within {secs} s; the page shows:\n{text}\npage errors: {:?}\n\
+                     scripts fetched again, intact as built: {scripts:?}",
+                    self.errors
                 );
             }
             std::thread::sleep(Duration::from_millis(100));
