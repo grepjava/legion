@@ -134,7 +134,7 @@ test legion stateful a_replicated_volume_carries_on_from_its_copy_when_its_host_
 test legion stateful a_replicated_volume_fails_over_on_its_own_when_its_node_is_cut_off host cluster 3600 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY env:LEGION_PG_IMAGE
 # A replicated database (DESIGN.md 6.9): PostgreSQL with Legion's plugin, the
 # primary's node cut off, its replica promoted, the old one rejoining.
-test legion replication a_replicated_database_fails_over_and_its_old_primary_rejoins host cluster 3600 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY env:LEGION_PG_IMAGE env:LEGION_PG_PLUGIN env:LEGION_BROWSER
+test legion replication a_replicated_database_fails_over_and_its_old_primary_rejoins host cluster 3600 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY env:LEGION_PG_IMAGE env:LEGION_PG_PLUGIN env:LEGION_BROWSER env:LEGION_BROWSER_FILES
 # Scheduled snapshots and backups (TODO.MD item 1): n3 the SSH backup host.
 test legion backups volumes_keep_scheduled_snapshots_and_backups_that_restore host cluster 2400 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY
 # pf set up by legion doctor --fix pf (TODO.MD item 3), on n2's pf.conf, put back after.
@@ -143,9 +143,9 @@ test legion pf_fix doctor_puts_pf_right_asks_first_and_changes_nothing_twice hos
 test legion apps apps_of_the_catalog_deploy_and_answer host cluster 2400 env:LEGION_CLUSTER_LAB
 # The web console in a headless Chromium (CONSOLE.md, phases 1 to 6), and two
 # clusters signed into with one identity provider (phase 6's "done when").
-test legion console the_console_runs_the_cluster host cluster 3600 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY env:LEGION_BROWSER env:LEGION_AXE
-test legion console the_console_spans_two_clusters_by_single_sign_on host cluster 1800 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY env:LEGION_BROWSER
-test legion console the_console_builds_an_example host cluster 3600 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY env:LEGION_BROWSER
+test legion console the_console_runs_the_cluster host cluster 3600 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY env:LEGION_BROWSER env:LEGION_BROWSER_FILES env:LEGION_AXE
+test legion console the_console_spans_two_clusters_by_single_sign_on host cluster 1800 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY env:LEGION_BROWSER env:LEGION_BROWSER_FILES
+test legion console the_console_builds_an_example host cluster 3600 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY env:LEGION_BROWSER env:LEGION_BROWSER_FILES
 test legion teams two_teams_share_a_cluster host cluster 3600 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY
 test legion ca the_ca_rotates_with_every_node_on_it host cluster 3600 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY
 test legion roles a_worker_and_a_manager_change_roles_in_place host cluster 3600 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY

@@ -10,10 +10,12 @@
 #   scripts/lab status           the base, the lock and each VM
 #   scripts/lab ssh VM [CMD]     a shell or command on a VM, as `lab`
 #   scripts/lab run --manifest FILE --profile P [--vm VM] [--also VM]
-#                   [--only ERE] [--setup FILE] [--copy LOCAL:REMOTE]
+#                   [--only ERE] [--setup FILE] [--copy LOCAL:REMOTE] [--browser]
 #                                reset VMs, copy this tree, run scripts/qualify;
 #                                --setup runs in the tree as root first, and
-#                                what it puts in /var/tmp/lab.env reaches the run
+#                                what it puts in /var/tmp/lab.env reaches the run;
+#                                --browser: Chrome on this Windows machine for the
+#                                console's browser tests (scripts/lab-browser.py)
 #
 # VMs are lab1 to lab3, default all for up, reset and down. Each is an overlay
 # on one read-only base, so a reset takes seconds and nothing carries over.
@@ -420,12 +422,43 @@ status() {
     done
 }
 
+# The console's browser tests drive a desktop browser, as users have: Chrome
+# on this Windows machine, by scripts/lab-browser.py (started through WSL's
+# Windows interop), its DevTools endpoint and file server brought to VM $1
+# and a proxy whose connections leave from it. It ends when the run does:
+# its standard input, held here on descriptor 8, closes.
+browser_up() {
+    command -v cmd.exe > /dev/null || die "--browser needs WSL's Windows interop (cmd.exe)"
+    local home key i
+    home=$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2> /dev/null | tr -d '\r')") ||
+        die "no Windows profile for the lab browser"
+    key=$home/.ssh/legion_lab_key
+    mkdir -p "$home/.ssh"
+    cmp -s "$root/lab_key" "$key" || cp "$root/lab_key" "$key" || die "no lab key at $key"
+    rm -f "$root/browser.in" && mkfifo "$root/browser.in" || die "no pipe for the lab browser"
+    cmd.exe /c python "$(wslpath -w "$here/lab-browser.py")" "$(wslpath -w "$key")" "$(port "$1")" \
+        < "$root/browser.in" > "$root/browser.log" 2>&1 &
+    exec 8> "$root/browser.in"
+    trap browser_down EXIT
+    for i in $(seq 45); do
+        ssh_vm "$1" 'curl -sf -m 3 http://127.0.0.1:9322/json/version' > /dev/null 2>&1 && {
+            say "the lab browser: $(head -1 "$root/browser.log" | tr -d '\r')"
+            return
+        }
+        sleep 2
+    done
+    die "the lab browser did not reach $1 in 90 s: see $root/browser.log"
+}
+
+browser_down() { exec 8>&-; rm -f "$root/browser.in"; }
+
 # Reset the VMs, copy the tree at HEAD, run qualify detached, follow it, bring
 # the results back. The exit status is qualify's verdict.
 run() {
-    local manifest= profile= only= vm=lab1 extra= setup= copies=
+    local manifest= profile= only= vm=lab1 extra= setup= copies= browser=
     while [ $# -gt 0 ]; do
         case $1 in
+        --browser) browser=1; shift ;;
         --manifest) manifest=${2:?}; shift 2 ;;
         --profile) profile=${2:?}; shift 2 ;;
         --only) only=${2:?}; shift 2 ;;
@@ -450,6 +483,7 @@ run() {
     n=$(current_base)
     local v
     for v in $vm $extra; do check_vm "$v"; reset_vm "$v"; done
+    [ -z "$browser" ] || browser_up "$vm"
     say "copying $project at $rev to $vm"
     # The commit named above: HEAD may have moved while waiting for the lab.
     git archive --format=tar "$rev" | ssh_vm "$vm" 'mkdir -p ~/tree && tar xf - -C ~/tree' || die "no tree on $vm"

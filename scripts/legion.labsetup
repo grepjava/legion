@@ -109,19 +109,17 @@ export LEGION_CLUSTER_VMS='lab2=lab@10.78.0.2 lab3=lab@10.78.0.3'
 export LEGION_CLUSTER_KEY=/home/lab/.ssh/id_ed25519
 export LEGION_CLUSTER_LOSE=reboot
 EOF
-# Chromium, for the console's browser test: without it the test's
-# precondition fails rather than the test passing unrun. The native
-# package's `chrome` (the lab's base 4 on, chromium 158 from latest), else
-# Google's Linux build (`google-chrome`, through the Linux ABI), which bases
-# 2 and 3 had while FreeBSD 15's package sets had no native chromium; under
-# the Linux ABI it now and then handed a page a script cut short, garbled
-# or another response's body.
-for b in chrome google-chrome; do
-    if command -v "$b" > /dev/null; then
-        echo "export LEGION_BROWSER=$(command -v "$b")" >> /var/tmp/lab.env
-        break
-    fi
-done
+# The browser for the console's browser tests: a desktop one, as users have,
+# Chrome on the Windows machine the lab runs on (`scripts/lab run --browser`,
+# scripts/lab-browser.py), its DevTools endpoint and file server brought
+# here. Without it the tests' precondition fails rather than the tests
+# passing unrun. (Chromium on these FreeBSD VMs, Linux's and FreeBSD's own
+# alike, now and then handed a page another response's body: users do not
+# run a browser on the server anyway.)
+if curl -sf -m 5 http://127.0.0.1:9322/json/version > /dev/null; then
+    echo "export LEGION_BROWSER=http://127.0.0.1:9322" >> /var/tmp/lab.env
+    echo "export LEGION_BROWSER_FILES=http://127.0.0.1:9323" >> /var/tmp/lab.env
+fi
 # axe-core, for the console test's accessibility step, copied in by the
 # run (--copy ...:/var/tmp/axe.min.js) from the console's devDependencies.
 if [ -f /var/tmp/axe.min.js ]; then
