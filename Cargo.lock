@@ -1658,6 +1658,7 @@ dependencies = [
  "tonic",
  "tracing",
  "tracing-subscriber",
+ "tungstenite",
  "vt100",
 ]
 

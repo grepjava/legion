@@ -1,20 +1,18 @@
-//! A headless Chromium as the console's lab tests drive it: the program in
-//! `LEGION_BROWSER`, spoken to over the DevTools protocol on a pipe
-//! (`--remote-debugging-pipe`: commands to its descriptor 3, answers and
-//! events from its descriptor 4, each message ending in a NUL), with one
-//! page. Each [`Browser`] has a profile of its own, so its own cookies:
-//! one per user signed in.
+//! The browser the console's lab tests drive: a desktop one, as users
+//! have, not one on the server. `LEGION_BROWSER` is its DevTools endpoint
+//! (`http://127.0.0.1:9322`) and `LEGION_BROWSER_FILES` its file server,
+//! both brought to the lab's VM by scripts/lab-browser.py, which runs Chrome
+//! headless on the Windows machine the lab runs on. Each [`Browser`] is a
+//! context of its own there (its own cookies: one per user signed in), with
+//! one page, whose connections leave from this VM through the helper's
+//! SOCKS proxy, the VM's loopback too: it reaches what a user here would.
 //!
 //! Pages are found as a user finds them: buttons by their text, fields by
 //! their label. Dialogs (`confirm`) are answered yes.
 
-use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
-use std::os::fd::{FromRawFd, RawFd};
-use std::os::unix::process::CommandExt;
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -52,12 +50,9 @@ fn path_of(url: &str) -> Option<(&str, &str)> {
 /// The console's scripts a page's syntax errors (or its build files
 /// answered with an error) name, each fetched again here with curl and set
 /// against the build's own file: `(url, intact)`. Intact, the console
-/// served it right and the browser spoilt it: the lab's Chromium, Linux's
-/// under FreeBSD's Linux ABI, now and then hands a page a script cut short
-/// ("Unexpected end of input"), garbled, or another response's body, which
-/// TLS rules out on the way. Host names the browser was given
-/// (`--host-resolver-rules`, as `(host, ip)` in `maps`) are given to curl
-/// alike.
+/// served it right and what went wrong was on the way or in the browser,
+/// which [`Browser::received`] tells apart. Host names the browser was given
+/// (as `(host, ip)` in `maps`) are given to curl alike.
 fn scripts_fetched_again(errors: &[String], maps: &[(String, String)]) -> Vec<(String, bool)> {
     let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../legion-console/dist");
     let mut out = Vec::new();
@@ -90,118 +85,66 @@ fn scripts_fetched_again(errors: &[String], maps: &[(String, String)]) -> Vec<(S
 }
 
 pub struct Browser {
-    child: Child,
-    to: File,
-    from: Receiver<Value>,
+    socket: tungstenite::WebSocket<TcpStream>,
     next: u64,
     session: String,
-    /// Where downloads land.
+    /// Its context in the browser, and the files it uploads and downloads
+    /// there under the same name.
+    context: String,
+    /// Where downloads are copied to here.
     pub downloads: PathBuf,
     /// The downloads `downloaded` has given, which it won't give again.
-    taken: Vec<PathBuf>,
+    taken: Vec<String>,
     /// Errors the page reported (exceptions, `console.error`), for a failure's message.
     pub errors: Vec<String>,
-    /// Host names mapped to addresses, as the browser was told.
+    /// Host names mapped to addresses, written to this VM's /etc/hosts for
+    /// the proxy's connections to find, and taken out at the end.
     maps: Vec<(String, String)>,
     /// The console's build files the page loaded: `(url, request id)`, for
     /// what the browser received of one it then could not parse.
     requests: Vec<(String, String)>,
 }
 
-fn pipe() -> (RawFd, RawFd) {
-    let mut fds = [0; 2];
-    assert_eq!(
-        unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) },
-        0,
-        "pipe"
-    );
-    (fds[0], fds[1])
+/// The helper's file server (`LEGION_BROWSER_FILES`).
+fn files() -> String {
+    std::env::var("LEGION_BROWSER_FILES").expect("set LEGION_BROWSER_FILES")
+}
+
+/// What ends the /etc/hosts lines of `context`'s mappings, to take them out.
+fn hosts_mark(context: &str) -> String {
+    format!("# legion lab browser {context}")
+}
+
+/// `curl -sf ARGS`'s output, as text.
+fn curl(args: &[&str]) -> String {
+    let out = Command::new("curl")
+        .arg("-sf")
+        .args(args)
+        .output()
+        .expect("curl");
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 impl Browser {
-    /// Starts the browser with its profile, downloads and log in `dir`.
+    /// A browser of its own, its downloads copied to `dir`.
     pub fn start(dir: &Path) -> Browser {
         Browser::start_with(dir, &[])
     }
 
-    /// [`Self::start`], with more of Chromium's flags (host names mapped to
-    /// the lab's addresses, say).
+    /// [`Self::start`], with host names mapped to addresses, given as
+    /// Chromium's `--host-resolver-rules=MAP host ip, ...`: written to this
+    /// VM's /etc/hosts, where the proxy's connections look them up.
     pub fn start_with(dir: &Path, flags: &[&str]) -> Browser {
-        let program = std::env::var("LEGION_BROWSER").expect("set LEGION_BROWSER");
+        let endpoint = std::env::var("LEGION_BROWSER").expect("set LEGION_BROWSER");
         std::fs::create_dir_all(dir).unwrap();
         let downloads = dir.join("downloads");
         std::fs::create_dir_all(&downloads).unwrap();
-        let log = File::create(dir.join("browser.log")).unwrap();
-        let (cmd_r, cmd_w) = pipe();
-        let (out_r, out_w) = pipe();
-        let mut command = Command::new(program);
-        command
-            .args([
-                "--headless=new",
-                // Run as root on the lab, where Chromium's sandbox refuses.
-                "--no-sandbox",
-                "--disable-gpu",
-                "--no-first-run",
-                "--remote-debugging-pipe",
-                // The console's certificate is of the cluster's own CA.
-                "--ignore-certificate-errors",
-                "--window-size=1400,1000",
-                // One process: on the lab's FreeBSD VMs Chromium (Linux's
-                // and FreeBSD's own alike) now and then hands a page another
-                // response's body at this one's length (a module that is a
-                // font's CSS, an SVG, the next icon), as what it received
-                // shows, the console's copies intact and the HTTP cache off
-                // alike; the body crosses from the network service to the
-                // page's process through shared memory passed between them.
-                "--single-process",
-            ])
-            .args(flags)
-            .arg(format!("--user-data-dir={}", dir.join("profile").display()))
-            .arg("about:blank")
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().unwrap())
-            .stderr(log);
-        // Its descriptors 3 and 4, copied above the others first so that a
-        // pipe already on 3 or 4 is not closed by the other's dup2.
-        unsafe {
-            command.pre_exec(move || {
-                let r = libc::fcntl(cmd_r, libc::F_DUPFD, 10);
-                let w = libc::fcntl(out_w, libc::F_DUPFD, 10);
-                if r < 0 || w < 0 || libc::dup2(r, 3) < 0 || libc::dup2(w, 4) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let child = command.spawn().expect("starting the browser");
-        unsafe {
-            libc::close(cmd_r);
-            libc::close(out_w);
-        }
-        let to = unsafe { File::from_raw_fd(cmd_w) };
-        let from = unsafe { File::from_raw_fd(out_r) };
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(from);
-            loop {
-                let mut buf = Vec::new();
-                match reader.read_until(0, &mut buf) {
-                    Ok(0) | Err(_) => return,
-                    Ok(_) => {
-                        buf.pop();
-                        if let Ok(v) = serde_json::from_slice::<Value>(&buf)
-                            && tx.send(v).is_err()
-                        {
-                            return;
-                        }
-                    }
-                }
-            }
-        });
-        // `MAP host ip` rules, for curl to reach the same addresses.
-        let maps = flags
+        let maps: Vec<(String, String)> = flags
             .iter()
-            .filter_map(|f| f.strip_prefix("--host-resolver-rules="))
+            .map(|f| {
+                f.strip_prefix("--host-resolver-rules=")
+                    .unwrap_or_else(|| panic!("the lab browser takes host mappings only, not {f}"))
+            })
             .flat_map(|rules| rules.split(','))
             .filter_map(
                 |rule| match rule.split_whitespace().collect::<Vec<_>>()[..] {
@@ -210,19 +153,65 @@ impl Browser {
                 },
             )
             .collect();
+        // The browser-wide socket the endpoint names.
+        let version: Value = serde_json::from_str(&curl(&[
+            "--max-time",
+            "10",
+            &format!("{endpoint}/json/version"),
+        ]))
+        .unwrap_or_else(|_| panic!("no browser at {endpoint}: is scripts/lab-browser.py running?"));
+        let ws = version["webSocketDebuggerUrl"]
+            .as_str()
+            .expect("the browser's socket")
+            .to_owned();
+        let authority = ws
+            .strip_prefix("ws://")
+            .and_then(|r| r.split('/').next())
+            .expect("a ws:// socket");
+        let tcp = TcpStream::connect(authority).expect("connecting to the browser");
+        tcp.set_nodelay(true).ok();
+        let (socket, _) = tungstenite::client(ws.as_str(), tcp).expect("the browser's socket");
+        socket
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
         let mut b = Browser {
-            child,
-            to,
-            from: rx,
+            socket,
             next: 0,
             session: String::new(),
+            context: String::new(),
             downloads,
             taken: Vec::new(),
             errors: Vec::new(),
             maps,
             requests: Vec::new(),
         };
-        let target = b.call("Target.createTarget", json!({ "url": "about:blank" }));
+        // Its own context: its own cookies and storage, its connections
+        // through the VM, loopback included (`<-loopback>`: not straight to
+        // the Windows machine's own).
+        let context = b.call(
+            "Target.createBrowserContext",
+            json!({ "disposeOnDetach": true,
+                    "proxyServer": "socks5://127.0.0.1:9324",
+                    "proxyBypassList": "<-loopback>" }),
+        );
+        b.context = context["browserContextId"]
+            .as_str()
+            .expect("a context")
+            .to_owned();
+        if !b.maps.is_empty() {
+            let mark = hosts_mark(&b.context);
+            let mut hosts = std::fs::read_to_string("/etc/hosts").unwrap_or_default();
+            for (host, ip) in &b.maps {
+                hosts.push_str(&format!("{ip} {host} {mark}\n"));
+            }
+            std::fs::write("/etc/hosts", hosts).expect("writing /etc/hosts (as root)");
+        }
+        let target = b.call(
+            "Target.createTarget",
+            json!({ "url": "about:blank", "browserContextId": b.context,
+                    "width": 1400, "height": 1000 }),
+        );
         let attached = b.call(
             "Target.attachToTarget",
             json!({ "targetId": target["targetId"], "flatten": true }),
@@ -231,9 +220,19 @@ impl Browser {
             .as_str()
             .expect("a session")
             .to_owned();
+        let there = curl(&[&format!("{}/dir/{}", files(), b.context)]);
+        assert!(
+            !there.is_empty(),
+            "the browser's file server at {}",
+            files()
+        );
         b.call(
             "Browser.setDownloadBehavior",
-            json!({ "behavior": "allow", "downloadPath": b.downloads }),
+            json!({ "behavior": "allow", "browserContextId": b.context, "downloadPath": there }),
+        );
+        b.page(
+            "Emulation.setDeviceMetricsOverride",
+            json!({ "width": 1400, "height": 1000, "deviceScaleFactor": 1, "mobile": false }),
         );
         b.page("Page.enable", json!({}));
         b.page("Runtime.enable", json!({}));
@@ -260,16 +259,29 @@ impl Browser {
         if session {
             msg["sessionId"] = json!(self.session);
         }
-        let mut bytes = serde_json::to_vec(&msg).unwrap();
-        bytes.push(0);
-        self.to.write_all(&bytes).expect("writing to the browser");
+        self.socket
+            .send(tungstenite::Message::text(msg.to_string()))
+            .expect("writing to the browser");
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let v = match self.from.recv_timeout(left) {
-                Ok(v) => v,
-                Err(RecvTimeoutError::Timeout) => panic!("the browser did not answer {method}"),
-                Err(RecvTimeoutError::Disconnected) => panic!("the browser ended during {method}"),
+            if Instant::now() > deadline {
+                panic!("the browser did not answer {method}");
+            }
+            let v: Value = match self.socket.read() {
+                Ok(tungstenite::Message::Text(t)) => match serde_json::from_str(t.as_str()) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                },
+                Ok(_) => continue,
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e) => panic!("the browser's socket during {method}: {e}"),
             };
             if v["id"] == id {
                 if let Some(e) = v.get("error") {
@@ -443,12 +455,11 @@ impl Browser {
     /// Waits up to `secs` for `f`, failing with what the page shows.
     pub fn until(&mut self, what: &str, secs: u64, mut f: impl FnMut(&mut Browser) -> bool) {
         let mut deadline = Instant::now() + Duration::from_secs(secs);
-        // The lab's Chromium (Linux's under the Linux ABI, and FreeBSD's
-        // own alike) now and then fails to parse a script the console served
-        // intact (cut short, a byte changed, once another body): a reload
-        // fetches it afresh. A reload a page needs again and again is still
-        // a failure. What the browser received of each says where it went
-        // wrong: on the way, or in the browser.
+        // A script the page could not parse though the console serves it
+        // intact (Chromium on the lab's FreeBSD VMs did so now and then,
+        // which is why the browser is now a desktop one): a reload fetches
+        // it afresh, three times at most; what the browser received of each
+        // says where it went wrong, on the way or in the browser.
         let mut reloads = 0;
         while !f(self) {
             if Instant::now() > deadline {
@@ -619,9 +630,21 @@ impl Browser {
             .as_str()
             .unwrap_or_else(|| panic!("no file field {label:?}"))
             .to_owned();
+        // The file where the browser is: put there through its file server.
+        let name = path.file_name().expect("a file name").to_string_lossy();
+        let there = curl(&[
+            "-T",
+            &path.display().to_string(),
+            &format!("{}/file/{}/up/{name}", files(), self.context),
+        ]);
+        assert!(
+            !there.is_empty(),
+            "{} put where the browser is",
+            path.display()
+        );
         self.page(
             "DOM.setFileInputFiles",
-            json!({ "files": [path], "objectId": object }),
+            json!({ "files": [there], "objectId": object }),
         );
     }
 
@@ -638,33 +661,55 @@ impl Browser {
     }
 
     /// A file downloaded whole since the last one this gave, waited for up
-    /// to `secs`. Earlier downloads stay where they are, for the steps
-    /// that use them later (a Volume's backup, restored at the end).
+    /// to `secs`, copied here from where the browser is. Earlier downloads
+    /// stay where they are, for the steps that use them later (a Volume's
+    /// backup, restored at the end).
     pub fn downloaded(&mut self, secs: u64) -> PathBuf {
-        let dir = self.downloads.clone();
+        let list = format!("{}/list/{}", files(), self.context);
         let taken = self.taken.clone();
         let mut found = None;
         self.until("a download", secs, |_| {
-            found = std::fs::read_dir(&dir)
-                .unwrap()
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .find(|p| {
-                    !taken.contains(p)
-                        && p.extension().is_none_or(|e| e != "crdownload")
-                        && p.metadata().is_ok_and(|m| m.len() > 0)
-                });
+            let names: Vec<Value> = serde_json::from_str(&curl(&[&list])).unwrap_or_default();
+            found = names
+                .iter()
+                .filter(|f| f["size"].as_u64().is_some_and(|n| n > 0))
+                .filter_map(|f| f["name"].as_str())
+                .find(|n| !taken.iter().any(|t| t == n) && !n.ends_with(".crdownload"))
+                .map(str::to_owned);
             found.is_some()
         });
-        let found = found.unwrap();
-        self.taken.push(found.clone());
-        found
+        let name = found.unwrap();
+        let here = self.downloads.join(&name);
+        let got = Command::new("curl")
+            .args(["-sf", "-o"])
+            .arg(&here)
+            .arg(format!("{}/file/{}/{name}", files(), self.context))
+            .status()
+            .expect("curl");
+        assert!(
+            got.success(),
+            "copying the download {name} from the browser"
+        );
+        self.taken.push(name);
+        here
     }
 }
 
 impl Drop for Browser {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // Its context goes with its socket (`disposeOnDetach`); its host
+        // names leave /etc/hosts.
+        if !self.maps.is_empty()
+            && let Ok(hosts) = std::fs::read_to_string("/etc/hosts")
+        {
+            let mark = hosts_mark(&self.context);
+            let kept: String = hosts
+                .lines()
+                .filter(|l| !l.ends_with(&mark))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            let _ = std::fs::write("/etc/hosts", kept);
+        }
+        let _ = self.socket.close(None);
     }
 }

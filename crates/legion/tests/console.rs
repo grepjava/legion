@@ -1,5 +1,5 @@
 //! The web console on three nodes (CONSOLE.md, phases 1 to 6), in a real
-//! browser: a headless Chromium signs in as a user who may only look, a
+//! browser: a headless desktop Chrome signs in as a user who may only look, a
 //! user who may change a namespace and the cluster admin, and does through
 //! the console's pages what each phase's "done when" asks.
 //!
@@ -32,7 +32,7 @@
 //!
 //! It drives real daemons, so it is ignored by default and run on the lab
 //! of `tests/common` (see there), as root, with `LEGION_BROWSER` naming
-//! Chromium: this host is the manager n1 and serves the console, the first
+//! the lab's desktop browser (tests/common/browser.rs): this host is the manager n1 and serves the console, the first
 //! VM the worker n2, the second the manager n3.
 
 #![cfg(unix)]
@@ -222,7 +222,7 @@ fn key(b: &mut Browser, key: &str, code: u32) {
 }
 
 #[test]
-#[ignore = "needs root, ZFS on FreeBSD, two more nodes and Chromium; see the module docs"]
+#[ignore = "needs root, ZFS on FreeBSD, two more nodes and the lab browser; see the module docs"]
 fn the_console_runs_the_cluster() {
     let mut lab = Lab::from_env();
     let step = |what: &str| eprintln!("--- {what}");
@@ -1398,7 +1398,7 @@ impl Drop for Ends {
 /// in east, view in west. The browser knows the consoles by name, one site
 /// (`east.console.lab`, `west.console.lab`), as a company would.
 #[test]
-#[ignore = "needs root, ZFS on FreeBSD, a VM and Chromium; see the module docs"]
+#[ignore = "needs root, ZFS on FreeBSD, a VM and the lab browser; see the module docs"]
 fn the_console_spans_two_clusters_by_single_sign_on() {
     use common::idp::Idp;
     let mut lab = Lab::from_env();
@@ -1590,7 +1590,7 @@ fn registry() {
 /// FreeBSD's packages, its image not yet built, then built from its
 /// Containerfile pasted in the console.
 #[test]
-#[ignore = "needs root, ZFS on FreeBSD, Chromium and FreeBSD's packages; see the module docs"]
+#[ignore = "needs root, ZFS on FreeBSD, the lab browser and FreeBSD's packages; see the module docs"]
 fn the_console_builds_an_example() {
     use common::registry::Registry;
     let mut lab = Lab::from_env();

@@ -27,8 +27,8 @@
 //! of `tests/common` (see there), as root, with the Postgres image of
 //! `tests/stateful/Containerfile` in `LEGION_PG_IMAGE`, as `stateful.rs`
 //! is, and the plugin (`legion-pg`) built in `LEGION_PG_PLUGIN`, which it
-//! installs on every node, and a Chromium in `LEGION_BROWSER`, as the
-//! console's tests have.
+//! installs on every node, and the lab's desktop browser (`LEGION_BROWSER`,
+//! see tests/common/browser.rs), as the console's tests have.
 
 #![cfg(unix)]
 
@@ -298,11 +298,8 @@ pfctl -q -F states
 #[ignore = "needs root and ZFS on FreeBSD, two more nodes and the image; see the module docs"]
 fn a_replicated_database_fails_over_and_its_old_primary_rejoins() {
     let image = std::env::var("LEGION_PG_IMAGE").expect("set LEGION_PG_IMAGE");
-    let browser = std::env::var("LEGION_BROWSER").expect("set LEGION_BROWSER to a Chromium");
-    assert!(
-        std::path::Path::new(&browser).is_file(),
-        "no browser at {browser}"
-    );
+    // The desktop browser (tests/common/browser.rs), checked up front.
+    std::env::var("LEGION_BROWSER").expect("set LEGION_BROWSER to the lab browser's endpoint");
     let built = plugin();
     let mut lab = Lab::from_env();
     let step = |what: &str| eprintln!("--- {what}");
