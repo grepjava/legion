@@ -118,6 +118,9 @@ def main():
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-gpu",
+            # The consoles' certificates are of each cluster's own CA. This
+            # Chrome has a profile of its own, used for nothing else.
+            "--ignore-certificate-errors",
             "about:blank",
         ],
         stdout=subprocess.DEVNULL,
