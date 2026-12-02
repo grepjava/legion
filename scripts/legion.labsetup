@@ -111,9 +111,11 @@ export LEGION_CLUSTER_LOSE=reboot
 EOF
 # Chromium, for the console's browser test: without it the test's
 # precondition fails rather than the test passing unrun. The native
-# package's `chrome`, else Google's Linux build (`google-chrome`, through
-# the Linux ABI), as FreeBSD 15's package sets have had no native chromium
-# since the lab's base was rebuilt on 15.1.
+# package's `chrome` (the lab's base 4 on, chromium 158 from latest), else
+# Google's Linux build (`google-chrome`, through the Linux ABI), which bases
+# 2 and 3 had while FreeBSD 15's package sets had no native chromium; under
+# the Linux ABI it now and then handed a page a script cut short, garbled
+# or another response's body.
 for b in chrome google-chrome; do
     if command -v "$b" > /dev/null; then
         echo "export LEGION_BROWSER=$(command -v "$b")" >> /var/tmp/lab.env
