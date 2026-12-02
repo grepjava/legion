@@ -3947,7 +3947,10 @@ async fn registry_inspect(
 }
 
 /// The console's pages: a file of the build, or the app's page for any
-/// other path (its router takes it from there).
+/// other path (its router takes it from there). A file of the build this
+/// one lacks (`_app/`) is a 404, not the app's page: a tab opened before
+/// an upgrade asks for the last build's files, and HTML in place of a
+/// script is a syntax error, where a 404 has the app load itself afresh.
 async fn page(uri: Uri) -> Result<Response, Infallible> {
     let path = uri.path().trim_start_matches('/');
     if path.starts_with("api/") {
@@ -3967,6 +3970,13 @@ async fn page(uri: Uri) -> Result<Response, Infallible> {
             bytes,
         )
             .into_response());
+    }
+    if path.starts_with("_app/") {
+        return Ok(Refused(
+            StatusCode::NOT_FOUND,
+            "no such file in this build of the console".into(),
+        )
+        .into_response());
     }
     match legion_console::asset("index.html") {
         Some((bytes, media)) => Ok((
@@ -3990,6 +4000,40 @@ async fn page(uri: Uri) -> Result<Response, Infallible> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn served(path: &str) -> Response {
+        let uri: Uri = path.parse().unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(page(uri))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_file_of_another_build_is_not_found_and_a_page_is_the_app() {
+        // An old build's script, as a tab opened before an upgrade asks.
+        for path in [
+            "/_app/immutable/chunks/Gone-123.js",
+            "/_app/immutable/entry/start.Gone.js",
+            "/_app/version.json.old",
+        ] {
+            let r = served(path);
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+            let media = r.headers().get(header::CONTENT_TYPE);
+            assert!(
+                media.is_none_or(|m| !m.to_str().unwrap().starts_with("text/html")),
+                "{path}: {media:?}"
+            );
+        }
+        // A page of the app's own router: the app (or, built without the
+        // console, the page saying so), never a 404.
+        for path in ["/", "/services", "/docs/getting-started", "/_apps"] {
+            assert_ne!(served(path).status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        // The API's unknown calls stay its own 404.
+        assert_eq!(served("/api/nothing").status(), StatusCode::NOT_FOUND);
+    }
 
     #[test]
     fn the_sign_in_link_names_where_a_browser_reaches_the_console() {

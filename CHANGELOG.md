@@ -317,6 +317,10 @@ members are told their role only on nodes that read it.
   sent again after half a second and a second when the connection drops or
   the network changes, so a blip no longer leaves a page saying "Failed to
   fetch". Changes are still sent once, as one may have gone through.
+- **A tab left open across an upgrade loads afresh**: a file of the console's
+  build the running one lacks (`/_app/...`) is now a 404, so the app loads
+  itself again; before, it got the console's page in place of the script,
+  and broke with "Unexpected token '<'".
 - **Documentation, built in**: a Help section (side bar, the top bar's book,
   F1 or `g h`) with a topic for every page, kind and concept: contents down
   the left, what is on the page to the right, related and next topics, and
