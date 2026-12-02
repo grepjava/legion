@@ -230,6 +230,14 @@ impl Browser {
         b.page("Page.enable", json!({}));
         b.page("Runtime.enable", json!({}));
         b.page("Network.enable", json!({}));
+        // No HTTP cache: on the lab's FreeBSD VMs Chromium (Linux's and
+        // FreeBSD's own alike) now and then answers a request from its disk
+        // cache with another entry's bytes at the entry's own length (a
+        // script that is a font's CSS or an SVG), which the console's
+        // `modulepreload` then import of each module hits; seen with what
+        // the browser received of each (2026-12-02), the console's copies
+        // intact.
+        b.page("Network.setCacheDisabled", json!({ "cacheDisabled": true }));
         b.page(
             "Page.addScriptToEvaluateOnNewDocument",
             json!({ "source": "window.confirm = () => true;" }),
