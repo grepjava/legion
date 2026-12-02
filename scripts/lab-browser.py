@@ -141,12 +141,18 @@ def main():
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
             )
+            print("tunnel: connecting", flush=True)
             while ssh.poll() is None and not stop.is_set():
                 time.sleep(1)
             if ssh.poll() is None:
                 ssh.terminate()
+            # Why it ended, for the log: a refused key, a port taken.
+            for line in (ssh.stderr.read() or "").splitlines()[-5:]:
+                print(f"tunnel: {line}", flush=True)
+            print(f"tunnel: ended ({ssh.returncode})", flush=True)
             time.sleep(2)
 
     tunneling = threading.Thread(target=tunnel, daemon=True)
