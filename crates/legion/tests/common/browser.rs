@@ -44,7 +44,8 @@ const H = {
 };
 "#;
 
-/// The console's scripts a page's syntax errors name, each fetched again
+/// The console's scripts a page's syntax errors (or its build files
+/// answered with an error) name, each fetched again
 /// here with curl and set against the build's own file: `(url, intact)`.
 /// Intact, the console served it right and the browser spoilt it: the lab's
 /// Chromium, Linux's under FreeBSD's Linux ABI, now and then hands a page
@@ -53,7 +54,10 @@ const H = {
 fn scripts_fetched_again(errors: &[String]) -> Vec<(String, bool)> {
     let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../legion-console/dist");
     let mut out = Vec::new();
-    for e in errors.iter().filter(|e| e.starts_with("SyntaxError")) {
+    for e in errors
+        .iter()
+        .filter(|e| e.starts_with("SyntaxError") || e.starts_with("NotFound"))
+    {
         // `(at https://host:port/path:line:column)`: the URL is the first
         // three parts, the build's path what follows the port.
         let Some((_, at)) = e.rsplit_once("(at ") else {
@@ -196,6 +200,7 @@ impl Browser {
         );
         b.page("Page.enable", json!({}));
         b.page("Runtime.enable", json!({}));
+        b.page("Network.enable", json!({}));
         b.page(
             "Page.addScriptToEvaluateOnNewDocument",
             json!({ "source": "window.confirm = () => true;" }),
@@ -248,6 +253,20 @@ impl Browser {
                     d["lineNumber"].as_i64().map_or(-1, |n| n + 1),
                     d["columnNumber"].as_i64().map_or(-1, |n| n + 1),
                 ));
+            }
+            // A file of the console's build answered with an error: what
+            // the browser asked for is not what the console has (a 404 for
+            // a path the browser mangled), which the page itself may only
+            // show as a blank.
+            Some("Network.responseReceived") => {
+                let r = &v["params"]["response"];
+                let (url, status) = (r["url"].as_str().unwrap_or(""), r["status"].as_i64());
+                if url.contains("/_app/") && status.is_some_and(|s| s >= 400) {
+                    self.errors.push(format!(
+                        "NotFound: the console answered {} (at {url}:0:0)",
+                        status.unwrap_or(0)
+                    ));
+                }
             }
             Some("Runtime.consoleAPICalled") if v["params"]["type"] == "error" => {
                 let args: Vec<String> = v["params"]["args"]
@@ -325,18 +344,24 @@ impl Browser {
     /// Waits up to `secs` for `f`, failing with what the page shows.
     pub fn until(&mut self, what: &str, secs: u64, mut f: impl FnMut(&mut Browser) -> bool) {
         let mut deadline = Instant::now() + Duration::from_secs(secs);
-        let mut reloaded = false;
+        // The lab's Chromium (Linux, under the Linux ABI) now and then cuts
+        // a script short, or garbles its request for one (which the console
+        // answers 404, before this with its page: "Unexpected token '<'"): a
+        // reload fetches it afresh. A reload a page
+        // needs again and again is still a failure.
+        let mut reloads = 0;
         while !f(self) {
             if Instant::now() > deadline {
                 let scripts = scripts_fetched_again(&self.errors);
-                // Spoilt by the browser, served right: loaded again, once.
-                if !reloaded && !scripts.is_empty() && scripts.iter().all(|(_, ok)| *ok) {
+                // Spoilt by the browser, served right: loaded again, up to
+                // three times.
+                if reloads < 3 && !scripts.is_empty() && scripts.iter().all(|(_, ok)| *ok) {
+                    reloads += 1;
                     eprintln!(
-                        "the browser spoilt {:?}, which the console serves intact: reloaded ({:?})",
+                        "the browser spoilt {:?}, which the console serves intact: reload {reloads} ({:?})",
                         scripts.iter().map(|(u, _)| u).collect::<Vec<_>>(),
                         self.errors
                     );
-                    reloaded = true;
                     self.errors.clear();
                     self.page("Page.reload", json!({ "ignoreCache": true }));
                     deadline = Instant::now() + Duration::from_secs(secs);
