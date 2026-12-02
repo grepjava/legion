@@ -429,14 +429,14 @@ status() {
 # its standard input, held here on descriptor 8, closes.
 browser_up() {
     command -v cmd.exe > /dev/null || die "--browser needs WSL's Windows interop (cmd.exe)"
-    local home key i
+    local home winkey i
     home=$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2> /dev/null | tr -d '\r')") ||
         die "no Windows profile for the lab browser"
-    key=$home/.ssh/legion_lab_key
+    winkey=$home/.ssh/legion_lab_key
     mkdir -p "$home/.ssh"
-    cmp -s "$root/lab_key" "$key" || cp "$root/lab_key" "$key" || die "no lab key at $key"
+    cmp -s "$key" "$winkey" || cp "$key" "$winkey" || die "no lab key at $winkey"
     rm -f "$root/browser.in" && mkfifo "$root/browser.in" || die "no pipe for the lab browser"
-    cmd.exe /c python "$(wslpath -w "$here/lab-browser.py")" "$(wslpath -w "$key")" "$(port "$1")" \
+    cmd.exe /c python "$(wslpath -w "$here/lab-browser.py")" "$(wslpath -w "$winkey")" "$(port "$1")" \
         < "$root/browser.in" > "$root/browser.log" 2>&1 &
     exec 8> "$root/browser.in"
     trap browser_down EXIT
