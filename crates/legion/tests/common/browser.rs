@@ -44,14 +44,21 @@ const H = {
 };
 "#;
 
+/// `https://authority/path` as `(authority, path)`.
+fn path_of(url: &str) -> Option<(&str, &str)> {
+    url.strip_prefix("https://")?.split_once('/')
+}
+
 /// The console's scripts a page's syntax errors (or its build files
-/// answered with an error) name, each fetched again
-/// here with curl and set against the build's own file: `(url, intact)`.
-/// Intact, the console served it right and the browser spoilt it: the lab's
-/// Chromium, Linux's under FreeBSD's Linux ABI, now and then hands a page
-/// a script cut short ("Unexpected end of input") or garbled, which TLS
-/// rules out on the way.
-fn scripts_fetched_again(errors: &[String]) -> Vec<(String, bool)> {
+/// answered with an error) name, each fetched again here with curl and set
+/// against the build's own file: `(url, intact)`. Intact, the console
+/// served it right and the browser spoilt it: the lab's Chromium, Linux's
+/// under FreeBSD's Linux ABI, now and then hands a page a script cut short
+/// ("Unexpected end of input"), garbled, or another response's body, which
+/// TLS rules out on the way. Host names the browser was given
+/// (`--host-resolver-rules`, as `(host, ip)` in `maps`) are given to curl
+/// alike.
+fn scripts_fetched_again(errors: &[String], maps: &[(String, String)]) -> Vec<(String, bool)> {
     let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../legion-console/dist");
     let mut out = Vec::new();
     for e in errors
@@ -59,20 +66,23 @@ fn scripts_fetched_again(errors: &[String]) -> Vec<(String, bool)> {
         .filter(|e| e.starts_with("SyntaxError") || e.starts_with("NotFound"))
     {
         // `(at https://host:port/path:line:column)`: the URL is the first
-        // three parts, the build's path what follows the port.
+        // three parts.
         let Some((_, at)) = e.rsplit_once("(at ") else {
             continue;
         };
         let url = at.split(':').take(3).collect::<Vec<_>>().join(":");
-        let Some(path) = url
-            .strip_prefix("https://")
-            .and_then(|u| u.split_once('/'))
-            .map(|(_, p)| p.to_owned())
-        else {
+        let Some((authority, path)) = path_of(&url) else {
             continue;
         };
-        let served = Command::new("curl").args(["-sk", url.as_str()]).output();
-        let built = std::fs::read(dist.join(&path));
+        let mut curl = Command::new("curl");
+        curl.arg("-sk");
+        if let Some((host, port)) = authority.rsplit_once(':') {
+            for (_, ip) in maps.iter().filter(|(h, _)| h == host) {
+                curl.args(["--resolve", &format!("{host}:{port}:{ip}")]);
+            }
+        }
+        let served = curl.arg(url.as_str()).output();
+        let built = std::fs::read(dist.join(path));
         let intact = matches!((served, built), (Ok(s), Ok(b)) if s.stdout == b);
         out.push((url, intact));
     }
@@ -91,6 +101,8 @@ pub struct Browser {
     taken: Vec<PathBuf>,
     /// Errors the page reported (exceptions, `console.error`), for a failure's message.
     pub errors: Vec<String>,
+    /// Host names mapped to addresses, as the browser was told.
+    maps: Vec<(String, String)>,
 }
 
 fn pipe() -> (RawFd, RawFd) {
@@ -175,6 +187,18 @@ impl Browser {
                 }
             }
         });
+        // `MAP host ip` rules, for curl to reach the same addresses.
+        let maps = flags
+            .iter()
+            .filter_map(|f| f.strip_prefix("--host-resolver-rules="))
+            .flat_map(|rules| rules.split(','))
+            .filter_map(
+                |rule| match rule.split_whitespace().collect::<Vec<_>>()[..] {
+                    ["MAP", host, ip] => Some((host.to_owned(), ip.to_owned())),
+                    _ => None,
+                },
+            )
+            .collect();
         let mut b = Browser {
             child,
             to,
@@ -184,6 +208,7 @@ impl Browser {
             downloads,
             taken: Vec::new(),
             errors: Vec::new(),
+            maps,
         };
         let target = b.call("Target.createTarget", json!({ "url": "about:blank" }));
         let attached = b.call(
@@ -352,7 +377,7 @@ impl Browser {
         let mut reloads = 0;
         while !f(self) {
             if Instant::now() > deadline {
-                let scripts = scripts_fetched_again(&self.errors);
+                let scripts = scripts_fetched_again(&self.errors, &self.maps);
                 // Spoilt by the browser, served right: loaded again, up to
                 // three times.
                 if reloads < 3 && !scripts.is_empty() && scripts.iter().all(|(_, ok)| *ok) {
