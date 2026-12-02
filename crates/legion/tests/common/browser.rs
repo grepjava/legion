@@ -146,6 +146,14 @@ impl Browser {
                 // The console's certificate is of the cluster's own CA.
                 "--ignore-certificate-errors",
                 "--window-size=1400,1000",
+                // One process: on the lab's FreeBSD VMs Chromium (Linux's
+                // and FreeBSD's own alike) now and then hands a page another
+                // response's body at this one's length (a module that is a
+                // font's CSS, an SVG, the next icon), as what it received
+                // shows, the console's copies intact and the HTTP cache off
+                // alike; the body crosses from the network service to the
+                // page's process through shared memory passed between them.
+                "--single-process",
             ])
             .args(flags)
             .arg(format!("--user-data-dir={}", dir.join("profile").display()))
@@ -230,14 +238,6 @@ impl Browser {
         b.page("Page.enable", json!({}));
         b.page("Runtime.enable", json!({}));
         b.page("Network.enable", json!({}));
-        // No HTTP cache: on the lab's FreeBSD VMs Chromium (Linux's and
-        // FreeBSD's own alike) now and then answers a request from its disk
-        // cache with another entry's bytes at the entry's own length (a
-        // script that is a font's CSS or an SVG), which the console's
-        // `modulepreload` then import of each module hits; seen with what
-        // the browser received of each (2026-12-02), the console's copies
-        // intact.
-        b.page("Network.setCacheDisabled", json!({ "cacheDisabled": true }));
         b.page(
             "Page.addScriptToEvaluateOnNewDocument",
             json!({ "source": "window.confirm = () => true;" }),
