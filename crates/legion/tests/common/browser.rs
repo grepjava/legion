@@ -103,6 +103,9 @@ pub struct Browser {
     pub errors: Vec<String>,
     /// Host names mapped to addresses, as the browser was told.
     maps: Vec<(String, String)>,
+    /// The console's build files the page loaded: `(url, request id)`, for
+    /// what the browser received of one it then could not parse.
+    requests: Vec<(String, String)>,
 }
 
 fn pipe() -> (RawFd, RawFd) {
@@ -209,6 +212,7 @@ impl Browser {
             taken: Vec::new(),
             errors: Vec::new(),
             maps,
+            requests: Vec::new(),
         };
         let target = b.call("Target.createTarget", json!({ "url": "about:blank" }));
         let attached = b.call(
@@ -234,6 +238,14 @@ impl Browser {
     }
 
     fn send(&mut self, method: &str, params: Value, session: bool) -> Value {
+        match self.send_try(method, params, session) {
+            Ok(v) => v,
+            Err(e) => panic!("{method}: {e}"),
+        }
+    }
+
+    /// [`Self::send`], with the browser's refusal returned.
+    fn send_try(&mut self, method: &str, params: Value, session: bool) -> Result<Value, Value> {
         self.next += 1;
         let id = self.next;
         let mut msg = json!({ "id": id, "method": method, "params": params });
@@ -253,9 +265,9 @@ impl Browser {
             };
             if v["id"] == id {
                 if let Some(e) = v.get("error") {
-                    panic!("{method}: {e}");
+                    return Err(e.clone());
                 }
-                return v["result"].clone();
+                return Ok(v["result"].clone());
             }
             self.event(&v);
         }
@@ -286,6 +298,12 @@ impl Browser {
             Some("Network.responseReceived") => {
                 let r = &v["params"]["response"];
                 let (url, status) = (r["url"].as_str().unwrap_or(""), r["status"].as_i64());
+                if url.contains("/_app/")
+                    && let Some(id) = v["params"]["requestId"].as_str()
+                {
+                    self.requests.retain(|(u, _)| u != url);
+                    self.requests.push((url.to_owned(), id.to_owned()));
+                }
                 if url.contains("/_app/") && status.is_some_and(|s| s >= 400) {
                     self.errors.push(format!(
                         "NotFound: the console answered {} (at {url}:0:0)",
@@ -320,6 +338,11 @@ impl Browser {
     /// A command to the page.
     pub fn page(&mut self, method: &str, params: Value) -> Value {
         self.send(method, params, true)
+    }
+
+    /// [`Self::page`], `None` where the page refuses it.
+    fn page_try(&mut self, method: &str, params: Value) -> Option<Value> {
+        self.send_try(method, params, true).ok()
     }
 
     /// Opens `url` and waits for its document to load.
@@ -366,24 +389,70 @@ impl Browser {
             .to_owned()
     }
 
+    /// What the browser received of the build file at `url`, set against
+    /// the build: "intact", or where it first differs and how long it was.
+    fn received(&mut self, url: &str) -> String {
+        use base64::Engine as _;
+        let Some((_, id)) = self.requests.iter().find(|(u, _)| u == url).cloned() else {
+            return "not seen".into();
+        };
+        let r = self.page_try("Network.getResponseBody", json!({ "requestId": id }));
+        let Some(r) = r else {
+            return "its body no longer held".into();
+        };
+        let body = r["body"].as_str().unwrap_or_default();
+        let got = if r["base64Encoded"] == json!(true) {
+            base64::engine::general_purpose::STANDARD
+                .decode(body)
+                .unwrap_or_default()
+        } else {
+            body.as_bytes().to_vec()
+        };
+        let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../legion-console/dist");
+        let Some(built) = path_of(url).and_then(|(_, p)| std::fs::read(dist.join(p)).ok()) else {
+            return "not in the build".into();
+        };
+        if got == built {
+            return "intact".into();
+        }
+        let at = got
+            .iter()
+            .zip(&built)
+            .position(|(a, b)| a != b)
+            .unwrap_or(got.len().min(built.len()));
+        let near = |b: &[u8]| {
+            String::from_utf8_lossy(&b[at.saturating_sub(8)..(at + 8).min(b.len())]).into_owned()
+        };
+        format!(
+            "{} bytes of {}, first differing at byte {at}: {:?} for {:?}",
+            got.len(),
+            built.len(),
+            near(&got),
+            near(&built)
+        )
+    }
+
     /// Waits up to `secs` for `f`, failing with what the page shows.
     pub fn until(&mut self, what: &str, secs: u64, mut f: impl FnMut(&mut Browser) -> bool) {
         let mut deadline = Instant::now() + Duration::from_secs(secs);
-        // The lab's Chromium (Linux, under the Linux ABI) now and then cuts
-        // a script short, or garbles its request for one (which the console
-        // answers 404, before this with its page: "Unexpected token '<'"): a
-        // reload fetches it afresh. A reload a page
-        // needs again and again is still a failure.
+        // The lab's Chromium (Linux's under the Linux ABI, and FreeBSD's
+        // own alike) now and then fails to parse a script the console served
+        // intact (cut short, a byte changed, once another body): a reload
+        // fetches it afresh. A reload a page needs again and again is still
+        // a failure. What the browser received of each says where it went
+        // wrong: on the way, or in the browser.
         let mut reloads = 0;
         while !f(self) {
             if Instant::now() > deadline {
                 let scripts = scripts_fetched_again(&self.errors, &self.maps);
+                let received: Vec<String> =
+                    scripts.iter().map(|(url, _)| self.received(url)).collect();
                 // Spoilt by the browser, served right: loaded again, up to
                 // three times.
                 if reloads < 3 && !scripts.is_empty() && scripts.iter().all(|(_, ok)| *ok) {
                     reloads += 1;
                     eprintln!(
-                        "the browser spoilt {:?}, which the console serves intact: reload {reloads} ({:?})",
+                        "the browser spoilt {:?}, which the console serves intact: reload {reloads} ({:?});                          the browser received {received:?}",
                         scripts.iter().map(|(u, _)| u).collect::<Vec<_>>(),
                         self.errors
                     );
@@ -395,7 +464,8 @@ impl Browser {
                 let text = self.text();
                 panic!(
                     "{what} within {secs} s; the page shows:\n{text}\npage errors: {:?}\n\
-                     scripts fetched again, intact as built: {scripts:?}",
+                     scripts fetched again, intact as built: {scripts:?}
+                     what the browser received of each: {received:?}",
                     self.errors
                 );
             }
