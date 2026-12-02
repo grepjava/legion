@@ -447,6 +447,8 @@ browser_up() {
         }
         sleep 2
     done
+    say "from $1: $(ssh_vm "$1" 'curl -sv -m 3 http://127.0.0.1:9322/json/version 2>&1 | grep -E "^< HTTP|^\* " | tail -3; sockstat -4l | grep 932' 2>&1 | tr '\n' ' ')"
+    say "on Windows: $(powershell.exe -NoProfile -Command "try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 http://127.0.0.1:9322/json/version).StatusCode } catch { \$_.Exception.Message }" 2>&1 | tr -d '\r')"
     die "the lab browser did not reach $1 in 90 s: see $root/browser.log"
 }
 
