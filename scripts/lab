@@ -501,6 +501,9 @@ run() {
         ssh_vm "$vm" 'cd ~/tree && sudo sh -s' < "$setup" > "$root/setup.log" 2>&1 ||
             { tail -15 "$root/setup.log" | cut -c1-120; die "setup failed on $vm"; }
     fi
+    # The lab browser's endpoints, for the tests (tests/common/browser.rs).
+    [ -z "$browser" ] || ssh_vm "$vm" 'printf "%s\n" "export LEGION_BROWSER=http://127.0.0.1:9322" "export LEGION_BROWSER_FILES=http://127.0.0.1:9323" | sudo tee -a /var/tmp/lab.env > /dev/null' ||
+        die "no lab browser settings on $vm"
     local q="--manifest $manifest --profile $profile --pool lpool --out \$HOME/qualify/run"
     [ -z "$only" ] || q="$q --only '$only'"
     ssh_vm "$vm" "cd ~/tree && echo $rev > .qualify-revision && find . -exec touch {} + && chmod +x scripts/qualify && . ~/.cargo/env && { [ ! -r /var/tmp/lab.env ] || . /var/tmp/lab.env; } && export QUALIFY_IMAGE=lab-$n CARGO_INCREMENTAL=0 && (nohup scripts/qualify $q > ~/qualify-run.out 2>&1 < /dev/null &)" || die "qualify did not start"

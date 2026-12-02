@@ -109,17 +109,12 @@ export LEGION_CLUSTER_VMS='lab2=lab@10.78.0.2 lab3=lab@10.78.0.3'
 export LEGION_CLUSTER_KEY=/home/lab/.ssh/id_ed25519
 export LEGION_CLUSTER_LOSE=reboot
 EOF
-# The browser for the console's browser tests: a desktop one, as users have,
-# Chrome on the Windows machine the lab runs on (`scripts/lab run --browser`,
-# scripts/lab-browser.py), its DevTools endpoint and file server brought
-# here. Without it the tests' precondition fails rather than the tests
-# passing unrun. (Chromium on these FreeBSD VMs, Linux's and FreeBSD's own
-# alike, now and then handed a page another response's body: users do not
-# run a browser on the server anyway.)
-if curl -sf -m 5 http://127.0.0.1:9322/json/version > /dev/null; then
-    echo "export LEGION_BROWSER=http://127.0.0.1:9322" >> /var/tmp/lab.env
-    echo "export LEGION_BROWSER_FILES=http://127.0.0.1:9323" >> /var/tmp/lab.env
-fi
+# The browser for the console's browser tests is a desktop one, as users
+# have: Chrome on the Windows machine the lab runs on, which `scripts/lab run
+# --browser` brings here and names in this file after setup. Without it the
+# tests' precondition fails rather than the tests passing unrun. (Chromium on
+# these FreeBSD VMs, Linux's and FreeBSD's own alike, now and then handed a
+# page another response's body: users do not run a browser on the server.)
 # axe-core, for the console test's accessibility step, copied in by the
 # run (--copy ...:/var/tmp/axe.min.js) from the console's devDependencies.
 if [ -f /var/tmp/axe.min.js ]; then
