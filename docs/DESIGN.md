@@ -2465,8 +2465,9 @@ WireGuard and bridge, with tasks as VNET jails attached to the node bridges.
 2. ~~Package distribution~~ Decided: both. Release tarballs for amd64
    (`packaging/freebsd/release.sh`, with an rc.d script) are on GitHub,
    and the port `sysutils/legion` (`packaging/freebsd/port`, amd64 and
-   aarch64) last passed `poudriere testport` on 15.1 amd64 at v0.2.0, and
-   v0.2.0 builds and passes its unit tests on 15.1 arm64. It is filed as a new port (FreeBSD
-   bug 300441), its `distinfo` made for v0.2.0.
+   aarch64) last passed `poudriere testport` on 15.1 amd64 at v0.3.0, and
+   v0.2.0 built and passed its unit tests on 15.1 arm64. It is in the ports
+   tree since v0.2.0 (FreeBSD bug 300441), the update to v0.3.0 filed as
+   bug 301441, its `distinfo` made for v0.3.0.
 3. ~~Licence~~ Decided: BSD-2-Clause, which fits the FreeBSD ecosystem.
 4. ~~Manage the system Podman's containers~~ Decided: no; Legion runs its own jails and leaves other runtimes alone.

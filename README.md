@@ -31,9 +31,9 @@ partitions and drains with stated guarantees, deployments pinned to
 digests, recovery drills, image signatures, revocation and an audit trail.
 A web console (`legion daemon --console-listen`, [CONSOLE.md](CONSOLE.md))
 runs the cluster from a browser as the signed-in user. [PHASE.md](PHASE.md)
-tracks what is built and what is next, including the work on main since
-v0.2.0 (Volume failover, alerts sent, checks before disruption, 30 days of
-usage, native recipes).
+tracks what is built and what is next; v0.3.0 added replicated databases,
+Volume failover, `legion ha` and witness managers, alerts sent, checks
+before disruption, 30 days of usage and native recipes.
 
 Sizes measured: the planner up to 200 nodes, 1,000 services and 5,000
 tasks (78 ms a pass); a node's pf up to 2,000 services (a service added
