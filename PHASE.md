@@ -8,8 +8,9 @@ Current work: **none scheduled**. Phases 1 to 4 met their exit criteria,
 phase 5's features are built (bhyve since as VM pods), and the hardening is
 done, ROADMAP.md's milestones with it (PLAN.md's phases 1 to 9). Since
 v0.1.19 the work has been the web console, released as v0.2.0 ([CONSOLE.md](CONSOLE.md));
-since v0.2.0, the console's phases 7 to 12, Legion's native base image and
-recipes, and more metrics (the last section below). The Linux port
+since v0.2.0, replicated databases, high availability, the console's phases
+7 to 12, Legion's native base image and recipes, and more metrics, released
+as v0.3.0 (the last section below). The Linux port
 ([LINUX-PORT-ROADMAP.MD](LINUX-PORT-ROADMAP.MD)) is kept in view, not
 scheduled.
 
@@ -1599,11 +1600,25 @@ bridge); a builder node runs the daemon's own binary (`--builder`, once
 `--jailer`), and jailer's root tests are in `crates/legion/tests/local_jail.rs`.
 jailer's repository is archived, and its port report (bug 300442) was
 withdrawn on 2026-11-18; the port's `distinfo` and crates are made for
-v0.2.0, and bug 300441 is to be updated to it.
+v0.2.0, and the port went into the ports tree at v0.2.0 on 2026-11-21
+(2cfa5f24dc10, bug 300441).
 
-### Since v0.2.0
+### v0.3.0
 
-On main, not yet released (120 commits to 35f284b):
+v0.3.0, tagged on 2026-12-03, carries the 431 commits since v0.2.0. It
+was qualified on the lab at profile `cluster`: every step of the manifest
+passed on current code (the record at f0a4e69, then at 883a2c7 the steps
+since changed), the console's browser tests with Chrome on the lab's
+Windows machine (`scripts/lab run --browser`, at 711a2b6), and the upgrade
+drill from v0.2.0 (at 0103173). Besides what follows:
+- **Replicated databases** (docs/REPLICATION.md): a replication SPI, a
+  PostgreSQL plugin built in, failover with the old primary fenced, the
+  Service's address on the primary alone, WAL archived to S3 and restores
+  to a point in time; the primary handed over before a drain, update or
+  scale-down. Agent protocol 4.
+- **High availability** (docs/HA.md): `legion ha`, witness managers, a
+  preferred leader and primary, `legion node lead`, self-fencing pods, and
+  a cluster that rides out a stalling network.
 - **Replicated Volumes fail over**: a replica's `failover: automatic`
   carries the Volume on from its last copy once its node is down (a claim
   asking for it needs `onPartition: stop`), or by hand with `legion volume

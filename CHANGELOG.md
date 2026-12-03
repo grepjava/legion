@@ -9,6 +9,8 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
+## 0.3.0 (2026-12-03)
+
 Since 0.2.0. Agents and managers speak protocol 4 (a task's spec may make
 it a member of a replicated database); the usual upgrade order holds
 (managers first, one at a time, then workers), and a replicated Service's

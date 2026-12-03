@@ -21,10 +21,10 @@ tagged, so between releases it lags `Cargo.lock`.
 4. Test it: `make stage check-plist stage-qa package` with
    `DEVELOPER=yes`, `portlint -AC`, then in poudriere (`poudriere testport
    -o sysutils/legion`) on FreeBSD 15 for amd64 and aarch64.
-5. Submit it to the ports tree at https://bugs.freebsd.org. The port is
-   filed as a new port in bug 300441: attach the new
-   `git format-patch` against ports main there, marking the old one
-   obsolete.
+5. Submit it at https://bugs.freebsd.org. The port is in the ports tree
+   (sysutils/legion, committed from bug 300441), so an update is a new
+   report, "sysutils/legion: Update to X.Y.Z", with a `git format-patch`
+   of the change against ports main and the testport log attached.
 
 Without root, point the ports framework at directories of your own:
 `PORTSDIR`, `DISTDIR`, `WRKDIRPREFIX` and `PORT_DBDIR`, with `BATCH=yes`.
