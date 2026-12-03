@@ -973,6 +973,7 @@ impl DispatcherService {
         if confirmed {
             let mut at = self.confirmed.lock().unwrap();
             *at = Some(at.map_or(began, |at| at.max(began)));
+            self.store().note_leader();
         }
         confirmed
     }
@@ -1004,6 +1005,8 @@ impl DispatcherService {
         let tick = self.period.min(Duration::from_secs(1));
         let mut leading_since: Option<Instant> = None;
         let mut stalls = Stalls::new(tick, Instant::now());
+        // When this leader last found itself unconfirmed.
+        let mut unconfirmed: Option<Instant> = None;
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(tick) => {}
@@ -1020,9 +1023,29 @@ impl DispatcherService {
                 self.seen.lock().unwrap().clear();
                 continue;
             }
+            // Counted only while a majority confirms this leader, within
+            // its lease, and from when it last did not: so once a majority
+            // of the managers last heard from a leader at some time, no
+            // leader counts a node's silence from before that time and a
+            // lease. A node's agent cut off asks them (`standing`) and
+            // keeps its pods that must not run twice that much longer:
+            // with the leader lost, the others have none for 20 to 40 s,
+            // as long as it would otherwise wait (seen 2026-12-03).
+            let lease = self.lease();
+            if !self
+                .confirmed
+                .lock()
+                .unwrap()
+                .is_some_and(|at| at.elapsed() < lease)
+            {
+                unconfirmed = Some(Instant::now());
+                continue;
+            }
             // Not before this manager last ran again: a node is not
             // silent for the time the leader itself was not listening.
-            let since = (*leading_since.get_or_insert_with(Instant::now)).max(stalls.resumed);
+            let since = (*leading_since.get_or_insert_with(Instant::now))
+                .max(stalls.resumed)
+                .max(unconfirmed.unwrap_or(stalls.resumed));
             let nodes = match self.store().list(Kind::Node, None) {
                 Ok(l) => l.objects,
                 Err(e) => {
@@ -1269,6 +1292,22 @@ impl Dispatcher for DispatcherService {
             .await?;
         Ok(Response::new(ClaimVolumeResponse {
             claim_json: serde_json::to_vec(&claim).map_err(internal)?,
+        }))
+    }
+
+    async fn standing(
+        &self,
+        req: Request<legion_proto::v1::StandingRequest>,
+    ) -> Result<Response<legion_proto::v1::StandingResponse>, Status> {
+        // Any node of the cluster may ask; it learns no more than timing.
+        self.worker(&req)?;
+        let m = self.store().raft.metrics().borrow().clone();
+        let voters = m.membership_config.membership().voter_ids().collect();
+        Ok(Response::new(legion_proto::v1::StandingResponse {
+            id: self.api.id,
+            voters,
+            heard_ms_ago: self.store().heard_leader().elapsed().as_millis() as u64,
+            lease_ms: self.lease().as_millis() as u64,
         }))
     }
 

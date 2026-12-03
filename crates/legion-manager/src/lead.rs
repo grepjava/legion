@@ -120,6 +120,28 @@ pub(crate) async fn hand_over(
     }
 }
 
+/// The file `service legion restart` leaves in the data directory before it
+/// stops the daemon (the rc script's `restart_precmd`).
+pub const RESTARTING: &str = "restarting";
+
+/// How old that file may be to count: a restart starts again at once.
+const RESTARTING_FOR: Duration = Duration::from_secs(60);
+
+/// Whether this stop is a restart's, back within the followers' lease: a
+/// leader then keeps leadership, no election held, as before a stop
+/// handed it on. The file is taken either way, so a later stop is not
+/// taken for one.
+pub fn restarting(data_dir: &std::path::Path) -> bool {
+    let file = data_dir.join(RESTARTING);
+    let fresh = std::fs::metadata(&file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < RESTARTING_FOR);
+    let _ = std::fs::remove_file(&file);
+    fresh
+}
+
 /// The longest a manager stopping hands leadership on before it goes all
 /// the same: two leases and the campaign, with room to spare.
 const ON_STOP: Duration = Duration::from_secs(60);
@@ -134,10 +156,15 @@ const ON_STOP: Duration = Duration::from_secs(60);
 /// after its leader's machine shut down, 4 s before a leader was there).
 /// Handing on, the agents are answered again after about a lease. Nothing
 /// for a manager not leading, nor one alone.
-pub(crate) async fn on_stop(api: &ApiService) {
+pub(crate) async fn on_stop(api: &ApiService, data_dir: &std::path::Path) {
+    let restarting = restarting(data_dir);
     let raft = api.store.raft.clone();
     let m = raft.metrics().borrow().clone();
     if m.current_leader != Some(api.id) {
+        return;
+    }
+    if restarting {
+        tracing::info!("restarting while leading: leadership kept, back within its lease");
         return;
     }
     let witnesses = crate::managers::witnesses(&api.store).unwrap_or_default();
@@ -174,5 +201,30 @@ pub(crate) async fn on_stop(api: &ApiService) {
             to,
             "handing leadership on took over {ON_STOP:?}; stopping all the same"
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A restart's file, fresh, makes the stop a restart's, once; none, or
+    /// an old one, does not.
+    #[test]
+    fn a_stop_is_a_restart_only_with_a_fresh_file_and_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!restarting(dir.path()));
+        std::fs::write(dir.path().join(RESTARTING), "").unwrap();
+        assert!(restarting(dir.path()));
+        assert!(!restarting(dir.path()), "taken by the first stop");
+        let old = std::fs::File::create(dir.path().join(RESTARTING)).unwrap();
+        old.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+        drop(old);
+        assert!(
+            !restarting(dir.path()),
+            "an old file is a restart that never came back"
+        );
+        assert!(!dir.path().join(RESTARTING).exists());
     }
 }

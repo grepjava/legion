@@ -9,6 +9,17 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
+- **Losing the leader no longer stops pods that must not run twice.** With
+  the leader crashed or powered off, the cluster had no leader for 20 to
+  40 s, as long as agents waited before they stopped their `onPartition:
+  stop` pods. A leader now counts a node's silence only while a majority
+  confirms it, every manager notes when it last heard from a leader, and an
+  agent answered by none asks them (`Dispatcher.Standing`): while a
+  majority has heard from no leader, its pods run on.
+- **`service legion restart` keeps a leader leading.** Only a stop hands
+  leadership on; the rc script tells a restart from it. To upgrade the
+  leader that way, unpack the new release, then restart.
+
 - **A member told its role or primary while its pod was being made no
   longer misses it.** The agent tells a task each change once, and the
   worker dropped it while pulling images or waiting to remove a pod left

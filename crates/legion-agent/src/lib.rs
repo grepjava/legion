@@ -1386,6 +1386,9 @@ async fn heartbeats<R: Runtime, C: Control>(
 ) {
     let mut period = Duration::from_secs(1);
     let mut failing = false;
+    // Asking the managers where leadership stands, while none answers.
+    let mut asked: Option<tokio::time::Instant> = None;
+    let mut kept = false;
     let mut usage_due = tokio::time::Instant::now();
     let mut prev_net = None;
     let mut prev_io = None;
@@ -1443,6 +1446,7 @@ async fn heartbeats<R: Runtime, C: Control>(
                     tracing::info!("heartbeats reach the managers again");
                     failing = false;
                 }
+                (asked, kept) = (None, false);
                 period = p;
             }
             Err(e) => {
@@ -1463,6 +1467,37 @@ async fn heartbeats<R: Runtime, C: Control>(
                     tracing::warn!("heartbeat: {e}");
                     failing = true;
                 }
+                // No leader answers: while a majority of the managers says
+                // none has been heard from, none counts this node's
+                // silence, and its pods that must not run twice keep
+                // running (control::counted_from).
+                let now = tokio::time::Instant::now();
+                let (at, down_after) = *heard.lock().unwrap_or_else(|e| e.into_inner());
+                if now.duration_since(at) >= STANDING_AFTER
+                    && asked.is_none_or(|a| now.duration_since(a) >= STANDING_EVERY)
+                {
+                    asked = Some(now);
+                    if let Some(from) = control::counted_from(&control.standing().await) {
+                        let mut h = heard.lock().unwrap_or_else(|e| e.into_inner());
+                        if from > h.0 {
+                            h.0 = from;
+                            let now = tokio::time::Instant::now();
+                            let until = (legion_runtime::fence::monotonic_ms()
+                                + down_after.as_millis() as u64)
+                                .saturating_sub(now.duration_since(from).as_millis() as u64);
+                            if let Err(e) = legion_runtime::fence::renew(&lease, until) {
+                                tracing::error!(lease = %lease.display(), "renewing the lease: {e}");
+                            }
+                            if !kept {
+                                tracing::warn!(
+                                    since = ?now.duration_since(from),
+                                    "no leader answers, but a majority of the managers has heard from none lately: this node's pods that must not run twice keep running"
+                                );
+                                kept = true;
+                            }
+                        }
+                    }
+                }
                 // Another manager may answer sooner.
                 tokio::time::sleep(period.min(Duration::from_secs(1))).await;
                 continue;
@@ -1471,6 +1506,11 @@ async fn heartbeats<R: Runtime, C: Control>(
         tokio::time::sleep(period).await;
     }
 }
+
+/// How long without an answered heartbeat before the agent asks the
+/// managers where leadership stands, and how often then.
+const STANDING_AFTER: Duration = Duration::from_secs(10);
+const STANDING_EVERY: Duration = Duration::from_secs(2);
 
 /// Registers the node, retrying until the manager takes it.
 async fn register<R, C: Control>(ctx: &Ctx<R, C>, status: &NodeStatus) -> control::Registration {

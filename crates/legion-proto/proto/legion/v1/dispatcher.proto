@@ -54,6 +54,27 @@ service Dispatcher {
   // certified as one and added to Raft as a learner, as a manager joining
   // is.
   rpc Promote(PromoteRequest) returns (PromoteResponse);
+  // What this manager knows of the cluster's leadership, answered by any
+  // manager, leading or not: for an agent no manager answers heartbeats
+  // for, which keeps its pods that must not run twice while a majority of
+  // the managers has heard from no leader (docs/PARTITIONS.md).
+  rpc Standing(StandingRequest) returns (StandingResponse);
+}
+
+message StandingRequest {}
+
+message StandingResponse {
+  // This manager's Raft id, and the voters of the configuration it knows.
+  uint64 id = 1;
+  repeated uint64 voters = 2;
+  // Milliseconds since it last heard from a leader (took its log or
+  // heartbeat; leading, was confirmed by a majority), or since it started
+  // if later.
+  uint64 heard_ms_ago = 3;
+  // A leader counts nodes' silence only while a majority confirmed it
+  // within this lease: none counts from before the time a majority last
+  // heard from one and this.
+  uint64 lease_ms = 4;
 }
 
 message RenewRequest {

@@ -41,6 +41,7 @@ command_args="-f -r -R 5 -H -P ${pidfile} -o ${legion_log} -- ${legion_bin} daem
     --data-dir ${legion_data_dir} --run-dir ${legion_run_dir} ${legion_args}"
 required_files=${legion_bin}
 start_precmd=legion_precmd
+restart_precmd=legion_restart_precmd
 
 legion_precmd()
 {
@@ -50,6 +51,13 @@ legion_precmd()
 	fi
 	install -d -m 700 "${legion_data_dir}"
 	install -d -m 700 "${legion_run_dir}"
+}
+
+# A restart is back at once: a leading manager keeps leadership through it
+# rather than hand it on first, as it does when it stops (docs/HA.md).
+legion_restart_precmd()
+{
+	touch "${legion_data_dir}/restarting" 2>/dev/null || true
 }
 
 run_rc_command "$1"

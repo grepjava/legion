@@ -205,6 +205,34 @@ the same rate. Cut off, such a pod doesn't run at all, which is the price:
 a node cut off from the managers but serving its clients stops serving
 them.
 
+**The leader lost (since 2026-12-03).** With the leader gone (a crash, a
+power cut), the other managers have none for 20 to 40 s: each waits out
+the old leader's lease (20 s), then stands, sometimes more than once. No
+heartbeat is answered meanwhile, so an agent counting only from its last
+answer stopped its pods as a new leader was being elected: on 2026-12-03 a
+database's replica, on a node that never lost the cluster, 2 s before one
+was. So a leader counts a node's silence only while a majority of the
+managers confirmed it within its lease (10 s), and anew from each moment
+it finds itself unconfirmed; and every manager notes when it last heard
+from a leader (took its log or heartbeat, or, leading, was confirmed). An
+agent answered by no leader for 10 s asks every manager where leadership
+stands (`Dispatcher.Standing`), every 2 s. When a majority of the voters
+answers, none having heard from a leader for that lease and 5 s more, no
+leader can be confirmed yet (any majority confirming one shares a manager
+with them), and each has found itself unconfirmed since: none counts the
+node's silence from before a tick (1 s) before they answered. The agent
+takes their answer as an answered heartbeat, 2 s back, and renews its lease
+(below) to match. So its pods run on while the managers elect a leader, and
+the new leader counts from when it first finds itself confirmed. An agent
+cut off from a majority learns nothing and stops them as before, and one
+whose managers hear from a leader (it alone is cut off from it) as well. A
+leader that stops cleanly hands leadership on first ([HA](HA.md)), so the
+cluster is without one only when it is lost. Tested:
+`a_majority_hearing_from_no_leader_puts_off_when_silence_counts` (the
+agent's rule) and `a_pod_that_must_not_run_twice_outlives_its_leader_lost`
+(lab: the leader's daemon killed, such a pod on another node running on
+through the election).
+
 A stop doesn't wait for the managers: a status report under way gives way
 to it, and is sent again once they answer. Tested:
 `a_task_that_must_not_run_twice_is_replaced_after_its_node_stopped_it`

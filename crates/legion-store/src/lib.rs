@@ -119,6 +119,8 @@ pub struct Store {
     path: std::path::PathBuf,
     /// Set while this leader hands leadership on ([`Store::hush`]).
     hushed: Arc<std::sync::atomic::AtomicBool>,
+    /// When this manager last heard from a leader ([`Store::heard_leader`]).
+    leader_heard: Arc<std::sync::Mutex<std::time::Instant>>,
 }
 
 /// This leader kept quiet while it hands leadership on: it writes nothing
@@ -144,6 +146,23 @@ impl Store {
     pub fn hush(&self) -> Hush {
         self.hushed.store(true, std::sync::atomic::Ordering::SeqCst);
         Hush(self.hushed.clone())
+    }
+
+    /// A leader was heard from now: its log or heartbeat taken as a
+    /// follower's, or, leading, a majority confirming it.
+    pub fn note_leader(&self) {
+        let now = std::time::Instant::now();
+        let mut at = self.leader_heard.lock().unwrap_or_else(|e| e.into_inner());
+        *at = (*at).max(now);
+    }
+
+    /// When this manager last heard from a leader (see
+    /// [`Store::note_leader`]), or started, if later. A leader counts nodes'
+    /// silence only while a majority confirms it, so once a majority of the
+    /// managers last heard from one at some time, none has counted since
+    /// that time and a lease (docs/PARTITIONS.md).
+    pub fn heard_leader(&self) -> std::time::Instant {
+        *self.leader_heard.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether this leader is handing leadership on: it writes nothing and
@@ -211,6 +230,9 @@ impl Store {
             state,
             path,
             hushed: Default::default(),
+            // Before it started it may have heard one up to the moment it
+            // stopped: counted as heard now.
+            leader_heard: Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
         })
     }
 

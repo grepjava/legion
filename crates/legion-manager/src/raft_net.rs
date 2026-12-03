@@ -539,7 +539,17 @@ impl raft_server::Raft for RaftService {
         self.known(&rpc.vote)?;
         self.speaks_for(caller.as_deref(), &rpc.vote)?;
         self.compatible(peer, &rpc.vote)?;
-        self.answer(self.store.raft.append_entries(rpc).await)
+        let said = self.store.raft.append_entries(rpc).await;
+        // Heard from a leader, unless it was told of a newer one: what a
+        // node's agent cut off asks about (`Dispatcher.Standing`). Noted
+        // even for a log that did not match: more often is only safer.
+        if !matches!(
+            said,
+            Ok(openraft::raft::AppendEntriesResponse::HigherVote(_))
+        ) {
+            self.store.note_leader();
+        }
+        self.answer(said)
     }
 
     async fn vote(&self, req: Request<RaftPayload>) -> Result<Response<RaftPayload>, Status> {
@@ -562,7 +572,10 @@ impl raft_server::Raft for RaftService {
         self.known(&rpc.vote)?;
         self.speaks_for(caller.as_deref(), &rpc.vote)?;
         self.compatible(peer, &rpc.vote)?;
-        self.answer(self.store.raft.install_snapshot(rpc).await)
+        let said = self.store.raft.install_snapshot(rpc).await;
+        // Heard from a leader, as with its log (`append_entries`).
+        self.store.note_leader();
+        self.answer(said)
     }
 
     async fn read_index(&self, req: Request<RaftPayload>) -> Result<Response<RaftPayload>, Status> {

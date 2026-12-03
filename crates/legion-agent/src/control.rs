@@ -154,6 +154,74 @@ pub trait Control: Send + Sync + 'static {
     /// Sessions users open with the node's tasks, as any manager offers
     /// them.
     fn sessions(&self, node: &str) -> mpsc::Receiver<Offer>;
+
+    /// What each manager reachable says of the cluster's leadership
+    /// ([`counted_from`]); none from managers before it.
+    fn standing(&self) -> impl Future<Output = Vec<Standing>> + Send {
+        std::future::ready(Vec::new())
+    }
+}
+
+/// A manager's word on the cluster's leadership (`Dispatcher.Standing`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    /// Its Raft id, and the voters it knows.
+    pub id: u64,
+    pub voters: Vec<u64>,
+    /// When it last heard from a leader, at the latest: when its answer
+    /// came, less how long ago it said.
+    pub heard: tokio::time::Instant,
+    /// How long a leader counts nodes' silence after a majority last
+    /// confirmed it.
+    pub lease: Duration,
+    /// When it was asked.
+    pub asked: tokio::time::Instant,
+}
+
+/// Room for a leader's loop to have run past its lease, and found itself
+/// unconfirmed.
+pub const STANDING_MARGIN: Duration = Duration::from_secs(5);
+
+/// How far before the managers were asked a leader may count from: its
+/// loop's tick (1 s), with room.
+pub const STANDING_SLACK: Duration = Duration::from_secs(2);
+
+/// From the managers' answers, the earliest time any leader may count this
+/// node's silence from, as an answered heartbeat would say: when a majority
+/// of the voters answered, none of them having heard from a leader for a
+/// lease and [`STANDING_MARGIN`] before they were asked.
+///
+/// A leader counts silence only while a majority confirmed it within its
+/// lease, and anew from each tick it finds itself unconfirmed. A majority
+/// that heard from no leader until it answered means no leader was
+/// confirmed by then (any majority confirming one shares a manager with
+/// it), and every leader had lost its confirmation (a lease after their
+/// last word, and the margin for its loop): so each was still unconfirmed
+/// up to a tick before they answered, and counts from no earlier than
+/// that. With the leader lost, the cluster has none for 20 to 40 s; an
+/// agent counting only from its last answered heartbeat stopped its pods
+/// that must not run twice as one was being elected (seen 2026-12-03).
+/// Cut off from a majority, it learns nothing, and stops them as before.
+pub fn counted_from(answers: &[Standing]) -> Option<tokio::time::Instant> {
+    let set = |v: &[u64]| -> Vec<u64> {
+        let mut v = v.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let voters = set(&answers.first()?.voters);
+    if voters.is_empty() || answers.iter().any(|a| set(&a.voters) != voters) {
+        return None;
+    }
+    let mine: Vec<&Standing> = answers.iter().filter(|a| voters.contains(&a.id)).collect();
+    let ids = set(&mine.iter().map(|a| a.id).collect::<Vec<_>>());
+    if ids.len() * 2 <= voters.len() {
+        return None;
+    }
+    let heard = mine.iter().map(|a| a.heard).max()?;
+    let lease = answers.iter().map(|a| a.lease).max()?;
+    let asked = mine.iter().map(|a| a.asked).min()?;
+    (asked >= heard + lease + STANDING_MARGIN).then(|| asked - STANDING_SLACK)
 }
 
 /// A session a manager offers the agent.
@@ -987,12 +1055,95 @@ impl Control for GrpcControl {
     fn down_after_heartbeats(&self) -> u32 {
         self.down_after.load(std::sync::atomic::Ordering::Relaxed)
     }
+
+    async fn standing(&self) -> Vec<Standing> {
+        let managers = self.conn.lock().unwrap().managers.clone();
+        let asks = managers.into_iter().map(|addr| {
+            let tls = self.tls.clone();
+            async move {
+                let channel = connect(&addr, tls.as_ref()).ok()?;
+                let mut c = DispatcherClient::new(channel);
+                let asked = tokio::time::Instant::now();
+                let r = tokio::time::timeout(
+                    STANDING_TIMEOUT,
+                    c.standing(legion_proto::v1::StandingRequest {}),
+                )
+                .await
+                .ok()?
+                .ok()?
+                .into_inner();
+                let came = tokio::time::Instant::now();
+                Some(Standing {
+                    id: r.id,
+                    voters: r.voters,
+                    // Counted back from when its answer came, not from when
+                    // it was made: later, so safe. Before this clock's
+                    // start: not counted.
+                    heard: came.checked_sub(Duration::from_millis(r.heard_ms_ago))?,
+                    lease: Duration::from_millis(r.lease_ms),
+                    asked,
+                })
+            }
+        });
+        futures::future::join_all(asks)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+    }
 }
+
+/// How long a manager may take to say where it stands.
+const STANDING_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// A majority of the voters that heard from no leader for a lease and
+    /// the margin before they were asked: no leader counts from before a
+    /// leader's tick before they were asked. Fewer, disagreeing on the
+    /// voters, or any of them hearing from one lately: nothing learnt.
+    #[test]
+    fn a_majority_hearing_from_no_leader_puts_off_when_silence_counts() {
+        let t0 = tokio::time::Instant::now();
+        let s = |id: u64, heard: u64, asked: u64| Standing {
+            id,
+            voters: vec![1, 2, 3],
+            heard: t0 + Duration::from_secs(heard),
+            lease: Duration::from_secs(10),
+            asked: t0 + Duration::from_secs(asked),
+        };
+        // Two of three, last heard at 0 and 2, asked at 30: from 28, as
+        // a heartbeat answered then, less a leader's tick and room.
+        assert_eq!(
+            counted_from(&[s(1, 0, 30), s(2, 2, 30)]),
+            Some(t0 + Duration::from_secs(28))
+        );
+        // One of three: not a majority.
+        assert_eq!(counted_from(&[s(1, 0, 30)]), None);
+        // The same one twice (two addresses): still one.
+        assert_eq!(counted_from(&[s(1, 0, 30), s(1, 0, 30)]), None);
+        // Asked too soon after: a leader may not have found itself
+        // unconfirmed yet.
+        assert_eq!(counted_from(&[s(1, 0, 16), s(2, 2, 16)]), None);
+        assert_eq!(
+            counted_from(&[s(1, 0, 17), s(2, 2, 17)]),
+            Some(t0 + Duration::from_secs(15))
+        );
+        // One of them heard from a leader lately: it may be counting.
+        assert_eq!(counted_from(&[s(1, 0, 30), s(2, 28, 30)]), None);
+        // A manager not among the voters does not make a majority.
+        let mut other = s(9, 0, 30);
+        other.voters = vec![1, 2, 3];
+        assert_eq!(counted_from(&[s(1, 0, 30), other]), None);
+        // Answers disagreeing on the voters (a change under way).
+        let mut changed = s(2, 0, 30);
+        changed.voters = vec![1, 2, 3, 4];
+        assert_eq!(counted_from(&[s(1, 0, 30), changed]), None);
+        assert_eq!(counted_from(&[]), None);
+    }
 
     #[test]
     fn an_agent_away_from_its_own_manager_goes_back_to_it() {

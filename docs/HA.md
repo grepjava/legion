@@ -137,10 +137,14 @@ with no leader, as long as an agent cut off waits before it stops its
 pods that must not run twice. On 2026-12-03 a database's replica stopped
 that way on a node that never lost the cluster, 36 s after its leader's
 machine shut down and 2 s after weft was elected. A stop now takes about
-21 s longer on the leader, and a quick restart of it hands leadership on
-too (it comes back as a follower, and a `legion.lead` manager is handed
-it back a minute later). A leader that crashes or loses power can't hand
-anything on: that window remains.
+21 s longer on the leader. A restart (`service legion restart`) does not
+hand leadership on: the rc script leaves a file saying so in the data
+directory (`restarting`), and a leader back within its lease keeps it, no
+election held. To upgrade the leader that way, unpack the new release over
+the running one, then `service legion restart`. A leader that crashes or
+loses power can't hand anything on; the agents then ask the managers where
+leadership stands, and keep their pods that must not run twice while a
+majority of them hears from no leader ([PARTITIONS](PARTITIONS.md)).
 
 **A preferred leader.** Leadership otherwise stays wherever the last
 election left it: after the machine meant to lead restarts (a deploy, a

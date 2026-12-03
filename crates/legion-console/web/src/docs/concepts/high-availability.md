@@ -48,9 +48,9 @@ When the leader is lost, the others elect another once they stop hearing it:
 
 - A follower waits a random 10 to 20 s.
 - It refuses to vote while it still trusts the old leader's lease (20 s).
-- So an election comes about 20 to 40 s after the leader went, as a vote can be split and stood again. Nothing is decided meanwhile; running tasks carry on, except that a node whose agent reaches no leader for 40 s stops its pods with `onPartition: stop`.
+- So an election comes about 20 to 40 s after the leader went, as a vote can be split and stood again. Nothing is decided meanwhile; running tasks carry on. A node's agent answered by no leader asks the managers where leadership stands: while most of them have heard from no leader, no node is counted silent, so pods with `onPartition: stop` run on. Only a node cut off from most managers stops them, after 40 s.
 
-A leader that stops cleanly (`service legion stop`, a reboot, an upgrade) does not leave the cluster to elect: it hands leadership on first, as below, to the manager furthest along, and stops about 21 s later. Only a leader that crashes or loses power leaves an election to be held.
+A leader that stops cleanly (`service legion stop`, a reboot) does not leave the cluster to elect: it hands leadership on first, as below, to the manager furthest along, and stops about 21 s later. A restart (`service legion restart`) keeps leadership: the leader is back within its lease. Only a leader that crashes or loses power leaves an election to be held.
 
 ### A manager out of reach does not stand
 

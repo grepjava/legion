@@ -651,12 +651,16 @@ impl Manager {
                 tls::only(RAFT, on),
             ));
         let leading = api;
+        let data_dir = self.data_dir.clone();
+        // A restart's file left by one that never came back is not this
+        // one's.
+        let _ = std::fs::remove_file(data_dir.join(crate::lead::RESTARTING));
         let stopping = {
             let closing_tx = closing_tx.clone();
             async move {
                 shutdown.await;
                 // Serving still: Raft carries the handover.
-                crate::lead::on_stop(&leading).await;
+                crate::lead::on_stop(&leading, &data_dir).await;
                 let _ = closing_tx.send(true);
             }
         };
