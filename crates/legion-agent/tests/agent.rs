@@ -3750,3 +3750,151 @@ async fn a_database_member_is_prepared_tended_and_promoted_as_told() {
     assert!(st.message.contains("reclone"), "{}", st.message);
     h.nothing_left().await;
 }
+
+/// A member told its primary while its pod was still being made (the agent
+/// back, an incomplete pod left that it could not remove yet) prepares with
+/// that topology. The worker dropped the news while it waited to remove
+/// the pod, and the agent tells each change once, so the member prepared
+/// for good with the topology before: "no primary named yet" (seen
+/// 2026-12-03, after a failover named the other member primary).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_told_its_primary_while_its_pod_is_made_prepares_with_it() {
+    use legion_api::replication::spi::Role;
+    let mut h = Harness::new().await;
+    h.rt.add_image("pg:17");
+    // prepare waits, saying how far its data goes, until a primary is named.
+    h.rt.set_plugin(Arc::new(|op: &str, req: &[u8]| {
+        let req: serde_json::Value = serde_json::from_slice(req).unwrap_or_default();
+        match op {
+            "prepare" if req["topology"]["primary"].is_null() => (
+                1,
+                r#"{"error":{"code":"retry","message":"no primary named yet"},"position":{"term":1,"offset":"42"}}"#.into(),
+                String::new(),
+            ),
+            "status" => (
+                0,
+                r#"{"role":"replica","healthy":true,"position":{"term":2,"offset":"50"}}"#.into(),
+                String::new(),
+            ),
+            _ => (0, "{}".into(), String::new()),
+        }
+    }));
+    let told = |epoch: u64, primary: bool| {
+        let mut t = serde_json::json!({
+            "config": { "command": ["/usr/local/bin/repl"] },
+            "epoch": epoch,
+            "role": Role::Replica.as_str(),
+            "topology": { "members": [{ "member": "pg-0" }, { "member": "pg-1" }] }
+        });
+        if primary {
+            t["topology"]["primary"] = serde_json::json!({ "member": "pg-0" });
+        }
+        t
+    };
+    let pod = r#"containers: [{ name: pg, image: "pg:17" }]"#;
+    let member = serde_json::json!({
+        "service": "pg", "stateful": true, "replication": told(1, true)
+    });
+    let key = h.task_with("shop", "pg-1", pod, member).await;
+    h.wait_state(&key, TaskState::Running).await;
+
+    // The agent back finds the pod incomplete and cannot remove it yet; a
+    // failover under way tells the member no primary.
+    h.stop_agent().await;
+    {
+        let mut o = h.store.get(&key).unwrap().unwrap();
+        o.spec["replication"] = told(2, false);
+        let v = o.metadata.version;
+        h.write(o, Precondition::Version(v)).await;
+    }
+    h.rt.unstart("shop_pg-1_pg");
+    h.rt.fail_removes(true);
+    h.start_agent();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Named meanwhile, while the old pod is still in the way.
+    {
+        let mut o = h.store.get(&key).unwrap().unwrap();
+        o.spec["replication"] = told(3, true);
+        let v = o.metadata.version;
+        h.write(o, Precondition::Version(v)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    h.rt.fail_removes(false);
+    eventually("prepared with the primary named", || {
+        h.rt.plugin_calls().iter().any(|c| {
+            let req: serde_json::Value = serde_json::from_slice(&c.2).unwrap_or_default();
+            c.1 == "prepare" && req["epoch"] == 3 && req["topology"]["primary"]["member"] == "pg-0"
+        })
+    })
+    .await;
+    h.wait_state(&key, TaskState::Running).await;
+}
+
+/// A member waiting to start says how far its data goes, as its plugin
+/// said, so a failover can choose it; once it runs, its status takes over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_waiting_to_start_reports_how_far_its_data_goes() {
+    use legion_api::replication::spi::Role;
+    let h = Harness::new().await;
+    h.rt.add_image("pg:17");
+    h.rt.set_plugin(Arc::new(|op: &str, req: &[u8]| {
+        let req: serde_json::Value = serde_json::from_slice(req).unwrap_or_default();
+        match op {
+            "prepare" if req["topology"]["primary"].is_null() => (
+                1,
+                r#"{"error":{"code":"retry","message":"no primary named yet"},"position":{"term":1,"offset":"42"}}"#.into(),
+                String::new(),
+            ),
+            "status" => (
+                0,
+                r#"{"role":"replica","healthy":true,"position":{"term":2,"offset":"50"}}"#.into(),
+                String::new(),
+            ),
+            _ => (0, "{}".into(), String::new()),
+        }
+    }));
+    let told = |primary: bool| {
+        let mut t = serde_json::json!({
+            "config": { "command": ["/usr/local/bin/repl"] },
+            "epoch": 1,
+            "role": Role::Replica.as_str(),
+            "topology": { "members": [{ "member": "pg-0" }, { "member": "pg-1" }] }
+        });
+        if primary {
+            t["topology"]["primary"] = serde_json::json!({ "member": "pg-0" });
+        }
+        t
+    };
+    let pod = r#"containers: [{ name: pg, image: "pg:17" }]"#;
+    let member = serde_json::json!({
+        "service": "pg", "stateful": true, "replication": told(false)
+    });
+    let key = h.task_with("shop", "pg-1", pod, member).await;
+    eventually("its data's position reported while it waits", || {
+        h.members.lock().unwrap().iter().any(|m| {
+            m.task == "shop/pg-1"
+                && m.code == "retry"
+                && m.status.as_ref().is_some_and(|s| {
+                    s.role == Role::Unknown
+                        && !s.healthy
+                        && s.position.is_some_and(|p| p.term == 1 && p.offset == 42)
+                })
+        })
+    })
+    .await;
+
+    let mut o = h.store.get(&key).unwrap().unwrap();
+    o.spec["replication"] = told(true);
+    let v = o.metadata.version;
+    h.write(o, Precondition::Version(v)).await;
+    h.wait_state(&key, TaskState::Running).await;
+    eventually("its status reported once it runs", || {
+        h.members.lock().unwrap().iter().any(|m| {
+            m.task == "shop/pg-1"
+                && m.status
+                    .as_ref()
+                    .is_some_and(|s| s.role == Role::Replica && s.healthy)
+        })
+    })
+    .await;
+}

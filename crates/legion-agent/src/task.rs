@@ -400,6 +400,8 @@ impl<R: Runtime, C: Control> Worker<R, C> {
                     None => return false,
                     Some(Msg::Stop) => self.stopping = true,
                     Some(Msg::Pause(p)) => self.paused = p,
+                    // Kept: the agent tells it once (see `stop_requested`).
+                    Some(Msg::Replication(r)) => self.a.spec.replication = r.map(|r| *r),
                     Some(_) => {}
                 },
             }
@@ -438,13 +440,18 @@ impl<R: Runtime, C: Control> Worker<R, C> {
         }
     }
 
-    /// True if a stop arrived. Other messages are irrelevant while starting:
-    /// the containers are checked once the pod is up.
+    /// True if a stop arrived. A member's role and topology are kept for
+    /// `prepare`: the agent sends each change once, so one dropped here
+    /// left a member preparing with the topology before (seen 2026-12-03:
+    /// told its new primary while its pod was being made, a replica waited
+    /// for good for "no primary named yet"). Other messages are irrelevant
+    /// while starting: the containers are checked once the pod is up.
     fn stop_requested(&mut self) -> bool {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Stop => self.stopping = true,
                 Msg::Pause(p) => self.paused = p,
+                Msg::Replication(r) => self.a.spec.replication = r.map(|r| *r),
                 _ => {}
             }
         }

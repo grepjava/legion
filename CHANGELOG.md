@@ -9,6 +9,12 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
+- **A member told its role or primary while its pod was being made no
+  longer misses it.** The agent tells a task each change once, and the
+  worker dropped it while pulling images or waiting to remove a pod left
+  by a previous run. The member then prepared with the topology before
+  until it was restarted: "no primary named yet", with a primary named.
+
 - **A failover no longer waits for good when every member restarts during
   it.** Told no primary, the members waited to start, while the failover
   waited for a running replica to promote. Members waiting to start now
