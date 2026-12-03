@@ -18,6 +18,11 @@ New work goes under **Unreleased** as it lands on `main`.
   again, losing nothing. A replica named while it waited is promoted onto
   a timeline of its own. The SPI's `retry` from `prepare` may carry
   `position`.
+- **A leading manager that stops hands leadership on first.** Stopped
+  without it, the cluster had no leader for 20 to 40 s. Agents reaching it
+  through no other manager then stopped their `onPartition: stop` pods: a
+  database's replica on a healthy node, on 2026-12-03. Stopping the leader
+  now takes about 21 s longer.
 
 ## 0.3.0 (2026-12-03)
 

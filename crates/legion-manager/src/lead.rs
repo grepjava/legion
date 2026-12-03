@@ -119,3 +119,60 @@ pub(crate) async fn hand_over(
         }
     }
 }
+
+/// The longest a manager stopping hands leadership on before it goes all
+/// the same: two leases and the campaign, with room to spare.
+const ON_STOP: Duration = Duration::from_secs(60);
+
+/// A leader stopping (`service legion stop`, a reboot, an upgrade) hands
+/// leadership to another voter first, caught up with its log, the one
+/// furthest along. Gone without it, the others waited out its lease, then
+/// stood, often more than once: no leader for 20 to 40 s, the time an
+/// agent cut off for stops its pods that must not run twice, so agents
+/// reaching the cluster through no other manager did (seen 2026-12-03: a
+/// database's replica stopped on a node that never lost the cluster, 36 s
+/// after its leader's machine shut down, 4 s before a leader was there).
+/// Handing on, the agents are answered again after about a lease. Nothing
+/// for a manager not leading, nor one alone.
+pub(crate) async fn on_stop(api: &ApiService) {
+    let raft = api.store.raft.clone();
+    let m = raft.metrics().borrow().clone();
+    if m.current_leader != Some(api.id) {
+        return;
+    }
+    let witnesses = crate::managers::witnesses(&api.store).unwrap_or_default();
+    let membership = m.membership_config.membership();
+    let matched = |id: NodeId| {
+        m.replication
+            .as_ref()
+            .and_then(|r| r.get(&id).copied())
+            .flatten()
+            .map(|l| l.index)
+    };
+    let Some((to, addr)) = membership
+        .voter_ids()
+        .filter(|v| *v != api.id && !witnesses.contains(v))
+        .filter(|v| matched(*v) >= m.last_log_index)
+        .max_by_key(|v| (matched(*v), std::cmp::Reverse(*v)))
+        .and_then(|v| {
+            let addr = membership.nodes().find(|(n, _)| **n == v)?.1.addr.clone();
+            Some((v, addr))
+        })
+    else {
+        tracing::info!("stopping while leading: no other manager caught up to hand leadership to");
+        return;
+    };
+    tracing::info!(to, "stopping while leading: handing leadership on first");
+    match tokio::time::timeout(ON_STOP, hand_over(api, to, &addr)).await {
+        Ok(Ok(took)) => tracing::info!(to, ?took, "handed leadership on; stopping"),
+        Ok(Err(e)) => tracing::warn!(
+            to,
+            "handing leadership on: {}; stopping all the same",
+            e.message()
+        ),
+        Err(_) => tracing::warn!(
+            to,
+            "handing leadership on took over {ON_STOP:?}; stopping all the same"
+        ),
+    }
+}

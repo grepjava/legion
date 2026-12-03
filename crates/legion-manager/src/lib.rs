@@ -642,7 +642,7 @@ impl Manager {
                 tls::only(API, on),
             ))
             .add_service(legion_proto::v1::join_server::JoinServer::new(
-                join::JoinService { api },
+                join::JoinService { api: api.clone() },
             ))
             .add_service(tonic::service::interceptor::InterceptedService::new(
                 RaftServer::new(raft)
@@ -650,10 +650,13 @@ impl Manager {
                     .max_encoding_message_size(MAX_MESSAGE),
                 tls::only(RAFT, on),
             ));
+        let leading = api;
         let stopping = {
             let closing_tx = closing_tx.clone();
             async move {
                 shutdown.await;
+                // Serving still: Raft carries the handover.
+                crate::lead::on_stop(&leading).await;
                 let _ = closing_tx.send(true);
             }
         };

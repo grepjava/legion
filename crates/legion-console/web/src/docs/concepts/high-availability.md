@@ -48,9 +48,9 @@ When the leader is lost, the others elect another once they stop hearing it:
 
 - A follower waits a random 10 to 20 s.
 - It refuses to vote while it still trusts the old leader's lease (20 s).
-- So an election comes about 20 to 30 s after the leader went. Nothing is decided meanwhile; running tasks carry on.
+- So an election comes about 20 to 40 s after the leader went, as a vote can be split and stood again. Nothing is decided meanwhile; running tasks carry on, except that a node whose agent reaches no leader for 40 s stops its pods with `onPartition: stop`.
 
-A leader's daemon restarted within about 20 s causes no election at all.
+A leader that stops cleanly (`service legion stop`, a reboot, an upgrade) does not leave the cluster to elect: it hands leadership on first, as below, to the manager furthest along, and stops about 21 s later. Only a leader that crashes or loses power leaves an election to be held.
 
 ### A manager out of reach does not stand
 
@@ -60,7 +60,7 @@ So a manager coming back after a long time away rejoins as a follower and does n
 
 ### Handing leadership on
 
-Before upgrading or rebooting the leader's machine, hand leadership to another manager: **Lead** on that manager's [Node](/docs/cluster/nodes) page, or `legion node lead NAME`. The leader goes quiet until every lease on it has run out (about 20 s), then asks the manager named to stand, which is elected. Nothing is placed or changed meanwhile; no node is marked down, and running tasks carry on. A witness cannot be named.
+A leader stopping does this by itself. To choose the manager, or to have it done before the machine goes down, hand leadership to another manager: **Lead** on that manager's [Node](/docs/cluster/nodes) page, or `legion node lead NAME`. The leader goes quiet until every lease on it has run out (about 20 s), then asks the manager named to stand, which is elected. Nothing is placed or changed meanwhile; no node is marked down, and running tasks carry on. A witness cannot be named.
 
 Leadership otherwise stays where the last election left it. To have one manager lead whenever it can, label its Node `legion.lead=true`. See [Preferred leader and primary](/docs/concepts/preferred-placement).
 

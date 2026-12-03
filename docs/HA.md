@@ -129,6 +129,19 @@ new leader counts nodes' silence from when it took over, and running tasks
 carry on. A witness can't be named; the leader comes back as a follower,
 able to lead again later.
 
+A leader that stops (`service legion stop`, a reboot, an upgrade) hands
+leadership on this way by itself first, to the voter furthest along with
+the log, then stops; it waits at most 60 s. Gone without it, the others
+waited out its lease and then stood, often more than once: 20 to 40 s
+with no leader, as long as an agent cut off waits before it stops its
+pods that must not run twice. On 2026-12-03 a database's replica stopped
+that way on a node that never lost the cluster, 36 s after its leader's
+machine shut down and 2 s after weft was elected. A stop now takes about
+21 s longer on the leader, and a quick restart of it hands leadership on
+too (it comes back as a follower, and a `legion.lead` manager is handed
+it back a minute later). A leader that crashes or loses power can't hand
+anything on: that window remains.
+
 **A preferred leader.** Leadership otherwise stays wherever the last
 election left it: after the machine meant to lead restarts (a deploy, a
 reboot), another manager leads for good. Label that manager's node
