@@ -56,6 +56,13 @@ fn said(code: i32, stdout: &str, stderr: &str) -> Said {
     )
 }
 
+/// With a failure, how far the member's data goes, if the plugin said
+/// (`prepare` waiting: [`spi::Failure::position`]).
+fn position_said(stdout: &str) -> Option<spi::Position> {
+    let last = stdout.lines().rev().find(|l| !l.trim().is_empty())?;
+    serde_json::from_str::<spi::Failure>(last).ok()?.position
+}
+
 /// What the worker keeps of its member.
 #[derive(Default)]
 pub(super) struct State {
@@ -187,23 +194,33 @@ impl<R: Runtime, C: Control> Worker<R, C> {
                         code = tokio::time::timeout(deadline, rt.wait(&id)) => match code {
                             Ok(Ok(code)) => {
                                 let (out, err) = output_of(rt.as_ref(), &id).await;
-                                Ok(said(code, &out, &err))
+                                let position = (code != 0).then(|| position_said(&out)).flatten();
+                                Ok((said(code, &out, &err), position))
                             }
                             Ok(Err(e)) => Err(Abort::Failed(format!("waiting for the replication prepare: {e}"))),
-                            Err(_) => Ok(Said::Failed("failed".into(), "prepare did not finish in time".into())),
+                            Err(_) => Ok((Said::Failed("failed".into(), "prepare did not finish in time".into()), None)),
                         },
                         // Told another role meanwhile: what it prepares for
                         // is no longer wanted.
                         why = self.retold(told.role) => match why {
                             Some(abort) => Err(abort),
-                            None => Ok(Said::Failed(spi::RETRY.into(), "told another role".into())),
+                            None => Ok((Said::Failed(spi::RETRY.into(), "told another role".into()), None)),
                         },
                     }
                 }
             };
             let _ = rt.stop(&id, std::time::Duration::from_secs(1)).await;
             let _ = rt.remove(&id).await;
-            match outcome? {
+            let (outcome, position) = outcome?;
+            // What it said goes to the leader as the member's report until
+            // the database runs: while it waits, how far its data goes,
+            // so a failover can choose it (none can while every member
+            // waits for a primary to be named); and why it waits.
+            match &outcome {
+                Said::Failed(code, message) => self.waiting(&told, code, message, position),
+                Said::Ok(_) => self.forget_member(),
+            }
+            match outcome {
                 Said::Ok(v) => {
                     tracing::info!(
                         action = v["action"].as_str().unwrap_or(""),
@@ -355,6 +372,36 @@ impl<R: Runtime, C: Control> Worker<R, C> {
         end
     }
 
+    /// The report of a member whose `prepare` failed or waits: no role,
+    /// not healthy, and how far its data goes if the plugin said.
+    fn waiting(
+        &self,
+        told: &TaskReplication,
+        code: &str,
+        message: &str,
+        position: Option<spi::Position>,
+    ) {
+        let report = MemberReport {
+            task: format!("{}/{}", self.a.key.namespace, self.a.key.name),
+            member: self.me().member,
+            applied: 0,
+            status: position.map(|p| spi::Status {
+                role: Role::Unknown,
+                healthy: false,
+                position: Some(p),
+                ..Default::default()
+            }),
+            error: format!("prepare as {}: {message}", told.role.as_str()),
+            code: code.to_owned(),
+            at: chrono_ms(),
+        };
+        self.ctx
+            .members
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(self.a.uid.clone(), report);
+    }
+
     /// The member's report goes with the task.
     pub(super) fn forget_member(&self) {
         self.ctx
@@ -406,5 +453,25 @@ mod tests {
             Said::Failed(c, m) if c == "failed" && m == "b / c / d"
         ));
         assert!(matches!(said(3, "", ""), Said::Failed(_, m) if m == "exited with 3"));
+    }
+
+    #[test]
+    fn a_waiting_prepare_says_how_far_its_data_goes() {
+        let out = "log
+{\"error\":{\"code\":\"retry\",\"message\":\"no primary named yet\"},\"position\":{\"term\":1,\"offset\":\"233815900400\"}}
+";
+        assert_eq!(
+            position_said(out),
+            Some(spi::Position {
+                term: 1,
+                offset: 233_815_900_400
+            })
+        );
+        assert!(matches!(said(1, out, ""), Said::Failed(c, _) if c == "retry"));
+        assert_eq!(
+            position_said("{\"error\":{\"code\":\"retry\",\"message\":\"later\"}}"),
+            None
+        );
+        assert_eq!(position_said(""), None);
     }
 }

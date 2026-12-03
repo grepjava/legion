@@ -165,7 +165,10 @@ It makes the data directory ready to start in that role:
   be replicated (users, access rules, settings), so the first start
   serves.
 - **Primary, existing data:** make sure the replication configuration is
-  in place, and nothing more.
+  in place, and nothing more. Data that was a replica's (a member named
+  primary while it waited to start) starts as a replica with no primary
+  to follow; Legion then calls `promote`, which puts it on a history of
+  its own.
 - **Primary, told to `restore`:** set the data directory up to replay the
   files in `log` up to `to`, then serve as the primary on a history of its
   own. Only once per `id`: told the same again (a restart while it
@@ -182,6 +185,15 @@ It makes the data directory ready to start in that role:
 A replica's `prepare` may need the primary running. If it is not, the
 code is `retry`. Response: `{}`, or `{"action": "cloned" | "rewound" |
 "none"}` for the record.
+
+Waiting (`retry`), it should say how far its data goes, read from its
+files with the database stopped, next to the error:
+`{"error": {...}, "position": {"term": 1, "offset": "..."}}`. A failover
+chooses among the members that say so, as among replicas running. Without
+it, a failover under way while every member waits to start (their tasks
+all restarted, told no primary) could never choose one, and the members
+would wait for a primary to be named for good. Legion counts the
+position as a floor: a member is never ahead of what it says.
 
 ### `status`
 
@@ -257,6 +269,14 @@ Response: `{}`.
 ## What Legion guarantees a plugin
 
 - Two members never get `promote` for the same epoch.
+- A failover promotes the replica furthest ahead, of those running or
+  waiting to start that said how far they are. One exception: when the
+  members that would be chosen all wait to start, or none can be, and
+  the old primary is back (a new task of its member, waiting to start)
+  and at least as far ahead, it is named primary again. It holds all it
+  wrote, and the replicas only what they were sent, so this loses
+  nothing. A replica running is still promoted over it, so a primary that
+  failed can't keep a failover from ending by coming back.
 - `promote` comes only after the previous primary is fenced. Its task
   is stopped, confirmed by its agent, or its node is cut off and every
   task of the Service there has `onPartition: stop` and has passed its

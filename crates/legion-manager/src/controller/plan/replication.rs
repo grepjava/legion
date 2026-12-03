@@ -345,8 +345,19 @@ pub(super) fn pass(
                     target: c.target.as_deref().and_then(|t| ordinal(svc, t)),
                     planned: c.kind == ChangeKind::Switchover,
                 };
-                match candidate(r, &st.primary_position, &choice, &status_of) {
+                let chosen = candidate(r, &st.primary_position, &choice, &status_of);
+                let chosen = match back(c, from, chosen.as_ref().ok().copied(), &status_of) {
+                    Some(i) => Ok(i),
+                    None => chosen,
+                };
+                match chosen {
                     Ok(i) => {
+                        if Some(i) == from {
+                            c.reason = format!(
+                                "{}; it came back, holding all it wrote, before a replica could take over",
+                                c.reason
+                            );
+                        }
                         st.epoch += 1;
                         st.primary = Some(member(svc, i));
                         c.to = Some(member(svc, i));
@@ -683,9 +694,11 @@ fn candidate<'a>(
         .iter()
         .copied()
         .filter(|i| Some(*i) != from && *i < n)
+        // A replica, or a member waiting to start that says how far its
+        // data goes (`prepare` waiting for a primary to be named).
         .filter_map(|i| {
             let x = status_of(i)?;
-            (x.role == Role::Replica).then_some((i, x.position?))
+            (x.role != Role::Primary).then_some((i, x.position?))
         })
         .collect();
     if k > 0 && !force && !c.sync.is_empty() {
@@ -743,6 +756,37 @@ fn candidate<'a>(
             "every replica is further behind than maximumLag".to_owned()
         }
     })
+}
+
+/// The old primary named again, in an automatic failover not yet past
+/// choosing: back (a new task of its member, waiting to start, saying how
+/// far its data goes) and as far as the member that would be promoted, or
+/// with none to promote. It holds all it wrote, replicas only what they
+/// were sent, so naming it loses nothing. Not over a replica running: one
+/// that serves is promoted, as without it, and a primary that failed
+/// cannot keep a failover from ending by coming back. Without it, the old
+/// primary back alone, its replica's node gone too, stayed waiting with
+/// the failover (seen 2026-12-03).
+fn back<'a>(
+    c: &Change,
+    from: Option<u32>,
+    chosen: Option<u32>,
+    status_of: &dyn Fn(u32) -> Option<&'a spi::Status>,
+) -> Option<u32> {
+    if c.kind != ChangeKind::Failover || c.target.is_some() || c.force {
+        return None;
+    }
+    let from = from?;
+    let mine = status_of(from)
+        .filter(|x| x.role == Role::Unknown && !x.healthy)?
+        .position?;
+    match chosen.and_then(status_of) {
+        None => Some(from),
+        Some(x) if x.role == Role::Unknown && !x.healthy => {
+            (x.position.is_none_or(|p| mine >= p)).then_some(from)
+        }
+        Some(_) => None,
+    }
 }
 
 /// Whether the task's node reads a task's `replication`: an agent before

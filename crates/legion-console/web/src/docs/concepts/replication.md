@@ -70,7 +70,7 @@ The leader handles a lost primary in four steps:
 
 1. **The primary is lost**: its node is down and its task orphaned, or its node is up but the task has not been ready, or healthy, for `failoverAfter`.
 2. **Fence it**: on a node that is up, its task is stopped and the stop confirmed. On a node that is down, every task of the Service there must have `onPartition: stop` and have been orphaned for its stop grace period plus 5 s. Otherwise Legion waits and says why.
-3. **Pick a replica**: the one furthest ahead, which reported in the last 15 s from a ready node and is within `maximumLag`. Ties go to the lowest ordinal.
+3. **Pick a replica**: the one furthest ahead, which reported in the last 15 s from a ready node and is within `maximumLag`. Ties go to the lowest ordinal. A member waiting to start, told no primary (all of them restarted, say), reports how far its data goes, and counts too. If the old primary comes back first, waiting to start, and is at least as far ahead as the member that would be picked, which is also waiting, it is named primary again: it holds everything it wrote, so nothing is lost. A replica that is running is always preferred to it.
 4. **Record, then act**: the new epoch and primary are recorded first, then the replica is promoted and the others told to follow it.
 
 With `failover: manual`, Legion stops after step 2 and waits for you to name a member.

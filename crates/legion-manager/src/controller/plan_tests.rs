@@ -5375,6 +5375,180 @@ fn a_manual_failover_reports_the_lost_primary_and_waits() {
     );
 }
 
+impl World {
+    /// Members whose tasks wait to start (`prepare` retrying) say how far
+    /// their data goes, as the agent reports them: no role, not healthy.
+    /// `said` gives each ordinal's offset; the others say nothing.
+    fn members_wait(&mut self, said: &[(u32, u64)]) {
+        use legion_api::replication::{MemberReport, spi};
+        self.memory.members = self
+            .tasks
+            .iter()
+            .filter(|t| t.status.state == TaskState::Running && t.spec.replication.is_some())
+            .filter_map(|t| {
+                let i = t.spec.slot?;
+                let (_, offset) = said.iter().find(|(o, _)| *o == i)?;
+                Some((
+                    format!("shop/{}", t.object.metadata.name),
+                    (
+                        t.spec.node.clone(),
+                        Duration::ZERO,
+                        MemberReport {
+                            task: format!("shop/{}", t.object.metadata.name),
+                            member: format!("{}-{i}", t.spec.service),
+                            status: Some(spi::Status {
+                                role: spi::Role::Unknown,
+                                healthy: false,
+                                position: Some(spi::Position {
+                                    term: 1,
+                                    offset: *offset,
+                                }),
+                                ..Default::default()
+                            }),
+                            code: "retry".into(),
+                            error: "prepare as replica: no primary named yet".into(),
+                            ..Default::default()
+                        },
+                    ),
+                ))
+            })
+            .collect();
+    }
+}
+
+/// A failover under way while every member waits to start, told no
+/// primary (their tasks all restarted: seen 2026-12-03, both members of a
+/// database stopped with its leader's machine): the members say how far
+/// their data goes, so the one furthest ahead is named. Before, a
+/// candidate had to be a running replica, and the members waited for a
+/// primary to be named: neither ever came.
+#[test]
+fn a_failover_chooses_among_members_waiting_to_start() {
+    let mut w = World::new();
+    database(&mut w, DATABASE);
+    w.members_say(1, |_| 100, &[]);
+    w.settle();
+    let n0 = w.node_of(0);
+    w.state(&n0, NodeState::Down);
+    for _ in 0..2 {
+        w.members_say(1, |_| 100, &[0, 1, 2]);
+        w.settle();
+        w.advance(20);
+    }
+    w.members_say(1, |_| 100, &[0, 1, 2]);
+    w.settle();
+    let st = w.replication("pg");
+    assert!(st.change.as_ref().is_some_and(|c| c.to.is_none()));
+    assert!(
+        st.message.contains("no replica heard from"),
+        "{}",
+        st.message
+    );
+
+    // Both replicas wait, told no primary: they say how far they are.
+    w.members_wait(&[(1, 90), (2, 95)]);
+    w.settle();
+    let st = w.replication("pg");
+    assert_eq!(st.primary.as_deref(), Some("pg-2"), "{}", st.message);
+    assert_eq!(st.epoch, 2);
+    assert_eq!(w.roles("pg").get(&2).map(String::as_str), Some("primary"));
+    assert!(w.faults.is_empty(), "{:?}", w.faults);
+}
+
+/// The old primary back before a replica could take over, waiting to
+/// start like the rest: named again, as it holds all it wrote; a replica
+/// running is promoted as before, however far the old primary says it is.
+#[test]
+fn a_failover_names_the_old_primary_again_when_it_is_back_first() {
+    let mut w = World::new();
+    database(&mut w, DATABASE);
+    w.members_say(1, |_| 100, &[]);
+    w.settle();
+    let n0 = w.node_of(0);
+    w.state(&n0, NodeState::Down);
+    for _ in 0..2 {
+        w.members_say(1, |_| 100, &[0, 1, 2]);
+        w.settle();
+        w.advance(20);
+    }
+    w.state(&n0, NodeState::Ready);
+    // Its agent back: the old task is gone from the node.
+    let old = w
+        .tasks
+        .iter()
+        .find(|t| t.spec.slot == Some(0) && t.status.state == TaskState::Orphaned)
+        .map(|t| t.object.metadata.name.clone())
+        .expect("pg-0's old task, orphaned");
+    w.end(&old, TaskState::Shutdown);
+    w.settle();
+    assert!(
+        w.roles("pg").contains_key(&0),
+        "pg-0 runs again: {:?}",
+        w.roles("pg")
+    );
+    // Every member waits; pg-0 is the furthest ahead.
+    w.members_wait(&[(0, 100), (1, 90), (2, 95)]);
+    w.settle();
+    let st = w.replication("pg");
+    assert_eq!(st.primary.as_deref(), Some("pg-0"), "{}", st.message);
+    assert_eq!(st.epoch, 2);
+    assert!(
+        st.change
+            .as_ref()
+            .is_some_and(|c| c.reason.contains("came back")),
+        "{:?}",
+        st.change
+    );
+    assert_eq!(w.roles("pg").get(&0).map(String::as_str), Some("primary"));
+    assert_eq!(w.roles("pg").get(&1).map(String::as_str), Some("replica"));
+}
+
+/// The old primary back, but a replica runs: the replica is promoted.
+#[test]
+fn a_failover_promotes_a_running_replica_over_the_old_primary_back() {
+    use legion_api::replication::spi::Role;
+    let mut w = World::new();
+    database(&mut w, DATABASE);
+    w.members_say(1, |_| 100, &[]);
+    w.settle();
+    let n0 = w.node_of(0);
+    w.state(&n0, NodeState::Down);
+    for _ in 0..2 {
+        w.members_say(1, |_| 100, &[0, 1, 2]);
+        w.settle();
+        w.advance(20);
+    }
+    w.state(&n0, NodeState::Ready);
+    // Its agent back: the old task is gone from the node.
+    let old = w
+        .tasks
+        .iter()
+        .find(|t| t.spec.slot == Some(0) && t.status.state == TaskState::Orphaned)
+        .map(|t| t.object.metadata.name.clone())
+        .expect("pg-0's old task, orphaned");
+    w.end(&old, TaskState::Shutdown);
+    w.settle();
+    w.members_wait(&[(0, 100), (1, 90), (2, 95)]);
+    let key = w
+        .tasks
+        .iter()
+        .find(|t| t.spec.slot == Some(2) && active_running(t))
+        .map(|t| format!("shop/{}", t.object.metadata.name))
+        .unwrap();
+    let s = w
+        .memory
+        .members
+        .get_mut(&key)
+        .unwrap()
+        .2
+        .status
+        .as_mut()
+        .unwrap();
+    (s.role, s.healthy, s.streaming) = (Role::Replica, true, true);
+    w.settle();
+    assert_eq!(w.replication("pg").primary.as_deref(), Some("pg-2"));
+}
+
 /// A member told it is a replica that says it is primary is stopped.
 #[test]
 fn a_member_that_says_it_is_primary_unnamed_is_stopped() {

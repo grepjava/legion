@@ -997,6 +997,13 @@ pub mod spi {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct Failure {
         pub error: Error,
+        /// With `retry` from `prepare`: how far the member's data goes, as
+        /// read from its files with the database stopped. A failover
+        /// chooses among members that say it, so it can end while every
+        /// member waits for a primary to be named, as after a restart of
+        /// them all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub position: Option<Position>,
     }
 
     /// The codes Legion acts on.

@@ -9,6 +9,16 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
+- **A failover no longer waits for good when every member restarts during
+  it.** Told no primary, the members waited to start, while the failover
+  waited for a running replica to promote. Members waiting to start now
+  say how far their data goes (the PostgreSQL plugin reads it with
+  `pg_controldata`), and the failover chooses among them. When the old
+  primary is back first and at least as far ahead, it is named primary
+  again, losing nothing. A replica named while it waited is promoted onto
+  a timeline of its own. The SPI's `retry` from `prepare` may carry
+  `position`.
+
 ## 0.3.0 (2026-12-03)
 
 Since 0.2.0. Agents and managers speak protocol 4 (a task's spec may make

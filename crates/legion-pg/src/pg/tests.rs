@@ -189,8 +189,8 @@ fn a_new_primary_is_made_configured_and_given_its_replication_role() {
     assert!(out.contains("\"none\""), "{out}");
     assert!(!h.ran("initdb"));
     assert!(
-        !data.join("standby.signal").exists(),
-        "a named primary starts as one"
+        data.join("standby.signal").exists(),
+        "a standby named primary starts as a standby, to be promoted onto a timeline of its own"
     );
     let main = std::fs::read_to_string(data.join("postgresql.conf")).unwrap();
     assert_eq!(main.matches(INCLUDE).count(), 1);
@@ -217,7 +217,77 @@ fn a_primary_refuses_a_directory_of_something_else() {
 const CONTROL: &str = "pg_control version number:            1700\n\
 Database system identifier:           7300000000000000001\n\
 Database cluster state:               shut down\n\
-Latest checkpoint's TimeLineID:       1\n";
+Latest checkpoint location:           36/70C9A0F8\n\
+Latest checkpoint's TimeLineID:       1\n\
+Minimum recovery ending location:     0/0\n\
+Min recovery ending loc's timeline:   0\n";
+
+/// A member waiting to start (`retry`) says how far its data goes, read
+/// from its control file, so a failover can choose among members that all
+/// wait for a primary to be named.
+#[test]
+fn a_member_waiting_for_a_primary_says_how_far_its_data_goes() {
+    let s = setup();
+    if !usable(&s) {
+        return;
+    }
+    // No database: it waits, and has nothing to say.
+    let mut h = Fake::default();
+    let e = handle(
+        "prepare",
+        &request(&s, 1, None, Some(Role::Replica)),
+        &mut h,
+    )
+    .unwrap_err();
+    assert_eq!((e.code, e.position), (spi::RETRY, None));
+
+    // A database: as far as its control file knows.
+    std::fs::write(s.data.join("PG_VERSION"), "17").unwrap();
+    std::fs::create_dir_all(s.data.join("global")).unwrap();
+    std::fs::write(s.data.join("global/pg_control"), "").unwrap();
+    h.on("pg_controldata", true, CONTROL, "");
+    let e = handle(
+        "prepare",
+        &request(&s, 1, None, Some(Role::Replica)),
+        &mut h,
+    )
+    .unwrap_err();
+    assert_eq!(e.code, spi::RETRY);
+    assert_eq!(
+        e.position,
+        Some(Position {
+            term: 1,
+            offset: (0x36 << 32) | 0x70C9_A0F8
+        })
+    );
+
+    // A standby's: where its recovery must end, when past its checkpoint.
+    let standby = "Database system identifier:           7300000000000000001\n\
+Database cluster state:               shut down in recovery\n\
+Latest checkpoint location:           36/70000028\n\
+Latest checkpoint's TimeLineID:       1\n\
+Minimum recovery ending location:     36/70C9A000\n\
+Min recovery ending loc's timeline:   2\n";
+    let mut h = Fake::default();
+    h.on("pg_controldata", true, standby, "");
+    let e = handle(
+        "prepare",
+        &request(&s, 1, None, Some(Role::Replica)),
+        &mut h,
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.position,
+        Some(Position {
+            term: 2,
+            offset: (0x36 << 32) | 0x70C9_A000
+        })
+    );
+
+    // Not waiting: nothing said.
+    let e = handle("prepare", &request(&s, 1, None, None), &mut h).unwrap_err();
+    assert_eq!((e.code, e.position), ("failed", None));
+}
 
 #[test]
 fn a_crashed_primary_finishes_recovery_with_the_settings_it_ran_with_before_pg_rewind() {

@@ -33,6 +33,8 @@ const HBA_END: &str = "# legion-replication end";
 pub struct Fail {
     pub code: &'static str,
     pub message: String,
+    /// With `retry` from `prepare`: how far this member's data goes.
+    pub position: Option<Position>,
 }
 
 impl Fail {
@@ -40,6 +42,7 @@ impl Fail {
         Fail {
             code: "failed",
             message: message.into(),
+            position: None,
         }
     }
 
@@ -47,6 +50,7 @@ impl Fail {
         Fail {
             code,
             message: message.into(),
+            position: None,
         }
     }
 }
@@ -271,6 +275,10 @@ pub struct Control {
     pub system: String,
     pub timeline: u64,
     pub state: String,
+    /// How far its log goes, as far as the control file knows: its latest
+    /// checkpoint, or, a standby's, where its recovery must at least end.
+    /// What lies past it in `pg_wal` is not counted.
+    pub position: Option<Position>,
     /// The settings a standby must match or exceed, as the server last
     /// ran with them (`-c NAME=VALUE`).
     pub settings: Vec<(String, String)>,
@@ -299,6 +307,15 @@ pub fn parse_controldata(text: &str) -> R<Control> {
         .and_then(|t| t.parse().ok())
         .ok_or_else(|| Fail::new("pg_controldata: no timeline"))?;
     let state = get("Database cluster state").unwrap_or_default();
+    let at = |key: &str, tli: Option<u64>| -> Option<Position> {
+        let offset = lsn(&get(key)?)?;
+        let term = tli?;
+        (term > 0 && offset > 0).then_some(Position { term, offset })
+    };
+    let position = at("Latest checkpoint location", Some(timeline)).max(at(
+        "Minimum recovery ending location",
+        get("Min recovery ending loc's timeline").and_then(|t| t.parse().ok()),
+    ));
     let settings = RECORDED
         .iter()
         .filter_map(|(key, name)| Some(((*name).to_owned(), get(key)?)))
@@ -308,8 +325,15 @@ pub fn parse_controldata(text: &str) -> R<Control> {
         system,
         timeline,
         state,
+        position,
         settings,
     })
+}
+
+/// A log position as PostgreSQL writes it (`1/2338A0F8`), in bytes.
+fn lsn(v: &str) -> Option<u64> {
+    let (hi, lo) = v.trim().split_once('/')?;
+    Some((u64::from_str_radix(hi, 16).ok()? << 32) | u64::from_str_radix(lo, 16).ok()?)
 }
 
 /// The data of a server that ran as a primary: its history may have gone
@@ -875,11 +899,21 @@ impl<H: Host> Pg<'_, H> {
     }
 
     fn prepare(&mut self) -> R<Value> {
-        match self.req.role {
+        let prepared = match self.req.role {
             Some(Role::Primary) => self.prepare_primary(),
             Some(Role::Replica) => self.prepare_replica(),
             _ => Err(Fail::new("prepare needs a role")),
-        }
+        };
+        // Waiting, it says how far its data goes: a failover chooses among
+        // the members that say so, and without it one under way while
+        // every member waits for a primary to be named never ended (seen
+        // 2026-12-03: both members of a database restarted during one).
+        prepared.map_err(|mut f| {
+            if f.code == spi::RETRY && self.data.join("global/pg_control").exists() {
+                f.position = self.controldata().ok().and_then(|c| c.position);
+            }
+            f
+        })
     }
 
     fn prepare_primary(&mut self) -> R<Value> {
@@ -946,9 +980,16 @@ impl<H: Host> Pg<'_, H> {
                 )));
             }
         }
-        // Named primary: a promotion cut short is finished by starting
-        // without the standby's signal.
-        let _ = std::fs::remove_file(self.data.join("standby.signal"));
+        // Named primary with a standby's data (a replica named while it
+        // waited to start, a promotion cut short): it starts as a standby,
+        // with no primary to follow, and is promoted once it runs (the
+        // agent's `promote`), on a timeline of its own. Started without
+        // the signal, it would go on on its old primary's timeline, which
+        // that primary may have written further on, so it could never
+        // follow again. A restore sets up its own recovery.
+        if action == "restoring" {
+            let _ = std::fs::remove_file(self.data.join("standby.signal"));
+        }
         if self.replaying() && action == "none" {
             action = "replaying";
         }

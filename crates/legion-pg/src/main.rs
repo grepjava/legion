@@ -43,10 +43,11 @@ fn main() -> ExitCode {
         }
         Err(f) => {
             eprintln!("{operation}: {}", f.message);
-            println!(
-                "{}",
-                serde_json::json!({ "error": { "code": f.code, "message": f.message } })
-            );
+            let mut said = serde_json::json!({ "error": { "code": f.code, "message": f.message } });
+            if let Some(p) = f.position {
+                said["position"] = serde_json::to_value(p).expect("serialises");
+            }
+            println!("{said}");
             ExitCode::FAILURE
         }
     }
