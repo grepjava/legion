@@ -78,20 +78,65 @@ pub(super) fn pass(
     let report = |i: u32| fresh(members, ns, current.get(&i)?);
     let status_of = |i: u32| report(i).and_then(|r| r.status.as_ref());
 
-    // What each member last said, kept while it says nothing new.
+    // What each member last said. Silent, it is not healthy, whatever it
+    // said last; its task replaced, what the old one said goes with it.
+    // Before, a row stayed as its last report left it: two members of a
+    // database whose tasks had ended showed `healthy yes`, and a member
+    // waiting for its new task showed the old one's error (seen
+    // 2026-12-03).
     for i in 0..n {
-        if let (Some(t), Some(rep)) = (current.get(&i), report(i)) {
-            let mut m = MemberStatus {
-                task: t.object.metadata.name.clone(),
-                at: rep.at,
-                status: rep.status.clone().unwrap_or_default(),
-                diverged: false,
-                error: rep.error.clone(),
-            };
-            if rep.status.is_none() {
-                m.status.role = Role::Unknown;
+        let name = member(svc, i);
+        match (current.get(&i), report(i)) {
+            (Some(t), Some(rep)) => {
+                let mut m = MemberStatus {
+                    task: t.object.metadata.name.clone(),
+                    at: rep.at,
+                    status: rep.status.clone().unwrap_or_default(),
+                    diverged: false,
+                    error: rep.error.clone(),
+                };
+                if rep.status.is_none() {
+                    m.status.role = Role::Unknown;
+                }
+                st.members.insert(name, m);
             }
-            st.members.insert(member(svc, i), m);
+            (Some(t), None) => {
+                let task = &t.object.metadata.name;
+                let said = &t.status.message;
+                let quiet = |when: &str| {
+                    if said.is_empty() {
+                        format!("not heard from {when}")
+                    } else {
+                        format!("not heard from {when}: {said}")
+                    }
+                };
+                match st.members.get_mut(&name) {
+                    Some(m) if m.task == *task => {
+                        m.status.healthy = false;
+                        // The row made for it below, never heard from: yet.
+                        let never = m.at == 0 && m.status == spi::Status::default();
+                        m.error = quiet(if never { "yet" } else { "lately" });
+                    }
+                    _ => {
+                        st.members.insert(
+                            name,
+                            MemberStatus {
+                                task: task.clone(),
+                                at: 0,
+                                status: spi::Status::default(),
+                                diverged: false,
+                                error: quiet("yet"),
+                            },
+                        );
+                    }
+                }
+            }
+            (None, _) => {
+                if let Some(m) = st.members.get_mut(&name) {
+                    m.status.healthy = false;
+                    m.error = "no task running".to_owned();
+                }
+            }
         }
     }
     st.members

@@ -5549,6 +5549,47 @@ fn a_failover_promotes_a_running_replica_over_the_old_primary_back() {
     assert_eq!(w.replication("pg").primary.as_deref(), Some("pg-2"));
 }
 
+/// A member's row says what its current task said lately: silent, it is
+/// not healthy, whatever it said last; its task replaced, the old task's
+/// word goes, and the new one is not heard from yet.
+#[test]
+fn a_members_row_follows_its_current_task_not_its_last_word() {
+    let mut w = World::new();
+    database(&mut w, DATABASE);
+    w.members_say(1, |_| 100, &[]);
+    w.settle();
+    let row = |w: &World| w.replication("pg").members["pg-1"].clone();
+    assert!(row(&w).status.healthy);
+    let old = row(&w).task;
+
+    // Silent: no longer healthy, its last word otherwise kept.
+    w.members_say(1, |_| 100, &[1]);
+    w.settle();
+    let r = row(&w);
+    assert!(!r.status.healthy, "{r:?}");
+    assert!(r.error.starts_with("not heard from lately"), "{r:?}");
+    assert_eq!(
+        (r.task.as_str(), r.status.position.is_some()),
+        (old.as_str(), true)
+    );
+
+    // Its task ends and another takes its place: the old one's word goes.
+    w.end(&old, TaskState::Shutdown);
+    w.settle();
+    let r = row(&w);
+    assert_ne!(r.task, old, "{r:?}");
+    assert_eq!(r.status.role, legion_api::replication::spi::Role::Unknown);
+    assert!(!r.status.healthy);
+    assert!(r.status.position.is_none());
+    assert!(r.error.starts_with("not heard from yet"), "{r:?}");
+
+    // Heard from: as it says.
+    w.members_say(1, |_| 100, &[]);
+    w.settle();
+    assert!(row(&w).status.healthy);
+    assert!(row(&w).error.is_empty());
+}
+
 /// A member told it is a replica that says it is primary is stopped.
 #[test]
 fn a_member_that_says_it_is_primary_unnamed_is_stopped() {

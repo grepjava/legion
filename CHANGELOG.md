@@ -9,6 +9,13 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
+- **`legion replication status` no longer shows a member as it last was.**
+  A member's row kept its last report: members whose tasks had ended
+  showed `healthy yes`, and one waiting for its new task showed the old
+  task's error. A member not heard from lately is now not healthy, and one
+  whose task was replaced shows the new task, not heard from yet, with what
+  that task is doing.
+
 - **A replica that can't be rewound for a file it may not write says so.**
   The PostgreSQL plugin names the files in the data directory its user may
   not write before it runs `pg_rewind`, which stopped halfway on one (a
