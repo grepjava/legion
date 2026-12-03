@@ -5,6 +5,8 @@ use legion_api::replication::spi::{ServiceRef, Synchronous, Topology};
 #[derive(Default)]
 struct Fake {
     ran: Vec<(String, Vec<String>, Option<String>)>,
+    /// The programs run with their progress passed on.
+    shown: Vec<String>,
     answers: Vec<(String, Output)>,
     env: Vec<(String, String)>,
 }
@@ -55,6 +57,17 @@ impl Host for Fake {
                 ok: true,
                 ..Default::default()
             }))
+    }
+
+    fn run_shown(
+        &mut self,
+        program: &str,
+        args: &[String],
+        env: &[(&str, String)],
+        deadline: i64,
+    ) -> R<Output> {
+        self.shown.push(program.into());
+        self.run(program, args, env, None, deadline)
     }
 
     fn env(&self, key: &str) -> Option<String> {
@@ -406,6 +419,9 @@ fn a_replica_is_copied_when_empty_rewound_when_it_ran_as_primary_and_refused_ano
     assert!(out.contains("cloned"), "{out}");
     assert!(h.ran("pg_basebackup -D"));
     assert!(h.ran("-h 10.200.0.9"));
+    // How far the copy has come, passed on to the agent.
+    assert!(h.ran("--progress"));
+    assert_eq!(h.shown, ["pg_basebackup"]);
     let conf = std::fs::read_to_string(s.data.join(CONF)).unwrap();
     assert!(conf.contains("host=10.200.0.9 port=5432 user=replicator"));
     assert!(conf.contains("application_name=pg-1"));
@@ -444,6 +460,9 @@ fn a_replica_is_copied_when_empty_rewound_when_it_ran_as_primary_and_refused_ano
     h.on("pg_rewind", true, "", "pg_rewind: Done!");
     let out = handle("prepare", &req, &mut h).unwrap();
     assert!(out.contains("rewound"), "{out}");
+    assert!(h.ran("pg_rewind --target-pgdata"));
+    assert!(h.ran("--progress"));
+    assert_eq!(h.shown, ["pg_rewind"]);
 
     // A replica already following on the primary's timeline: nothing.
     let mut h = Fake::default();
@@ -1012,4 +1031,42 @@ fn files_the_database_user_may_not_write_are_found() {
         !found.contains(&"shared".to_owned()),
         "writable by all: {found:?}"
     );
+}
+
+/// A long copy's error output, passed on line by line as the plugin's
+/// progress as it comes: a line redrawn in place is a line each time, and
+/// a line not yet whole waits for the rest.
+#[test]
+fn a_long_copy_says_how_far_it_has_come_line_by_line() {
+    let mut pending = String::new();
+    let none: Vec<String> = Vec::new();
+    let mut shown = |program: &str, more: &str| shown_lines(program, &mut pending, more);
+    assert_eq!(
+        shown(
+            "pg_rewind",
+            "pg_rewind: reading source file list\nneed to copy 12 MB"
+        ),
+        ["progress: pg_rewind: reading source file list"]
+    );
+    assert_eq!(
+        shown(
+            "pg_rewind",
+            " (total source directory size is 40 MB)\n  1024/12288 kB (8%) copied\r"
+        ),
+        [
+            "progress: pg_rewind: need to copy 12 MB (total source directory size is 40 MB)",
+            "progress: pg_rewind: 1024/12288 kB (8%) copied",
+        ]
+    );
+    assert_eq!(shown("pg_rewind", "12288/12288 kB (100%) copied"), none);
+    assert_eq!(
+        shown("pg_rewind", "\n"),
+        ["progress: pg_rewind: 12288/12288 kB (100%) copied"]
+    );
+    let lines = shown("pg_basebackup", "  100/400 kB (25%), 0/1 tablespace\n");
+    assert_eq!(
+        spi::progress(&lines.join("\n")),
+        Some("pg_basebackup: 100/400 kB (25%), 0/1 tablespace")
+    );
+    assert!(pending.is_empty());
 }

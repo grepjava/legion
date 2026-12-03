@@ -9,6 +9,14 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
+- **A replica being copied or rewound says how far it has come.** A
+  `pg_rewind` ran for over an hour showing only "preparing as replica".
+  A replication plugin's `prepare` may now write `progress: ` lines to
+  standard error, and the task's status shows the last one every 10 s.
+  The PostgreSQL plugin runs `pg_rewind` and `pg_basebackup` with
+  `--progress` and passes their lines on, e.g. `replication: preparing as
+  replica: pg_rewind: 1024000/3400000 kB (30%) copied`.
+
 - **`legion replication status` no longer shows a member as it last was.**
   A member's row kept its last report: members whose tasks had ended
   showed `healthy yes`, and one waiting for its new task showed the old

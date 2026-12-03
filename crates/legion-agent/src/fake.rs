@@ -138,6 +138,10 @@ struct State {
     plugin_calls: Vec<(String, String, Vec<u8>)>,
 }
 
+/// A scripted plugin's exit code for a call run as a container that has
+/// written its output and runs on, until ended (`exit`).
+pub const PLUGIN_RUNS_ON: i32 = i32::MIN;
+
 /// A scripted plugin: the operation and request to the exit code, output
 /// and error output.
 pub type FakePlugin = Arc<dyn Fn(&str, &[u8]) -> (i32, String, String) + Send + Sync>;
@@ -874,8 +878,10 @@ impl Runtime for FakeRuntime {
             let (code, out, err) = plugin(&op, &input);
             self.log(&name, Output::Stdout, &out);
             self.log(&name, Output::Stderr, &err);
-            let mut s = self.state();
-            self.die(&mut s, id, code);
+            if code != PLUGIN_RUNS_ON {
+                let mut s = self.state();
+                self.die(&mut s, id, code);
+            }
             return Ok(());
         }
         if is_init && let Some(code) = init_exit {

@@ -18,6 +18,9 @@ use crate::{files, volumes};
 pub(super) const EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long a `prepare` that must wait (`retry`) waits before trying again.
 const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+/// How often a running `prepare`'s progress is looked for and, changed,
+/// shown in the task's status.
+const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// What a plugin call came to.
 #[derive(Debug)]
@@ -44,7 +47,12 @@ fn said(code: i32, stdout: &str, stderr: &str) -> Said {
     if let Ok(f) = serde_json::from_str::<spi::Failure>(last) {
         return Said::Failed(f.error.code, f.error.message);
     }
-    let tail: Vec<&str> = stderr.trim().lines().collect();
+    // Its progress is not why it failed.
+    let tail: Vec<&str> = stderr
+        .trim()
+        .lines()
+        .filter(|l| !l.starts_with(spi::PROGRESS))
+        .collect();
     let message = tail[tail.len().saturating_sub(3)..].join(" / ");
     Said::Failed(
         "failed".into(),
@@ -189,23 +197,43 @@ impl<R: Runtime, C: Control> Worker<R, C> {
                     "starting the replication prepare: {e}"
                 ))),
                 Ok(()) => {
-                    let deadline = spi::deadline("prepare");
-                    tokio::select! {
-                        code = tokio::time::timeout(deadline, rt.wait(&id)) => match code {
-                            Ok(Ok(code)) => {
-                                let (out, err) = output_of(rt.as_ref(), &id).await;
-                                let position = (code != 0).then(|| position_said(&out)).flatten();
-                                Ok((said(code, &out, &err), position))
-                            }
-                            Ok(Err(e)) => Err(Abort::Failed(format!("waiting for the replication prepare: {e}"))),
-                            Err(_) => Ok((Said::Failed("failed".into(), "prepare did not finish in time".into()), None)),
-                        },
-                        // Told another role meanwhile: what it prepares for
-                        // is no longer wanted.
-                        why = self.retold(told.role) => match why {
-                            Some(abort) => Err(abort),
-                            None => Ok((Said::Failed(spi::RETRY.into(), "told another role".into()), None)),
-                        },
+                    let waited = tokio::time::timeout(spi::deadline("prepare"), rt.wait(&id));
+                    tokio::pin!(waited);
+                    let mut tick = tokio::time::interval(PROGRESS_EVERY);
+                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    let mut shown = None;
+                    loop {
+                        let progress = tokio::select! {
+                            code = &mut waited => break match code {
+                                Ok(Ok(code)) => {
+                                    let (out, err) = output_of(rt.as_ref(), &id).await;
+                                    let position = (code != 0).then(|| position_said(&out)).flatten();
+                                    Ok((said(code, &out, &err), position))
+                                }
+                                Ok(Err(e)) => Err(Abort::Failed(format!("waiting for the replication prepare: {e}"))),
+                                Err(_) => Ok((Said::Failed("failed".into(), "prepare did not finish in time".into()), None)),
+                            },
+                            // Told another role meanwhile: what it prepares
+                            // for is no longer wanted.
+                            why = self.retold(told.role) => break match why {
+                                Some(abort) => Err(abort),
+                                None => Ok((Said::Failed(spi::RETRY.into(), "told another role".into()), None)),
+                            },
+                            // A long copy says how far it has come.
+                            _ = tick.tick() => progress_of(rt.as_ref(), &id).await,
+                        };
+                        if progress.is_some() && progress != shown {
+                            self.report(
+                                TaskState::Starting,
+                                format!(
+                                    "replication: preparing as {}: {}",
+                                    told.role.as_str(),
+                                    progress.as_deref().unwrap_or_default()
+                                ),
+                            )
+                            .await;
+                            shown = progress;
+                        }
                     }
                 }
             };
@@ -429,6 +457,24 @@ async fn output_of<R: Runtime>(rt: &R, id: &str) -> (String, String) {
     (out, err)
 }
 
+/// The last progress a running container wrote ([`spi::PROGRESS`]), at
+/// most a line's worth.
+async fn progress_of<R: Runtime>(rt: &R, id: &str) -> Option<String> {
+    let chunks = rt.logs(id, false, Some(PROGRESS_TAIL)).await.ok()?;
+    let chunks: Vec<_> = futures::StreamExt::collect(chunks).await;
+    let err: String = chunks
+        .into_iter()
+        .flatten()
+        .filter(|c| !matches!(c.stream, Output::Stdout))
+        .map(|c| String::from_utf8_lossy(&c.data).into_owned())
+        .collect();
+    let p = spi::progress(&err)?;
+    Some(p.chars().take(200).collect())
+}
+
+/// How many of its last chunks of output a progress is looked for in.
+const PROGRESS_TAIL: usize = 50;
+
 fn chrono_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -453,6 +499,10 @@ mod tests {
             Said::Failed(c, m) if c == "failed" && m == "b / c / d"
         ));
         assert!(matches!(said(3, "", ""), Said::Failed(_, m) if m == "exited with 3"));
+        assert!(matches!(
+            said(1, "", "progress: 10/40 kB (25%) copied\nboom\nprogress: 20/40 kB\n"),
+            Said::Failed(c, m) if c == "failed" && m == "boom"
+        ));
     }
 
     #[test]

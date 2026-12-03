@@ -653,6 +653,21 @@ pub mod spi {
 
     pub const VERSION: &str = "1";
 
+    /// What starts a line a plugin writes to standard error to say how far
+    /// a long call has come (a copy's bytes so far, of how many): the
+    /// agent shows the last one in the task's status while `prepare` runs.
+    pub const PROGRESS: &str = "progress: ";
+
+    /// The last progress line in `stderr`, without its mark, if any.
+    pub fn progress(stderr: &str) -> Option<&str> {
+        stderr
+            .split(['\n', '\r'])
+            .rev()
+            .filter_map(|l| l.strip_prefix(PROGRESS))
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+    }
+
     /// How long each operation may take.
     pub fn deadline(operation: &str) -> std::time::Duration {
         std::time::Duration::from_secs(match operation {
@@ -1279,5 +1294,13 @@ mod tests {
         assert_eq!(stamp_ms("x-2026112XT143005Z"), None);
         assert_eq!(iso_ms("2026-11-22T14:30:05"), Some(ms));
         assert_eq!(iso_ms("2026-11-22T14:30"), None);
+    }
+
+    #[test]
+    fn a_plugin_says_how_far_it_has_come_on_lines_of_its_own() {
+        let err = "pg_rewind: reading source file list\nprogress: pg_rewind: 10/40 kB (25%) copied\rprogress: pg_rewind: 20/40 kB (50%) copied\nother\n";
+        assert_eq!(spi::progress(err), Some("pg_rewind: 20/40 kB (50%) copied"));
+        assert_eq!(spi::progress("progress:   \nnothing\n"), None);
+        assert_eq!(spi::progress(""), None);
     }
 }

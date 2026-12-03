@@ -77,6 +77,19 @@ pub trait Host {
         deadline: i64,
     ) -> R<Output>;
 
+    /// As [`Host::run`], a long copy: what it writes to error is passed on
+    /// line by line as it comes, as the plugin's progress
+    /// ([`spi::PROGRESS`]), so the agent can show how far it has come.
+    fn run_shown(
+        &mut self,
+        program: &str,
+        args: &[String],
+        env: &[(&str, String)],
+        deadline: i64,
+    ) -> R<Output> {
+        self.run(program, args, env, None, deadline)
+    }
+
     fn env(&self, key: &str) -> Option<String>;
 }
 
@@ -92,61 +105,131 @@ impl Host for System {
         stdin: Option<&str>,
         deadline: i64,
     ) -> R<Output> {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-        let mut cmd = Command::new(program);
-        cmd.args(args)
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| Fail::new(format!("running {program}: {e}")))?;
-        if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            pipe.write_all(text.as_bytes())
-                .map_err(|e| Fail::new(format!("writing to {program}: {e}")))?;
-        }
-        // Read both pipes aside, so a full one cannot stall the child.
-        let read = |p: Option<Box<dyn std::io::Read + Send>>| {
-            std::thread::spawn(move || {
-                let mut s = String::new();
-                if let Some(mut p) = p {
-                    let _ = p.read_to_string(&mut s);
-                }
-                s
-            })
-        };
-        let out = read(child.stdout.take().map(|p| Box::new(p) as _));
-        let err = read(child.stderr.take().map(|p| Box::new(p) as _));
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(s)) => break s,
-                Ok(None) if now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Fail::new(format!("{program} did not finish in time")));
-                }
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-                Err(e) => return Err(Fail::new(format!("waiting for {program}: {e}"))),
-            }
-        };
-        Ok(Output {
-            ok: status.success(),
-            stdout: out.join().unwrap_or_default(),
-            stderr: err.join().unwrap_or_default(),
-        })
+        run_system(program, args, env, stdin, deadline, false)
+    }
+
+    fn run_shown(
+        &mut self,
+        program: &str,
+        args: &[String],
+        env: &[(&str, String)],
+        deadline: i64,
+    ) -> R<Output> {
+        run_system(program, args, env, None, deadline, true)
     }
 
     fn env(&self, key: &str) -> Option<String> {
         std::env::var(key).ok()
     }
+}
+
+/// The lines whole in `pending` once `more` is added, as progress lines of
+/// `program`'s, the rest kept for the next. A tool redrawing one line
+/// (a carriage return, on a terminal) is read as writing one line after another.
+pub fn shown_lines(program: &str, pending: &mut String, more: &str) -> Vec<String> {
+    pending.push_str(more);
+    let Some(end) = pending.rfind(['\n', '\r']) else {
+        return Vec::new();
+    };
+    let whole: String = pending.drain(..=end).collect();
+    let mark = format!("{program}: ");
+    whole
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            format!(
+                "{}{program}: {}",
+                spi::PROGRESS,
+                l.strip_prefix(&mark).unwrap_or(l)
+            )
+        })
+        .collect()
+}
+
+fn run_system(
+    program: &str,
+    args: &[String],
+    env: &[(&str, String)],
+    stdin: Option<&str>,
+    deadline: i64,
+    shown: bool,
+) -> R<Output> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Fail::new(format!("running {program}: {e}")))?;
+    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(text.as_bytes())
+            .map_err(|e| Fail::new(format!("writing to {program}: {e}")))?;
+    }
+    // Read both pipes aside, so a full one cannot stall the child.
+    let read = |p: Option<Box<dyn std::io::Read + Send>>, show: Option<String>| {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let Some(mut p) = p else {
+                return s;
+            };
+            let Some(program) = show else {
+                let _ = p.read_to_string(&mut s);
+                return s;
+            };
+            let (mut buf, mut pending) = ([0u8; 4096], String::new());
+            while let Ok(n) = p.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let more = String::from_utf8_lossy(&buf[..n]);
+                s.push_str(&more);
+                let lines = shown_lines(&program, &mut pending, &more);
+                let mut e = std::io::stderr().lock();
+                for l in lines {
+                    let _ = writeln!(e, "{l}");
+                }
+            }
+            let lines = shown_lines(&program, &mut pending, "\n");
+            let mut e = std::io::stderr().lock();
+            for l in lines {
+                let _ = writeln!(e, "{l}");
+            }
+            s
+        })
+    };
+    let out = read(child.stdout.take().map(|p| Box::new(p) as _), None);
+    let err = read(
+        child.stderr.take().map(|p| Box::new(p) as _),
+        shown.then(|| program.to_owned()),
+    );
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Fail::new(format!("{program} did not finish in time")));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(e) => return Err(Fail::new(format!("waiting for {program}: {e}"))),
+        }
+    };
+    Ok(Output {
+        ok: status.success(),
+        stdout: out.join().unwrap_or_default(),
+        stderr: err.join().unwrap_or_default(),
+    })
 }
 
 fn now() -> i64 {
@@ -773,6 +856,10 @@ impl<H: Host> Pg<'_, H> {
         self.h.run(program, args, env, stdin, self.req.deadline)
     }
 
+    fn run_shown(&mut self, program: &str, args: &[String], env: &[(&str, String)]) -> R<Output> {
+        self.h.run_shown(program, args, env, self.req.deadline)
+    }
+
     fn is_me(&self, m: Option<&Member>) -> bool {
         m.is_some_and(|m| m.member == self.req.me.member)
     }
@@ -1135,8 +1222,10 @@ impl<H: Host> Pg<'_, H> {
                 "-c".into(),
                 "fast".into(),
                 "-w".into(),
+                // How far the copy has come, passed on.
+                "--progress".into(),
             ];
-            let out = self.run("pg_basebackup", &args, &env, None)?;
+            let out = self.run_shown("pg_basebackup", &args, &env)?;
             if !out.ok {
                 let code = if unreachable(&out.stderr) {
                     spi::RETRY
@@ -1238,8 +1327,10 @@ impl<H: Host> Pg<'_, H> {
                         "--source-server=host={host} port={} user={} dbname=postgres connect_timeout=5",
                         self.o.port, self.o.replication_user
                     ),
+                    // How far the copy has come, passed on.
+                    "--progress".into(),
                 ];
-                let out = self.run("pg_rewind", &args, &env, None)?;
+                let out = self.run_shown("pg_rewind", &args, &env)?;
                 let said = format!("{}\n{}", out.stdout, out.stderr);
                 if !out.ok {
                     let code = if unreachable(&said) {

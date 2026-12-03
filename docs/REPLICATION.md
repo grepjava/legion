@@ -195,6 +195,13 @@ all restarted, told no primary) could never choose one, and the members
 would wait for a primary to be named for good. Legion counts the
 position as a floor: a member is never ahead of what it says.
 
+A copy or a rewind can take an hour. While it runs, `prepare` should say
+how far it has come on lines of standard error that begin `progress: `,
+e.g. `progress: pg_rewind: 1024000/3400000 kB (30%) copied`. Every 10 s
+Legion shows the last one in the task's status (`replication: preparing
+as replica: pg_rewind: …`), which `legion replication status` shows for
+the member too. Progress lines are never taken as a failure's message.
+
 ### `status`
 
 Run every 5 s on every running member, like a probe. It must be quick
@@ -381,6 +388,10 @@ member's next restart (`legion restart`).
     which always has a timeline of its own: it recovers as a standby,
     replaying the primary's log. Crash recovery of its own would end with a
     record the primary never wrote, which no rewind on one timeline undoes.
+  - `pg_basebackup` and `pg_rewind` run with `--progress`, each line they
+    write passed on as it comes as the plugin's progress (`progress:
+    pg_rewind: 1024000/3400000 kB (30%) copied`), so the task's status says
+    how far the copy has come.
   - It then writes `standby.signal`, and `primary_conninfo` with
     `application_name` set to the member's name, used for synchronous
     standbys.

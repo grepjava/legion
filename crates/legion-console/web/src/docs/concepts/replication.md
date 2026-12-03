@@ -79,6 +79,8 @@ With `failover: manual`, Legion stops after step 2 and waits for you to name a m
 
 The old primary's task starts again as a replica. Before it starts, its plugin makes the data follow the new primary: the PostgreSQL plugin rewinds it with `pg_rewind`, or copies the primary anew if the history cannot be rewound and `reclone: allow` is set. With `reclone: deny`, a member that cannot follow is marked `diverged` and waits for you.
 
+A rewind or a copy can take a while on a large database. Meanwhile the task's status says how far it has come, e.g. `replication: preparing as replica: pg_rewind: 1024000/3400000 kB (30%) copied`, updated every 10 s.
+
 ### Planned changes hand over first
 
 A drain of the primary's node, a rolling update, and a scale-down past the primary switch over to a healthy replica first, so the primary is never simply stopped. A rolling update replaces the replicas first and the primary last.

@@ -3832,6 +3832,54 @@ async fn a_member_told_its_primary_while_its_pod_is_made_prepares_with_it() {
 
 /// A member waiting to start says how far its data goes, as its plugin
 /// said, so a failover can choose it; once it runs, its status takes over.
+/// A long `prepare` (a database copied or rewound for an hour) says how
+/// far it has come: the plugin's last progress line is the task's status.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_preparing_shows_how_far_its_copy_has_come() {
+    use legion_agent::fake::PLUGIN_RUNS_ON;
+    use legion_api::replication::spi::Role;
+    let h = Harness::new().await;
+    h.rt.add_image("pg:17");
+    h.rt.set_plugin(Arc::new(|op: &str, _req: &[u8]| match op {
+        "prepare" => (
+            PLUGIN_RUNS_ON,
+            String::new(),
+            "pg_rewind: reading source file list\nprogress: pg_rewind: 10/40 kB (25%) copied\nprogress: pg_rewind: 20/40 kB (50%) copied\n"
+            .into(),
+        ),
+        "status" => (
+            0,
+            r#"{"role":"replica","healthy":true,"position":{"term":2,"offset":"50"}}"#.into(),
+            String::new(),
+        ),
+        _ => (0, "{}".into(), String::new()),
+    }));
+    let pod = r#"containers: [{ name: pg, image: "pg:17" }]"#;
+    let member = serde_json::json!({
+        "service": "pg", "stateful": true, "replication": {
+            "config": { "command": ["/usr/local/bin/repl"] },
+            "epoch": 1,
+            "role": Role::Replica.as_str(),
+            "topology": { "members": [{ "member": "pg-0" }, { "member": "pg-1" }], "primary": { "member": "pg-0" } }
+        }
+    });
+    let key = h.task_with("shop", "pg-1", pod, member).await;
+    eventually("the copy's progress shown", || {
+        let st = h.status(&key);
+        st.state == TaskState::Starting
+            && st.message == "replication: preparing as replica: pg_rewind: 20/40 kB (50%) copied"
+    })
+    .await;
+
+    let (name, _, _) =
+        h.rt.plugin_calls()
+            .into_iter()
+            .find(|(_, op, _)| op == "prepare")
+            .expect("prepare ran");
+    h.rt.exit(&name, 0);
+    h.wait_state(&key, TaskState::Running).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_waiting_to_start_reports_how_far_its_data_goes() {
     use legion_api::replication::spi::Role;
