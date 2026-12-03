@@ -220,8 +220,9 @@ load balancer test checks `legion lb` against the nodes' interfaces before
 and after a drain moves the address (passed on 6927113).
 
 **Lab test, phases 1 to 3** (`crates/legion/tests/console.rs`, in every
-record from lab base 5, which has Chromium): a headless Chromium, driven
-over the DevTools protocol, signs in on three nodes as a viewer, an editor
+record, run with `scripts/lab run --browser`): a headless Chrome
+on the Windows machine the lab runs on, as users have a desktop browser,
+driven over the DevTools protocol, signs in on three nodes as a viewer, an editor
 and the admin with the link `legion console login` prints, and does each
 phase's "done when" through the pages: the viewer offered only their
 namespace, a change made with the CLI shown within a second (about 0.1 s

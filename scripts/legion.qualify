@@ -141,7 +141,8 @@ test legion backups volumes_keep_scheduled_snapshots_and_backups_that_restore ho
 test legion pf_fix doctor_puts_pf_right_asks_first_and_changes_nothing_twice host cluster 900 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY
 # Apps of the daemonless catalog (TODO.MD item 5): needs the internet.
 test legion apps apps_of_the_catalog_deploy_and_answer host cluster 2400 env:LEGION_CLUSTER_LAB
-# The web console in a headless Chromium (CONSOLE.md, phases 1 to 6), and two
+# The web console in the lab's desktop browser, headless Chrome on Windows
+# (scripts/lab run --browser; CONSOLE.md, phases 1 to 6), and two
 # clusters signed into with one identity provider (phase 6's "done when").
 test legion console the_console_runs_the_cluster host cluster 3600 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY env:LEGION_BROWSER env:LEGION_BROWSER_FILES env:LEGION_AXE
 test legion console the_console_spans_two_clusters_by_single_sign_on host cluster 1800 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY env:LEGION_BROWSER env:LEGION_BROWSER_FILES

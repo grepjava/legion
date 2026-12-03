@@ -16,7 +16,7 @@
 //! All along, the log is archived to a bucket (MinIO on n3): its segments
 //! and each new timeline's history are there at the end, and the members'
 //! Volumes are backed up there since the update. In the console, in a
-//! headless Chromium, the Service's Replication tab shows the members and
+//! lab's desktop browser (headless Chrome), the Service's Replication tab shows the members and
 //! asks for a switchover, which happens. Then the database is restored to a
 //! point in time as a new Service (`legion replication restore`): it has
 //! the rows written before the point and not the one after. Last, `legion
