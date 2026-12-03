@@ -436,8 +436,11 @@ browser_up() {
     mkdir -p "$home/.ssh"
     cmp -s "$key" "$winkey" || cp "$key" "$winkey" || die "no lab key at $winkey"
     rm -f "$root/browser.in" && mkfifo "$root/browser.in" || die "no pipe for the lab browser"
+    # The lock's descriptor is closed for it, as for the hub and QEMU: it
+    # ends after the run, and holding the lock then made `down` refuse.
     cmd.exe /c python "$(wslpath -w "$here/lab-browser.py")" "$(wslpath -w "$winkey")" "$(port "$1")" \
-        < "$root/browser.in" > "$root/browser.log" 2>&1 &
+        < "$root/browser.in" > "$root/browser.log" 2>&1 9>&- &
+    browser=$!
     exec 8> "$root/browser.in"
     trap browser_down EXIT
     for i in $(seq 45); do
@@ -452,7 +455,16 @@ browser_up() {
     die "the lab browser did not reach $1 in 90 s: see $root/browser.log"
 }
 
-browser_down() { exec 8>&-; rm -f "$root/browser.in"; }
+# Waits for the helper (it stops ssh and Chrome) so neither outlives the run.
+browser_down() {
+    local i
+    exec 8>&-
+    for i in $(seq 30); do
+        kill -0 "$browser" 2> /dev/null || break
+        sleep 1
+    done
+    rm -f "$root/browser.in"
+}
 
 # Reset the VMs, copy the tree at HEAD, run qualify detached, follow it, bring
 # the results back. The exit status is qualify's verdict.
