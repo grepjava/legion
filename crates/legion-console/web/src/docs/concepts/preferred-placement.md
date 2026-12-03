@@ -63,7 +63,7 @@ Or open the Service's page, type `legion.primary=0` under **Labels** and select 
 
 ### How it works
 
-- The member must be a healthy replica, streaming from a healthy primary, and as far as the primary: never while it is behind.
+- The member must be a healthy replica, streaming from a healthy primary, and within 16 MiB of it: never while it is further behind. The switchover then waits for it to hold everything the primary wrote.
 - Once it has been so for 60 s, the leader starts a planned switchover to it, as `legion replication switchover --to` would. Writes fail for the few seconds the switchover takes; nothing committed is lost.
 - No switchover starts while another change of primary is under way.
 - A new leader counts the 60 s anew.

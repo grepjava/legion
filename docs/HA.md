@@ -226,8 +226,9 @@ A ZFS Volume's data is on the node that holds it. If that node is lost:
   each a stateful service with its own Volume on its own node, with no
   copy lost. After a failover the primary stays where it went; label the
   Service `legion.primary: "0"` (the ordinal of the member meant to lead)
-  and, once that member has been a healthy replica, streaming and as far as
-  the primary for a minute, a planned switchover hands it back.
+  and, once that member has been a healthy replica, streaming and within
+  16 MiB of the primary for a minute, a planned switchover hands it back
+  (it waits for the member to hold all the primary wrote).
 
 NFS and iSCSI Volumes live off the nodes, as available as what serves
 them.

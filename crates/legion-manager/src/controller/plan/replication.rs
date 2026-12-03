@@ -31,6 +31,12 @@ const WRITE_EVERY: Duration = Duration::from_secs(30);
 /// up with the primary before a switchover hands it back: a member back
 /// from a restart settles first, and one that flaps never takes over.
 pub const PREFERRED_SETTLE: Duration = Duration::from_secs(60);
+/// How far behind the primary the preferred member may be and still count
+/// as caught up while it settles. Members report a few seconds apart, so a
+/// primary still writing is nearly always a little ahead of its replica's
+/// last word; the switchover itself fences the primary and waits for the
+/// replica to hold all it wrote.
+pub const PREFERRED_BEHIND: u64 = 16 << 20;
 
 fn wall_ms() -> i64 {
     std::time::SystemTime::now()
@@ -225,9 +231,12 @@ pub(super) fn pass(
     }
 
     // The member the Service prefers as primary (`legion.primary`): once
-    // it has been a healthy replica, streaming and as far as the healthy
-    // primary for PREFERRED_SETTLE, a planned switchover hands it back, as
-    // `legion replication switchover --to` would.
+    // it has been a healthy replica, streaming and within PREFERRED_BEHIND
+    // of the healthy primary for PREFERRED_SETTLE, a planned switchover
+    // hands it back, as `legion replication switchover --to` would. Asking
+    // it to be exactly as far as the primary never settled while the
+    // primary wrote (seen 2026-12-04: a caught-up replica, lag 0 bytes,
+    // left a replica for good).
     let preferred = s
         .object
         .metadata
@@ -246,7 +255,7 @@ pub(super) fn pass(
                     && re.healthy
                     && re.streaming
                     && match (re.position, pr.position) {
-                        (Some(a), Some(b)) => a >= b,
+                        (Some(a), Some(b)) => a.behind(&b).is_some_and(|d| d <= PREFERRED_BEHIND),
                         _ => false,
                     }
             }

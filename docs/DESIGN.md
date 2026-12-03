@@ -1864,11 +1864,14 @@ How it was built, where it differs from the outline below:
   Eviction by a `NoExecute` taint stays immediate.
 - **A preferred primary** (2026-11-29): a replicated Service labelled
   `legion.primary: "<ordinal>"` gets that member back as primary. Once it
-  has been a healthy replica, streaming and as far as the healthy primary
-  for `PREFERRED_SETTLE` (60 s, `Memory.preferred_ready_since`; a new
-  leader counts anew), the replication pass starts a planned switchover to
-  it, as `legion replication switchover --to` would; never while it is
-  behind. A label, not a field: managers from before ignore it. The
+  has been a healthy replica, streaming and within `PREFERRED_BEHIND`
+  (16 MiB) of the healthy primary for `PREFERRED_SETTLE` (60 s,
+  `Memory.preferred_ready_since`; a new leader counts anew), the
+  replication pass starts a planned switchover to it, as `legion
+  replication switchover --to` would, which fences the primary and waits
+  for it to hold all the primary wrote; never while it is further behind.
+  Asking it to be exactly as far as the primary never settled while the
+  primary wrote: members report seconds apart (2026-12-04). A label, not a field: managers from before ignore it. The
   managers' own counterpart is the node label `legion.lead` (HA.md).
 - **The console** has the Replication tab, alerts and metrics described
   below; the stalled alert is a change of primary under way over 3

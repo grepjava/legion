@@ -9,6 +9,13 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
+- **A preferred primary (`legion.primary`) is handed back while the
+  primary is writing.** The member had to be exactly as far as the primary
+  for a minute, but members report seconds apart, so with any writes it
+  was nearly always a little behind and was never handed the primary back.
+  It now needs to be within 16 MiB; the switchover still waits for it to
+  hold everything the primary wrote.
+
 - **A replica being copied or rewound says how far it has come.** A
   `pg_rewind` ran for over an hour showing only "preparing as replica".
   A replication plugin's `prepare` may now write `progress: ` lines to

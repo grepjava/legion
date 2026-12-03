@@ -5745,10 +5745,14 @@ fn a_service_made_replicated_replaces_its_task_from_before() {
 
 /// A Service preferring a member as primary (`legion.primary`) gets it
 /// back by a planned switchover, once that member has been a healthy
-/// replica as far as the primary for PREFERRED_SETTLE; never while it is
-/// behind, and nothing more once it leads.
+/// replica within PREFERRED_BEHIND of the primary for PREFERRED_SETTLE,
+/// though the primary writing keeps it a little behind at every word
+/// (seen 2026-12-04: never handed back); never while it is further behind,
+/// and nothing more once it leads.
 #[test]
 fn a_preferred_primary_is_handed_back_once_it_has_caught_up_for_a_while() {
+    // PREFERRED_BEHIND, in the replication pass.
+    const PREFERRED_BEHIND: u64 = 16 << 20;
     use legion_api::replication::{ChangeKind, LABEL_PRIMARY};
     let mut w = World::new();
     database(&mut w, DATABASE);
@@ -5768,25 +5772,33 @@ fn a_preferred_primary_is_handed_back_once_it_has_caught_up_for_a_while() {
     };
     prefer(&mut w, "1");
 
-    // Behind the primary: never handed over, however long.
+    // Further behind the primary: never handed over, however long.
+    let far = 500 + PREFERRED_BEHIND + 1;
     for _ in 0..3 {
-        w.members_say(1, |i| if i == 1 { 400 } else { 500 }, &[]);
+        w.members_say(1, |i| if i == 1 { 500 } else { far }, &[]);
         w.settle();
         w.advance(60);
     }
-    w.members_say(1, |i| if i == 1 { 400 } else { 500 }, &[]);
+    w.members_say(1, |i| if i == 1 { 500 } else { far }, &[]);
     w.settle();
     assert!(w.replication("pg").change.is_none());
 
-    // Caught up: not at once, but once settled.
-    w.members_say(1, |_| 500, &[]);
-    w.settle();
-    assert!(
-        w.replication("pg").change.is_none(),
-        "not before it settled"
-    );
-    w.advance(61);
-    w.members_say(1, |_| 500, &[]);
+    // Caught up, the primary writing on so that each word of the replica
+    // is a little behind: not at once, but once settled.
+    let mut at = far;
+    for _ in 0..12 {
+        at += 8192;
+        w.members_say(1, |i| if i == 1 { at - 4096 } else { at }, &[]);
+        w.settle();
+        assert!(
+            w.replication("pg").change.is_none(),
+            "not before it settled"
+        );
+        w.advance(5);
+    }
+    w.advance(1);
+    at += 8192;
+    w.members_say(1, |i| if i == 1 { at - 4096 } else { at }, &[]);
     w.settle();
     let st = w.replication("pg");
     let c = st
@@ -5798,7 +5810,7 @@ fn a_preferred_primary_is_handed_back_once_it_has_caught_up_for_a_while() {
     assert!(c.reason.contains("preferred"), "{}", c.reason);
 
     // It takes over; preferred and leading, nothing more is asked.
-    w.members_say(1, |_| 500, &[0]);
+    w.members_say(1, |_| at, &[0]);
     w.settle();
     assert_eq!(w.replication("pg").primary.as_deref(), Some("pg-1"));
     w.members_say(2, |_| 600, &[]);
