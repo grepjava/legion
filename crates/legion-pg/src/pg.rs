@@ -1,6 +1,7 @@
 //! The operations, over a [`Host`] that runs PostgreSQL's tools: the
 //! real one ([`System`]) or a test's.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use legion_api::replication::spi::{
@@ -328,6 +329,45 @@ pub fn parse_controldata(text: &str) -> R<Control> {
         position,
         settings,
     })
+}
+
+/// Files under `dir` that the user `owner` may not write: another's, and
+/// not writable by group or others (the plugin runs as the database's
+/// user, who owns the data directory). Links are not followed. The first
+/// few, relative to `dir`.
+pub fn foreign_files(dir: &Path, owner: u32) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let Ok(m) = e.path().symlink_metadata() else {
+                continue;
+            };
+            if m.file_type().is_symlink() {
+                continue;
+            }
+            if m.uid() != owner && m.mode() & 0o022 == 0 {
+                let path = e.path();
+                found.push(
+                    path.strip_prefix(dir)
+                        .unwrap_or(&path)
+                        .display()
+                        .to_string(),
+                );
+                if found.len() >= 5 {
+                    return found;
+                }
+            }
+            if m.is_dir() {
+                todo.push(e.path());
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 /// A log position as PostgreSQL writes it (`1/2338A0F8`), in bytes.
@@ -1172,6 +1212,22 @@ impl<H: Host> Pg<'_, H> {
                             tail(&out.stderr)
                         )));
                     }
+                }
+                // pg_rewind writes every file the source has, so one this
+                // user may not write stops it halfway, the data then fit
+                // for nothing until copied anew (seen 2026-12-03: a marker
+                // file an image's entrypoint made as root). Said first.
+                let owner = std::fs::metadata(&self.data).map(|m| m.uid()).ok();
+                let foreign = owner
+                    .map(|o| foreign_files(&self.data, o))
+                    .unwrap_or_default();
+                if !foreign.is_empty() {
+                    return Err(Fail::new(format!(
+                        "pg_rewind must write every file of {}, and these are not its owner's (uid {}): {}; give them to it (chown)",
+                        self.data.display(),
+                        owner.unwrap_or_default(),
+                        foreign.join(", ")
+                    )));
                 }
                 // What it removes, from here on, is only what the source
                 // has: nothing archived here but not shipped.

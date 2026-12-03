@@ -9,6 +9,12 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
+- **A replica that can't be rewound for a file it may not write says so.**
+  The PostgreSQL plugin names the files in the data directory its user may
+  not write before it runs `pg_rewind`, which stopped halfway on one (a
+  marker an image's entrypoint made as root) and was reported as diverged,
+  with advice to copy it anew.
+
 - **Losing the leader no longer stops pods that must not run twice.** With
   the leader crashed or powered off, the cluster had no leader for 20 to
   40 s, as long as agents waited before they stopped their `onPartition:

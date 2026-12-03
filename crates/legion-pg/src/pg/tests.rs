@@ -981,3 +981,35 @@ fn a_copy_cut_short_is_copied_again() {
     assert!(e.message.contains("cut short"), "{}", e.message);
     assert!(!h.ran("pg_rewind"));
 }
+
+/// Files the database's user may not write, which would stop pg_rewind
+/// halfway: another's, and not writable by group or others.
+#[test]
+fn files_the_database_user_may_not_write_are_found() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let s = setup();
+    std::fs::create_dir_all(s.data.join("global")).unwrap();
+    std::fs::write(s.data.join("global/pg_control"), "").unwrap();
+    std::fs::write(s.data.join("marker"), "").unwrap();
+    std::fs::write(s.data.join("shared"), "").unwrap();
+    std::fs::set_permissions(
+        s.data.join("marker"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        s.data.join("shared"),
+        std::fs::Permissions::from_mode(0o666),
+    )
+    .unwrap();
+    let mine = std::fs::metadata(&s.data).unwrap().uid();
+    assert!(foreign_files(&s.data, mine).is_empty(), "all the owner's");
+    // As another user owning the directory would see them: every file not
+    // writable by others, the directory included.
+    let found = foreign_files(&s.data, mine + 1);
+    assert!(found.contains(&"marker".to_owned()), "{found:?}");
+    assert!(
+        !found.contains(&"shared".to_owned()),
+        "writable by all: {found:?}"
+    );
+}
