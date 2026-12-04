@@ -26,7 +26,7 @@ kind: Service
 metadata: { name: guard, namespace: default }
 spec:
   replicas: 1
-  constraints: ["node.name == n2"]
+  placement: { constraints: ["node.name == n2"] }
   pod:
     onPartition: stop
     stopGracePeriod: 2s
