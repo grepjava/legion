@@ -9,6 +9,11 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
+- **`legion list … -o json` is always a JSON array.** A list holding one
+  object printed that object alone, so a script reading the list broke as
+  soon as it held exactly one. `legion get … -o json` still prints the
+  object.
+
 - **A preferred primary (`legion.primary`) is handed back while the
   primary is writing.** The member had to be exactly as far as the primary
   for a minute, but members report seconds apart, so with any writes it

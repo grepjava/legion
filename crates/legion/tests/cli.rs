@@ -198,6 +198,16 @@ spec: { pod: { containers: [{ name: db, image: postgres:17 }] } }
         selected.contains("web") && !selected.contains("db"),
         "{selected}"
     );
+    // A list of one is still a list, in JSON; a get is the object.
+    let one: serde_json::Value =
+        serde_json::from_str(&ok(&d, &["list", "svc", "-A", "-l", "tier=front", "-o", "json"]))
+            .unwrap();
+    assert_eq!(one.as_array().map(Vec::len), Some(1), "{one}");
+    assert_eq!(one[0]["metadata"]["name"], "web", "{one}");
+    let got: serde_json::Value =
+        serde_json::from_str(&ok(&d, &["get", "service", "web", "-n", "shop", "-o", "json"]))
+            .unwrap();
+    assert_eq!(got["metadata"]["name"], "web", "{got}");
 
     let yaml = ok(&d, &["get", "service", "web", "-n", "shop"]);
     assert!(yaml.contains("replicas: 3"), "{yaml}");

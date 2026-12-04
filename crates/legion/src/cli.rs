@@ -1016,7 +1016,7 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
                 })
                 .await?
                 .into_inner();
-            print_objects(&[o], output, kind)?;
+            print_objects(&[o], output, kind, false)?;
         }
         Command::List {
             kind,
@@ -1038,7 +1038,7 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
                 })
                 .await?
                 .into_inner();
-            print_objects(&resp.objects, output, kind)?;
+            print_objects(&resp.objects, output, kind, true)?;
         }
         Command::Delete {
             kind,
@@ -2783,7 +2783,15 @@ fn display_name(o: &pb::Object) -> String {
     }
 }
 
-fn print_objects(objects: &[pb::Object], format: Format, kind: Kind) -> anyhow::Result<()> {
+/// `listed`: the answer to `list`, a JSON array however many it holds (a
+/// script reading it breaks on a list of one otherwise); `get`'s one object
+/// is printed as itself.
+fn print_objects(
+    objects: &[pb::Object],
+    format: Format,
+    kind: Kind,
+    listed: bool,
+) -> anyhow::Result<()> {
     if format == Format::Table {
         if objects.is_empty() {
             println!("no {kind} objects");
@@ -3014,7 +3022,7 @@ fn print_objects(objects: &[pb::Object], format: Format, kind: Kind) -> anyhow::
         .map(Object::try_from)
         .collect::<Result<_, _>>()?;
     match format {
-        Format::Json if objects.len() == 1 => {
+        Format::Json if objects.len() == 1 && !listed => {
             println!("{}", serde_json::to_string_pretty(&objects[0])?)
         }
         Format::Json => println!("{}", serde_json::to_string_pretty(&objects)?),
