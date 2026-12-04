@@ -45,8 +45,10 @@ pub const BINLOG_INDEX: &str = "legion-bin.index";
 pub const RELAY_LOG_BASE: &str = "legion-relay-bin";
 pub const RELAY_LOG_INDEX: &str = "legion-relay-bin.index";
 /// Staging directories for native MySQL `CLONE INSTANCE`.
-const CLONE_INIT_DIR: &str = ".legion_clone_init";
-const CLONE_DATA_DIR: &str = ".legion_clone_data";
+// Must NOT start with `.`: InnoDB skips hidden (dot-prefixed) directories
+// when discovering tablespaces during startup.
+const CLONE_INIT_DIR: &str = "legion_clone_init";
+const CLONE_DATA_DIR: &str = "legion_clone_data";
 const CLONING_MARKER: &str = ".legion_cloning";
 /// Spool directory in the data directory where closed binary logs are
 /// hard-linked for Legion's archiver (`replication.archive`).
@@ -101,6 +103,10 @@ pub trait Child {
     fn try_exited(&mut self) -> R<Option<bool>>;
     /// Terminates and reaps the child if still running.
     fn kill(&mut self);
+    /// Captured stderr output so far, for error diagnostics.
+    fn stderr(&self) -> String {
+        String::new()
+    }
 }
 
 /// Runs MySQL's tools.
@@ -194,11 +200,14 @@ pub fn resolve_program_in(
 /// The jail's own processes.
 pub struct System;
 
-struct SystemChild(std::process::Child);
+struct SystemChild {
+    child: std::process::Child,
+    stderr: std::sync::Arc<std::sync::Mutex<String>>,
+}
 
 impl Child for SystemChild {
     fn try_exited(&mut self) -> R<Option<bool>> {
-        match self.0.try_wait() {
+        match self.child.try_wait() {
             Ok(Some(s)) => Ok(Some(s.success())),
             Ok(None) => Ok(None),
             Err(e) => Err(Fail::new(format!("waiting for mysqld: {e}"))),
@@ -206,14 +215,20 @@ impl Child for SystemChild {
     }
 
     fn kill(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    fn stderr(&self) -> String {
+        self.stderr
+            .lock()
+            .map_or_else(|e| e.into_inner().clone(), |s| s.clone())
     }
 }
 
 impl Drop for SystemChild {
     fn drop(&mut self) {
-        if let Ok(None) = self.0.try_wait() {
+        if let Ok(None) = self.child.try_wait() {
             self.kill();
         }
     }
@@ -249,19 +264,37 @@ impl Host for System {
         args: &[String],
         env: &[(&str, String)],
     ) -> R<Box<dyn Child>> {
+        use std::io::Read;
         use std::process::{Command, Stdio};
+        use std::sync::{Arc, Mutex};
         let mut cmd = Command::new(resolve_program(program));
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::inherit());
+            .stderr(Stdio::piped());
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| Fail::new(format!("spawning {program}: {e}")))?;
-        Ok(Box::new(SystemChild(child)))
+        let stderr = Arc::new(Mutex::new(String::new()));
+        if let Some(mut pipe) = child.stderr.take() {
+            let sink = stderr.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = pipe.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let chunk = String::from_utf8_lossy(&buf[..n]);
+                    if let Ok(mut s) = sink.lock() {
+                        s.push_str(&chunk);
+                    }
+                }
+            });
+        }
+        Ok(Box::new(SystemChild { child, stderr }))
     }
 
     fn run_pipe(
@@ -648,6 +681,7 @@ pub fn conf(o: &Options, data: &Path, me: &Member, as_replica: bool, archive: bo
         "# Written by Legion's MySQL replication plugin at each prepare and configure.\n\
          [mysqld]\n\
          bind-address = *\n\
+         skip-name-resolve = ON\n\
          port = {port}\n\
          socket = {socket}\n\
          datadir = {data}\n\
@@ -902,6 +936,14 @@ fn tail(text: &str) -> String {
         .lines()
         .filter(|l| !l.contains("Using a password on the command line"))
         .collect();
+    let errors: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| l.contains("[ERROR]") && !l.contains("[MY-010119]"))
+        .collect();
+    if !errors.is_empty() {
+        return errors[errors.len().saturating_sub(3)..].join(" / ");
+    }
     lines[lines.len().saturating_sub(3)..].join(" / ")
 }
 
@@ -1422,8 +1464,16 @@ impl<H: Host> Mysql<'_, H> {
         ];
         for _ in 0..120 {
             if let Some(ok) = child.try_exited()? {
+                // Give the stderr reader thread a moment to flush the final error lines.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let detail = tail(&child.stderr());
+                let suffix = if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {detail}")
+                };
                 return Err(Fail::new(format!(
-                    "ephemeral mysqld exited before becoming ready (ok={ok})"
+                    "ephemeral mysqld exited before becoming ready (ok={ok}){suffix}"
                 )));
             }
             let out = self.run("mysqladmin", &ping_args, &[], None)?;
@@ -1432,7 +1482,15 @@ impl<H: Host> Mysql<'_, H> {
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
-        Err(Fail::new("ephemeral mysqld did not become ready in time"))
+        let detail = tail(&child.stderr());
+        let suffix = if detail.is_empty() {
+            String::new()
+        } else {
+            format!(": {detail}")
+        };
+        Err(Fail::new(format!(
+            "ephemeral mysqld did not become ready in time{suffix}"
+        )))
     }
 
     /// Gracefully shuts down an ephemeral local `mysqld` and kills it if it
@@ -1502,6 +1560,7 @@ impl<H: Host> Mysql<'_, H> {
                 format!("--socket={}", sock.display()),
                 format!("--pid-file={}", pid.display()),
                 "--skip-networking".into(),
+                "--mysqlx=0".into(),
                 "--skip-log-bin".into(),
                 "--innodb-buffer-pool-size=32M".into(),
                 "--plugin-load-add=mysql_clone.so".into(),
@@ -1673,6 +1732,7 @@ impl<H: Host> Mysql<'_, H> {
         let spawn_args = vec![
             format!("--defaults-file={}", self.data.join("my.cnf").display()),
             "--skip-networking".into(),
+            "--mysqlx=0".into(),
             format!("--socket={}", sock.display()),
             format!("--pid-file={}", pid.display()),
             "--read-only=OFF".into(),
