@@ -696,6 +696,9 @@ impl ApiService {
             {
                 return Err(conflict(&key, current.as_ref()));
             }
+            if let Some(cur) = &current {
+                keep_markers(cur, &mut desired);
+            }
             let (object, precondition, result) = match &current {
                 Some(cur) => {
                     if cur.spec == desired.spec && cur.metadata.labels == desired.metadata.labels {
@@ -3725,9 +3728,65 @@ fn pod_limits(pod: &legion_api::service::PodSpec) -> (Option<u64>, Option<u64>) 
     )
 }
 
+/// What commands write into a Service's spec and no manifest holds: when
+/// `legion restart` last restarted its pod (`pod.restartedAt`) and the last
+/// change of primary asked for (`replication.request`). An apply of the
+/// manifest keeps them, unless it says otherwise: dropped, the pod would be
+/// a new one and every task replaced again (seen 2026-12-04: a database
+/// restarted by an apply that changed nothing of it).
+fn keep_markers(current: &Object, desired: &mut Object) {
+    if desired.kind != Kind::Service {
+        return;
+    }
+    for (parent, field) in [("pod", "restartedAt"), ("replication", "request")] {
+        let Some(kept) = current.spec.get(parent).and_then(|p| p.get(field)) else {
+            continue;
+        };
+        if let Some(p) = desired.spec.get_mut(parent).and_then(|p| p.as_object_mut()) {
+            p.entry(field).or_insert_with(|| kept.clone());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tonic::Status;
+
+    /// An apply keeps what `legion restart` and a replication request wrote
+    /// into a Service's spec, unless the manifest says otherwise; a
+    /// manifest without replication drops its request with it.
+    #[test]
+    fn an_apply_keeps_what_commands_wrote_into_a_spec() {
+        use super::{Kind, Object, keep_markers};
+        let object = |spec: serde_json::Value| Object::new(Kind::Service, "shop", "db", spec);
+        let current = object(serde_json::json!({
+            "pod": {"containers": [], "restartedAt": "2026-12-03T11:32:23Z"},
+            "replication": {"plugin": "postgres", "request": {"kind": "switchover", "at": 5}}
+        }));
+        let mut desired = object(serde_json::json!({
+            "pod": {"containers": []},
+            "replication": {"plugin": "postgres"}
+        }));
+        keep_markers(&current, &mut desired);
+        assert_eq!(desired.spec, current.spec);
+
+        let mut said = object(serde_json::json!({
+            "pod": {"containers": [], "restartedAt": "2026-12-04T00:00:00Z"}
+        }));
+        keep_markers(&current, &mut said);
+        assert_eq!(said.spec["pod"]["restartedAt"], "2026-12-04T00:00:00Z");
+        assert!(said.spec.get("replication").is_none());
+
+        let mut job = Object::new(
+            Kind::Job,
+            "shop",
+            "db",
+            serde_json::json!({"pod": {"containers": []}}),
+        );
+        let before = job.spec.clone();
+        keep_markers(&current, &mut job);
+        assert_eq!(job.spec, before);
+    }
 
     /// Found by an audit: deleting the last manager that may lead left
     /// witnesses alone, which never stand; deleting or demoting the leader

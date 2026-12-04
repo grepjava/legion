@@ -9,6 +9,13 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
+- **Applying a manifest no longer restarts a Service that `legion restart`
+  restarted.** `apply` replaced the whole spec, dropping the
+  `pod.restartedAt` the restart had written (a manifest never holds it), so
+  the pod counted as new and every task was replaced again. It now keeps
+  that, and a replicated Service's last `replication.request`, unless the
+  manifest says otherwise.
+
 - **`legion list … -o json` is always a JSON array.** A list holding one
   object printed that object alone, so a script reading the list broke as
   soon as it held exactly one. `legion get … -o json` still prints the

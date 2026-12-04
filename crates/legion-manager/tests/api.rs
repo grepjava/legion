@@ -355,6 +355,33 @@ async fn single_manager_crud_and_watch() {
         .into_inner();
     assert_eq!(same.result(), ApplyResult::Unchanged);
 
+    // Restarted (`legion restart` writes `pod.restartedAt`), the manifest
+    // applied again, which never holds it, changes nothing: dropped, every
+    // task would be replaced once more.
+    api.apply(apply(service("restarted", 1))).await.unwrap();
+    let mut restarted = service("restarted", 1);
+    restarted.spec_json = br#"{"replicas":1,"pod":{"containers":[{"name":"web","image":"web:1"}],"restartedAt":"2026-12-04T02:35:06Z"}}"#.to_vec();
+    let r = api.apply(apply(restarted)).await.unwrap().into_inner();
+    assert_eq!(r.result(), ApplyResult::Updated);
+    let again = api
+        .apply(apply(service("restarted", 1)))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(again.result(), ApplyResult::Unchanged);
+    let kept: serde_json::Value = serde_json::from_slice(&again.object.unwrap().spec_json).unwrap();
+    assert_eq!(kept["pod"]["restartedAt"], "2026-12-04T02:35:06Z", "{kept}");
+    api.delete(DeleteRequest {
+        r#ref: Some(ObjectRef {
+            kind: "Service".into(),
+            namespace: "default".into(),
+            name: "restarted".into(),
+        }),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
     // Status is the cluster's: what a caller sends with an object is dropped.
     let mut forged = service("forged", 1);
     forged.status_json = br#"{"update":{"state":"completed"}}"#.to_vec();
