@@ -424,6 +424,110 @@ member's next restart (`legion restart`).
   removes `recovery.signal` once promoted, and the next `prepare` leaves
   the settings out.
 
+## Legion's MySQL plugin (`mysql`)
+
+A static Rust binary, shipped with Legion in
+`/usr/local/libexec/legion/replication/mysql`. It drives the image's own
+`mysqld`, `mysql`, `mysqladmin` and `mysqlbinlog` (resolving `mysqld` from
+`PATH`, `/usr/local/libexec/mysqld`, or `/usr/sbin/mysqld`), using MySQL
+8.0.26+ / 8.4 native replication: GTID auto-position, the `CLONE` plugin
+(`mysql_clone.so`), lossless `AFTER_SYNC` semi-synchronous replication
+(`semisync_source.so` / `semisync_replica.so`), and `mysqlbinlog`
+point-in-time replay.
+
+Options:
+
+| Option | Default | |
+|--------|---------|--|
+| `datadir` | `$MYSQL_DATADIR`, else `/var/db/mysql` | The data directory |
+| `port` | 3306 | |
+| `socket` | `/tmp/mysql.sock` | Local Unix socket for the plugin's own queries |
+| `adminUser` | `root` | Local administrative user used over the socket |
+| `adminPasswordFile` | | Optional Secret for `adminUser` (also creates `'adminUser'@'%'` when `allowClients` is true) |
+| `replicationUser` | `replicator` | Created on the primary with `REPLICATION SLAVE`, `REPLICATION CLIENT`, `BACKUP_ADMIN`, and read access to `_legion` |
+| `replicationPasswordFile` | required | A Secret mounted in the pod |
+| `binlogExpireSeconds` | `259200` | Binary log retention (3 days) so stopped replicas rejoin via GTID auto-position without re-cloning |
+| `maxBinlogSize` | `64M` | Maximum binary log file size before rotation |
+| `semiSyncTimeoutMs` | `10000000` | Semi-synchronous acknowledgement timeout while synchronous replicas are active |
+| `initArgs` | `[]` | Added to `mysqld --initialize-insecure` |
+| `allowClients` | `true` | Grant remote `'adminUser'@'%'` access when `adminPasswordFile` is set |
+
+Asked to `archive`, the primary enables `event_scheduler` and schedules
+`_legion.rotate_binlog` (`FLUSH BINARY LOGS` every 60 s) so quiet databases
+still produce closed binary logs. On every `status` call, each member
+hard-links newly closed binary logs from `legion-bin.index` into
+`<datadir>/legion_binlog` (skipping the active file at the end of the index,
+tracking progress in `.cursor`, and capping the spool at 1024 files). Each
+spooled file is named `<epoch:08>-<server_uuid>-<binlog_name>` so
+lexicographical order is chronological across epochs and unique per server.
+Before a `reclone`, any remaining binary logs (including the last closed
+file after shutdown) are spooled and the plugin answers `retry` until Legion
+has shipped the spool.
+
+- **`prepare`, primary, empty data directory:** runs `mysqld
+  --initialize-insecure --init-file=...` with a private temporary SQL file
+  (deleted immediately after) creating `replicationUser`, optional admin
+  passwords, and the `_legion` schema (`cluster`, `epoch`, `probe`). Writes
+  `legion-replication.cnf`, included from `<datadir>/my.cnf`, enabling
+  `gtid-mode = ON`, `enforce-gtid-consistency = ON`, `binlog-format = ROW`,
+  `log-replica-updates = ON`, `sync-binlog = 1`,
+  `innodb-flush-log-at-trx-commit = 1`, `relay-log-recovery = ON`,
+  `skip-replica-start = ON`, unique `server-id = ordinal + 1`, and loading
+  `mysql_clone.so` and the semi-synchronous plugins. A stopped replica named
+  primary keeps `legion-replica.signal` and starts `read-only` /
+  `super-read-only` until Legion calls `promote`.
+- **`prepare`, replica:**
+  - With an empty directory, queries the primary for its cluster identity
+    and GTID sets, then starts an ephemeral local `mysqld` with
+    `mysql_clone.so` and runs `CLONE INSTANCE FROM ... DATA DIRECTORY = ...`,
+    polling `performance_schema.clone_progress` for `progress:` lines,
+    removes `auto.cnf` so the replica generates its own `server_uuid`, and
+    moves the cloned data directory into place.
+  - With existing data, scans the local binary logs offline (`PREVIOUS_GTIDS`
+    and `GTID_LOG_EVENT` headers) and compares them against the primary's
+    `gtid_executed`, `gtid_purged`, and `_legion.cluster`. If the cluster
+    differs, local errant GTIDs exist (`local \ primary != ∅`), or the
+    primary already purged GTIDs the replica lacks (`purged \ local != ∅`),
+    it returns `diverged`. Otherwise it rejoins cleanly (`action: "none"`)
+    via GTID auto-position.
+  - While waiting (`retry`) with `mysqld` stopped, reports its offline
+    position (`term` from `legion-epoch`, `offset` from the GTID count of
+    local binary logs unioned with relay logs) so failover can compare it.
+- **`status`:**
+  - Role from `@@global.read_only` / `@@global.super_read_only`.
+  - `term` is `MAX(epoch)` from `_legion.epoch`; `offset` is the GTID count
+    of `@@global.gtid_executed` on the primary, or
+    `gtid_executed ∪ RECEIVED_TRANSACTION_SET` on a replica (so received but
+    unapplied relay-log transactions count and `replica <= primary`).
+  - `streaming`, `synchronous` (`Rpl_semi_sync_replica_status`), `upstream`,
+    lag, and worker errors come from `performance_schema`.
+- **`promote`:** stops the IO receiver thread, waits for the SQL applier to
+  drain `RECEIVED_TRANSACTION_SET` via `WAIT_FOR_EXECUTED_GTID_SET` (so zero
+  semi-sync acknowledged transactions are lost; `retry` on timeout), runs
+  `STOP REPLICA; RESET REPLICA ALL;`, disables `rpl_semi_sync_replica`,
+  clears `super_read_only` and `read_only`, records the new epoch in
+  `_legion.epoch`, and applies primary settings.
+- **`configure`:**
+  - On the primary, updates credentials only when their fingerprint changes
+    (avoiding spurious DDL GTIDs), ensures `_legion.epoch`, sets
+    `binlog_expire_logs_seconds`, and enables or disables `AFTER_SYNC`
+    semi-synchronous replication (`rpl_semi_sync_source_wait_for_replica_count`).
+  - On a replica, enables `rpl_semi_sync_replica` and points the channel at
+    `topology.primary` with `CHANGE REPLICATION SOURCE TO ...
+    SOURCE_AUTO_POSITION = 1, GET_SOURCE_PUBLIC_KEY = 1` and `START REPLICA`,
+    without disrupting a channel already streaming from the same primary
+    (bouncing `IO_THREAD` only to activate semi-sync handshaking).
+  - A member still running as primary (`read_only = OFF`) when another
+    member leads answers `restart`.
+- **`prepare` told to `restore`:** removes `auto.cnf` (fresh `server_uuid`)
+  and `legion-replica.signal`, starts an ephemeral local `mysqld` with
+  `--skip-networking`, clears any copied replica metadata (`RESET REPLICA
+  ALL`), streams archived binary logs from `restore.log` and the member's
+  own spool through `mysqlbinlog` (`TZ=UTC`, `--stop-datetime` when `to` is
+  set) into `mysql` (GTID mode skips transactions already present in the
+  backup), refreshes replication credentials and `_legion.epoch`, and
+  records `legion_restore.id` so it runs once.
+
 ## Restoring to a point in time
 
 With a Service's log archived (`replication.archive`) and its members'

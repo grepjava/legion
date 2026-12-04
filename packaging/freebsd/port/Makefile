@@ -19,7 +19,7 @@ USES=		cargo
 USE_GITHUB=	yes
 GH_ACCOUNT=	grepjava
 
-CARGO_INSTALL_PATH=	crates/legion crates/legion-pg
+CARGO_INSTALL_PATH=	crates/legion crates/legion-pg crates/legion-mysql
 
 PORTDOCS=	CLI.md DESIGN.md README.md REPLICATION.md
 
@@ -44,6 +44,9 @@ post-install:
 	${MV} ${STAGEDIR}${PREFIX}/bin/legion-replication-postgres \
 		${STAGEDIR}${PREFIX}/libexec/legion/replication/postgres
 	${STRIP_CMD} ${STAGEDIR}${PREFIX}/libexec/legion/replication/postgres
+	${MV} ${STAGEDIR}${PREFIX}/bin/legion-replication-mysql \
+		${STAGEDIR}${PREFIX}/libexec/legion/replication/mysql
+	${STRIP_CMD} ${STAGEDIR}${PREFIX}/libexec/legion/replication/mysql
 	${INSTALL_MAN} ${WRKSRC}/man/legion.1 ${STAGEDIR}${PREFIX}/share/man/man1/legion.1
 
 post-install-EXAMPLES-on:

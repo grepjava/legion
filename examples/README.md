@@ -28,6 +28,7 @@ Each is also a template in the web console: Templates, then Use.
 | Example | What it shows | Check |
 |---|---|---|
 | [postgres](postgres/compose.yaml) | PostgreSQL 17, its data on a Volume made the server's by an init container, the superuser's password from a Secret made of `POSTGRES_PASSWORD`; the namespace must allow `sysvipc` | `legion exec postgres -n <ns> -- env PGPASSWORD=... psql -h 127.0.0.1 -U postgres` |
+| [mysql](mysql/compose.yaml) | MySQL 8.4, its data on a Volume made the server's by an init container, root's password from a Secret made of `MYSQL_PASSWORD` | `legion exec mysql -n <ns> -- env MYSQL_PWD=... mysql -h 127.0.0.1 -u root -e "SELECT 1"` |
 | [redis](redis/compose.yaml) | Redis, its data on a Volume (append-only), found as `redis` | `legion exec redis -n <ns> -- redis-cli ping` |
 | [static-site](static-site/compose.yaml) | nginx from packages, two tasks behind a VIP, its page and configuration from Configs, a health check, memory and process limits | `fetch -qo - http://<any node>:30081/` |
 | [node](node/compose.yaml) | Node.js 24, two tasks of a server whose code is a Config; an app's own image is built FROM `examples/node:24` | `fetch -qo - http://<any node>:30083/` |

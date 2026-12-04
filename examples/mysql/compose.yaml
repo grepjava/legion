@@ -1,0 +1,38 @@
+# MySQL 8.4 from FreeBSD's packages: one server, its data on a Volume,
+# root's password from a Secret made of MYSQL_PASSWORD. Other services of
+# its namespace reach it as `mysql`, port 3306.
+#
+#   MYSQL_PASSWORD=... legion stack deploy db -n data \
+#       -c examples/mysql/compose.yaml
+#
+# IMAGE is where the image is: `localhost/examples/mysql:8.4` once loaded
+# with `legion image load`, or a registry's reference.
+services:
+  mysql:
+    image: "${IMAGE:-localhost/examples/mysql:8.4}"
+    ports: ["3306"]
+    volumes: ["data:/var/db/mysql"]
+    secrets:
+      - { source: mysql-password, target: /run/secrets/mysql-password }
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 5s
+      retries: 5
+    stop_grace_period: 30s
+    x-legion:
+      pod:
+        # The Volume is root's; MySQL runs as mysql.
+        initContainers:
+          - name: own
+            image: "${IMAGE:-localhost/examples/mysql:8.4}"
+            user: root
+            command:
+              [/usr/bin/install, -d, -o, mysql, -g, mysql, -m, "700",
+               /var/db/mysql/data]
+            volumeMounts: [{ name: data, path: /var/db/mysql }]
+volumes:
+  data:
+    x-legion: { size: 4Gi }
+secrets:
+  mysql-password:
+    environment: MYSQL_PASSWORD
