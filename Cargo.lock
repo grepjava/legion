@@ -1934,6 +1934,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "legion-redis"
+version = "0.3.0"
+dependencies = [
+ "legion-api",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "legion-runtime"
 version = "0.3.0"
 dependencies = [

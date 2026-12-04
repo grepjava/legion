@@ -10,6 +10,7 @@
 #   libexec/legion/volume/               (volume plugins go here)
 #   libexec/legion/replication/postgres  (replication plugins, DESIGN.md 6.9)
 #   libexec/legion/replication/mysql
+#   libexec/legion/replication/redis
 #   share/doc/legion/
 #   share/man/man1/legion.1
 #
@@ -28,7 +29,7 @@ major=$(uname -r | cut -d . -f 1)
 arch=$(uname -p)
 name=legion-${version}-freebsd${major}-${arch}
 
-cargo build --release --locked -p legion -p legion-pg -p legion-mysql
+cargo build --release --locked -p legion -p legion-pg -p legion-mysql -p legion-redis
 
 stage=$(mktemp -d -t legion-release)
 trap 'rm -rf "$stage"' EXIT
@@ -41,6 +42,8 @@ install -s -m 755 target/release/legion-replication-postgres \
     "$root/libexec/legion/replication/postgres"
 install -s -m 755 target/release/legion-replication-mysql \
     "$root/libexec/legion/replication/mysql"
+install -s -m 755 target/release/legion-replication-redis \
+    "$root/libexec/legion/replication/redis"
 install -m 555 packaging/freebsd/rc.d/legion "$root/etc/rc.d/legion"
 install -m 644 packaging/freebsd/newsyslog.conf.d/legion.conf \
     "$root/etc/newsyslog.conf.d/legion.conf"

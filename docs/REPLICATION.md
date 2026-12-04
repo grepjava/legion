@@ -239,7 +239,7 @@ replica that reports `primary` is reported as split, and Legion stops it.
 ### `probe` (capability `probe`)
 
 Only for the conformance check below, never called by Legion's agents.
-The request adds `"probe": {"write": KEY}` or `{"read": KEY}`, where KEY
+The request adds `"probe": {"write": KEY}` or `"read": KEY`, where KEY
 is letters, digits, `-` and `_`, up to 64. A write, on the primary,
 stores a marker under KEY, committed as any write is (so synchronous
 replicas confirm it). A read, on any member, says whether it is there.
@@ -527,6 +527,72 @@ has shipped the spool.
   set) into `mysql` (GTID mode skips transactions already present in the
   backup), refreshes replication credentials and `_legion.epoch`, and
   records `legion_restore.id` so it runs once.
+
+## Legion's Redis / Valkey plugin (`redis`)
+
+A static Rust binary, shipped with Legion in
+`/usr/local/libexec/legion/replication/redis`. It speaks native RESP2
+directly to Redis (6.2 / 7 / 8) or Valkey (7 / 8 / 9) over TCP or a local
+Unix socket — with zero dependency on `redis-cli` / `valkey-cli` and without
+exposing passwords in process arguments or environment variables. It uses
+Redis/Valkey native replication (`REPLICAOF`, PSYNC2 partial and full RDB
+resynchronisation, `min-replicas-to-write` / `min-replicas-max-lag`, and
+`WAIT`).
+
+Options:
+
+| Option | Default | |
+|--------|---------|--|
+| `datadir` | `$REDIS_DATADIR`, `$VALKEY_DATADIR`, else `/data` | The data directory holding `redis.conf`, RDB, and AOF files |
+| `port` | `6379` | TCP port Redis/Valkey listens on |
+| `socket` | | Optional local Unix domain socket path for local plugin queries |
+| `passwordFile` | | Optional Secret mounted in the pod; sets both `requirepass` and `masterauth` (mode `0600`) |
+| `username` | | Optional ACL username for `AUTH <user> <pass>` and `masteruser` |
+| `appendonly` | `true` | Enable AOF persistence |
+| `appendfsync` | `everysec` | AOF fsync policy (`always`, `everysec`, or `no`) |
+| `replBacklogSize` | `64mb` | PSYNC2 replication backlog size so briefly stopped replicas rejoin with partial resync |
+| `minReplicasMaxLag` | `10` | Maximum replica heartbeat lag in seconds (`min-replicas-max-lag`) |
+| `waitTimeoutMs` | `15000` | Timeout in milliseconds for `WAIT` on synchronous `probe` writes |
+| `maxmemory` | | Optional `maxmemory` cap (e.g. `"512mb"`) |
+
+- **`prepare`, primary:** removes `legion-replica.signal` and writes
+  `legion-replication.conf` (included from `<datadir>/redis.conf`) with
+  `bind * -::*`, `protected-mode no`, `repl-ping-replica-period 1`,
+  `repl-diskless-sync yes`, `repl-diskless-sync-delay 0`,
+  `replica-read-only yes`, optional authentication (`requirepass` /
+  `masterauth` / `masteruser`), and `min-replicas-to-write`.
+- **`prepare`, replica:** waits (`retry`, reporting the last persisted
+  offline position from `legion-position`) until a primary is named and
+  answers `PING`. Writes `legion-replica.signal` and
+  `legion-replication.conf` with `replicaof <primary> <port>`. On startup,
+  Redis/Valkey performs a PSYNC2 partial resync (or automatic full diskless
+  RDB resync if an old primary's history diverged). When `reclone` is set,
+  existing RDB/AOF files and `legion-position` are cleared first.
+- **`status`:** runs `INFO replication` and `GET _legion:epoch` in one RESP2
+  session. `term` is `_legion:epoch` and `offset` is `master_repl_offset` on
+  the primary or `slave_repl_offset` on a replica (guaranteeing
+  `replica <= primary`). `streaming` requires `master_link_status:up` and
+  `master_sync_in_progress:0`; `lag` reports unread bytes and
+  `master_last_io_seconds_ago`. Datasets still loading (`LOADING`) report
+  `role: unknown`, `healthy: false` rather than a hard error.
+- **`promote`:** runs `REPLICAOF NO ONE`, temporarily sets
+  `min-replicas-to-write 0` while recording the new epoch in `_legion:epoch`
+  (so promotion never blocks with `NOREPLICAS` while replicas are still
+  reconnecting), then applies `min-replicas-to-write` and
+  `min-replicas-max-lag` and rewrites `legion-replication.conf`. Idempotent
+  when already primary in the same epoch.
+- **`configure`:**
+  - On the primary, ensures `_legion:epoch` and updates
+    `min-replicas-to-write` / `min-replicas-max-lag` live via `CONFIG SET`.
+  - On a replica, runs `REPLICAOF <primary> <port>` live only when upstream
+    (or credentials) changed, leaving an already-streaming replica untouched.
+  - A member still running as `role:master` when another member leads (or
+    whose password changed on disk and is rejected with `WRONGPASS`) answers
+    `restart`.
+- **`probe`:** stores `_legion:probe:<key>` via `SET`. When `synchronous` is
+  active, retries `NOREPLICAS` briefly while replicas reconnect and issues
+  `SET` and `WAIT <count> <timeout_ms>` on the same connection so the marker
+  is confirmed replicated before `probe` returns.
 
 ## Restoring to a point in time
 
