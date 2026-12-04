@@ -106,9 +106,25 @@ fn a_pod_that_must_not_run_twice_outlives_its_leader_lost() {
     let file = lab.dir.join("guard.yaml");
     std::fs::write(&file, GUARD.replace("IMAGE", IMAGE)).unwrap();
     lab.ok(&["apply", "-f", file.to_str().unwrap()]);
-    wait("the guard running", 600, || {
-        guard(&lab, &lab.server()).is_some()
-    });
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while guard(&lab, &lab.server()).is_none() {
+        if Instant::now() > deadline {
+            for args in [
+                &["list", "tasks", "-A"][..],
+                &["list", "nodes"][..],
+                &["get", "service", "guard", "-n", "default", "-o", "yaml"][..],
+            ] {
+                let out = lab.legion_at(&lab.server(), &lab.admin(), args);
+                eprintln!(
+                    "--- legion {args:?}\n{}{}",
+                    text(&out.stdout),
+                    text(&out.stderr)
+                );
+            }
+            panic!("timed out waiting for the guard running");
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
     let (task, jid) = guard(&lab, &lab.server()).unwrap();
     let jailed = |lab: &Lab| {
         lab.ssh(&lab.vms[0], &format!("jls -j {jid} jid"))
