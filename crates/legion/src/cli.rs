@@ -75,6 +75,25 @@ pub(crate) fn marked_image(image: &str, status: &serde_json::Value) -> String {
     marked
 }
 
+/// A Volume's mode in a cell: `filesystem`, `block`, or `block (thin)`.
+pub(crate) fn volume_mode_cell(spec: &serde_json::Value) -> String {
+    match spec.get("volumeMode").and_then(|v| v.as_str()).unwrap_or("") {
+        "block" => {
+            if spec
+                .get("sparse")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                "block (thin)".to_owned()
+            } else {
+                "block".to_owned()
+            }
+        }
+        "" => "filesystem".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 /// A Volume's replica in a cell: its node and how old its last copy is,
 /// or why it has none; then, as they hold, that it is stale, a copy runs,
 /// and automatic failover is blocked (`legion get volume` says why).
@@ -2989,7 +3008,7 @@ fn print_objects(
                 );
             }
             Kind::Volume => {
-                let rows: Vec<[String; 6]> = objects
+                let rows: Vec<[String; 7]> = objects
                     .iter()
                     .map(|o| {
                         let m = &o.status["migration"];
@@ -3004,9 +3023,11 @@ fn print_objects(
                             }
                             (phase, why) => format!("{phase} to {}: {why}", field(m, &["to"])),
                         };
+                        let mode = volume_mode_cell(&o.spec);
                         [
                             o.metadata.namespace.clone(),
                             o.metadata.name.clone(),
+                            mode,
                             field(&o.spec, &["size"]),
                             field(&o.status, &["node"]),
                             moving,
@@ -3015,7 +3036,15 @@ fn print_objects(
                     })
                     .collect();
                 print_table(
-                    ["NAMESPACE", "NAME", "SIZE", "NODE", "MIGRATION", "REPLICA"],
+                    [
+                        "NAMESPACE",
+                        "NAME",
+                        "MODE",
+                        "SIZE",
+                        "NODE",
+                        "MIGRATION",
+                        "REPLICA",
+                    ],
                     &rows,
                 );
             }
@@ -4429,6 +4458,19 @@ mod tests {
         assert!(
             line.contains("seed pg-1: seeding from pg-0 onto n2 (64Mi)"),
             "{line}"
+        );
+    }
+
+    #[test]
+    fn volume_mode_cell_formats_filesystem_block_and_thin() {
+        assert_eq!(volume_mode_cell(&serde_json::json!({})), "filesystem");
+        assert_eq!(
+            volume_mode_cell(&serde_json::json!({"volumeMode": "block", "size": "20Gi"})),
+            "block"
+        );
+        assert_eq!(
+            volume_mode_cell(&serde_json::json!({"volumeMode": "block", "sparse": true})),
+            "block (thin)"
         );
     }
 }

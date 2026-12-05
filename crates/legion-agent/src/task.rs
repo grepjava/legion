@@ -796,14 +796,28 @@ impl<R: Runtime, C: Control> Worker<R, C> {
             let mut spec = pod::container_spec(&self.ctx.node, &self.a, c, Role::App, &infra);
             self.fence(&mut spec);
             if let Some(vm) = &c.vm {
-                let config = self.vm_config(vm)?;
+                let mut config = self.vm_config(vm, &sources, None)?;
+                if vm.cloud_init.is_some() || vm.boot == legion_api::service::VmBoot::Uefi {
+                    let seed = files::stage_vm_seed(
+                        &self.ctx.sys,
+                        &self.ctx.files_dir,
+                        &self.a,
+                        &config,
+                        vm.cloud_init.as_ref(),
+                        files.vm_user_data(),
+                    )
+                    .await
+                    .map_err(|e| Abort::Failed(format!("staging VM cloud-init seed: {e}")))?;
+                    config.seed_iso = Some(seed);
+                }
                 spec.annotations.insert(
                     legion_runtime::ANNOTATION_VM.to_owned(),
                     serde_json::to_string(&config).expect("serialises"),
                 );
+            } else {
+                spec.mounts.extend(volumes::mounts(c, &sources));
+                files.apply(&c.name, &mut spec);
             }
-            spec.mounts.extend(volumes::mounts(c, &sources));
-            files.apply(&c.name, &mut spec);
             if is_member {
                 spec.mounts.extend(self.plugin_mount()?);
             }
@@ -915,8 +929,14 @@ impl<R: Runtime, C: Control> Worker<R, C> {
     }
 
     /// A VM container's settings for the runtime: its CPUs and memory, its
-    /// tap and the pod's address as the guest is to configure it.
-    fn vm_config(&self, vm: &legion_api::service::Vm) -> Result<legion_runtime::VmConfig, Abort> {
+    /// tap, the pod's address, attached persistent ZFS block volumes, and any
+    /// staged cloud-init seed ISO.
+    fn vm_config(
+        &self,
+        vm: &legion_api::service::Vm,
+        sources: &volumes::Sources,
+        seed_iso: Option<String>,
+    ) -> Result<legion_runtime::VmConfig, Abort> {
         let net = self.ctx.net.get().expect("network set at registration");
         let ip: Ipv4Addr = self
             .status
@@ -929,6 +949,21 @@ impl<R: Runtime, C: Control> Worker<R, C> {
             .clone()
             .ok_or_else(|| Abort::Failed("the VM's tap is not known".into()))?;
         let six = net.addr6(ip);
+        let mut disks = Vec::with_capacity(vm.disks.len());
+        for d in &vm.disks {
+            let path = volumes::block_path(sources, &d.volume).ok_or_else(|| {
+                Abort::Failed(format!(
+                    "VM disk volume {} is not a prepared block volume",
+                    d.volume
+                ))
+            })?;
+            disks.push(legion_runtime::VmDiskConfig {
+                path: path.to_owned(),
+                driver: d.driver,
+                read_only: d.read_only,
+                serial: d.serial.clone(),
+            });
+        }
         Ok(legion_runtime::VmConfig {
             cpus: vm.cpus,
             memory: vm.memory.0,
@@ -945,6 +980,8 @@ impl<R: Runtime, C: Control> Worker<R, C> {
                 .spec
                 .hostname()
                 .unwrap_or_else(|| self.a.key.name.clone()),
+            disks,
+            seed_iso,
         })
     }
 

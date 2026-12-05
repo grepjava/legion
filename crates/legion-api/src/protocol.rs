@@ -12,8 +12,10 @@ use serde::{Deserialize, Serialize};
 /// writes (`legion_store::Command::Guarded`). 3: a task's spec may say it
 /// is paused (`TaskSpec::paused`), which an agent before would refuse. 4:
 /// a task's spec may make it a member of a replicated database
-/// (`TaskSpec::replication`), likewise.
-pub const SPEAKS: u32 = 4;
+/// (`TaskSpec::replication`), likewise. 5: a VM task's spec may attach
+/// persistent ZFS block volumes (`vm.disks`) or cloud-init data
+/// (`vm.cloudInit`), which an agent before would refuse or ignore.
+pub const SPEAKS: u32 = 5;
 /// The oldest protocol this build works with.
 pub const OLDEST: u32 = 1;
 

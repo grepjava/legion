@@ -7,7 +7,7 @@ related: storage/volume-protection, storage/volume-replicas, storage/backup-targ
 ---
 A Volume keeps a service's data across restarts and moves. It is one of three kinds of storage:
 
-- A **ZFS dataset** on one node (driver `zfs`, the default). It supports snapshots, moves to other nodes, replicas, scheduled snapshots and backups.
+- A **ZFS dataset or block zvol** on one node (driver `zfs`, the default). `volumeMode: filesystem` (default) creates a ZFS filesystem mounted into jail pods; `volumeMode: block` creates a ZFS `zvol` (with required `size`, optional `sparse: true` thin provisioning and `volblocksize` in `512B–128Ki`) attached to bhyve VM pods via `vm.disks` (`virtio-blk` or `nvme`). Both support snapshots, moves to other nodes, replicas, scheduled snapshots and backups.
 - An **NFS export** (driver `nfs`), mounted on every node whose tasks use it. Tasks on any number of nodes can use it at once.
 - An **iSCSI LUN** with a UFS file system (driver `iscsi`). One node at a time logs in to it while its tasks use it.
 
@@ -117,7 +117,7 @@ Click the arrow before a name to open the row. It shows the Volume's **Snapshots
 1. On the Volumes page, choose **New Volume**.
 2. Choose the **Namespace** and type a **Volume name**, for example `pgdata`.
 3. Choose a **Storage driver**: **ZFS dataset (copy-on-write, snapshots, live migration)**, **NFSv4 shared export** or **iSCSI block LUN**.
-4. For ZFS, you may set a **Quota size** such as `10Gi`, and a node in **Pin to node**. With no node, the Volume is placed with the first task that uses it.
+4. For ZFS, choose **Volume mode**: **Filesystem dataset (jail pods)** (optional **Quota size** such as `10Gi`) or **Block zvol (bhyve VM disk)** (required **Volume size** such as `20Gi`, optional **Thin provisioned (sparse)** and **Block size** `512B–128Ki`), and optionally a node in **Pin to node**. With no node, the Volume is placed with the first task that uses it.
 5. For NFS, type the **NFS server** and the **Export path**.
 6. For iSCSI, type the **iSCSI portal** (`host:port`), the **Target IQN** and the **LUN** number.
 7. Choose **Create Volume**. The page says "Created Volume namespace/name".

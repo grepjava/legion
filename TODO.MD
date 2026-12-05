@@ -411,6 +411,13 @@ Volume, survives a restart and a node drain/migration to another host
 with its data intact, and takes scheduled snapshots and backups that
 restore cleanly (lab).
 
+**Built** (5 December 2026), settled in `DESIGN.md` §6.8:
+- *API & admission (protocol 5)*: added `VolumeMode` (`filesystem` default | `block`), `sparse: bool`, and `volblocksize: Option<Bytes>` (`512B..=128Ki` power of 2, `size` required and multiple of `volblocksize`) on `VolumeSpec` and stateful `ClaimSource`; added `vm.disks` (up to 26 `virtio-blk` or `nvme` disks with `readOnly` and `serial`) and `vm.cloudInit` (`userData` / `userDataSecret` / `userDataConfig`, `sshAuthorizedKeys`, `metaData`) in `legion-api` and `legion-runtime`. Admission enforces VM↔`block`/ZFS and jail↔`filesystem` both per-object and cross-object in `legion-manager`, refuses shrinking block Volumes, and gates VM disks/cloud-init tasks to agents speaking protocol `>= 5`.
+- *ZFS zvols & bhyve lifecycle*: updated `legion-sys` (`zfs_list`/`zfs_space` with `-t filesystem,volume`, `zfs_create_zvol`, `makefs_iso`, and `FakeSys` zvol/ISO support), `legion-agent` (`volumes::zfs`, `volumes::mount` skip on zvols, `keep_quota` grow-only `volsize`, `backups.rs` `-t filesystem,volume` + restored zvol metadata), `legion-manager` (stateful claim creation/no-shrink, clone & backup restore preserving `volumeMode`/`sparse`/`volblocksize`), and `legion-jail` (`vm.rs` PCI slots `5..=30` + `VM_SEED_ISO`, process-group `setpgid` + forced `bhyve` kill/destroy on stop grace expiry and partition fencing so `/dev/zvol/<ds>` closes before final incremental `zfs send` or failover).
+- *Cloud-init NoCloud seed ISO*: `files::stage_vm_seed` builds `cidata` (`meta-data`, `user-data`, `network-config`) via `makefs` inside a private `0700` tmpfs at `<files dir>/<task uid>/vm-seed` so `Secret` contents never touch ZFS disk, attached at `-s 4,ahci-cd,<seed.iso>` for both `uefi` and `freebsd` boots.
+- *CLI & Web Console*: added `MODE` (`filesystem`, `block`, `block (thin)`) to `legion get volume`; updated Volumes table, Create Volume dialog (`volumeMode`, required `size`, `sparse`, `volblocksize`), Volume detail columns, VM Service/Task details (attached disks & cloud-init summary, hiding jail-only `Files` tab), and built-in console docs (`storage/volumes.md`).
+- *Tests*: unit coverage across `legion-api`, `legion-runtime`, `legion-sys`, `legion-jail`, `legion-agent`, `legion-manager`, `legion` CLI, and `legion-console`, plus isolated live FreeBSD ZFS zvol + `makefs` verification on `ryzenbsd`.
+
 ## 11. Control-plane and PF scaling
 
 **Today.** Scaling past the v0.1.19 measured baseline (`docs/MEASURE.md`)

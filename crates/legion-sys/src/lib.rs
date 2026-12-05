@@ -223,7 +223,19 @@ pub trait Sys: Send + Sync {
     /// Creates a ZFS volume (a block device, `/dev/zvol/<name>`) of `size`
     /// bytes and any missing parents; an existing one is left as it is.
     fn zfs_create_volume(&self, name: &str, size: u64) -> Result<()> {
-        let _ = size;
+        self.zfs_create_zvol(name, size, false, None)
+    }
+    /// Creates a ZFS volume (zvol, `/dev/zvol/<name>`) with optional thin
+    /// provisioning (`-s`) and `volblocksize` (`-b <bytes>`), plus any
+    /// missing parents; an existing one is left as it is.
+    fn zfs_create_zvol(
+        &self,
+        name: &str,
+        size: u64,
+        sparse: bool,
+        volblocksize: Option<u64>,
+    ) -> Result<()> {
+        let _ = (size, sparse, volblocksize);
         Err(Error::Failed {
             command: format!("zfs create -V {name}"),
             message: "not supported here".to_owned(),
@@ -371,6 +383,15 @@ pub trait Sys: Send + Sync {
     /// volume plugins are; its standard output if it succeeds.
     /// [`Error::NotFound`] if there is no such program.
     fn run_program(&self, program: &str, args: &[&str], input: &str) -> Result<String>;
+    /// Builds an ISO 9660 image at `iso` from the directory `dir` with volume
+    /// label `label` (`makefs -t cd9660 -o rockridge -o label=<label>`).
+    fn makefs_iso(&self, iso: &std::path::Path, dir: &std::path::Path, label: &str) -> Result<()> {
+        let _ = (iso, dir, label);
+        Err(Error::Failed {
+            command: "makefs".to_owned(),
+            message: "not supported here".to_owned(),
+        })
+    }
     /// Unmounts `path`, forcibly: callers unmount only what nothing uses.
     fn unmount(&self, path: &str) -> Result<()>;
     /// Mount points at or below `prefix`.
@@ -724,6 +745,10 @@ pub struct Dataset {
     pub mountpoint: Option<String>,
     /// Bytes; `None` without a quota.
     pub quota: Option<u64>,
+    /// True for a ZFS block volume (zvol), false for a filesystem.
+    pub is_volume: bool,
+    /// ZFS zvol `volsize` in bytes; `None` for filesystems.
+    pub volsize: Option<u64>,
 }
 
 /// Space used and available in a ZFS dataset (`zfs list -Hp -o name,used,avail`).

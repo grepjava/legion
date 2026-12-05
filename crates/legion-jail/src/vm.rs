@@ -27,9 +27,13 @@ set -u
 stop=0 pid=
 trap 'stop=1; [ -n "$pid" ] && kill -TERM $pid' TERM
 mem=$((VM_MEMORY / 1048576))M
-seed=
 if [ "$VM_BOOT" = uefi ]; then
 	[ -r "$VM_FIRMWARE" ] || { echo "no UEFI firmware at $VM_FIRMWARE: install edk2-bhyve" >&2; exit 127; }
+fi
+seed=
+if [ -n "${VM_SEED_ISO:-}" ]; then
+	seed=$VM_SEED_ISO
+elif [ "$VM_BOOT" = uefi ]; then
 	seed=$VM_DIR/seed.iso
 	mkdir -p "$VM_DIR/seed"
 	printf 'instance-id: %s\nlocal-hostname: %s\n' "$VM_NAME" "$VM_HOSTNAME" > "$VM_DIR/seed/meta-data"
@@ -53,13 +57,22 @@ while :; do
 			-e "legion.gateway6=${VM_GATEWAY6:-}" -e "legion.mtu=$VM_MTU" \
 			-e "legion.dns=$VM_DNS" -e "legion.hostname=$VM_HOSTNAME" \
 			"$VM_NAME" </dev/null || { rc=$?; break; }
-		boot=
-	else
-		boot="-l bootrom,$VM_FIRMWARE"
 	fi
-	bhyve -c "$VM_CPUS" -m "$mem" -A -H -P -s 0,hostbridge -s 31,lpc \
-		-l com1,stdio $boot -s "2,virtio-net,$VM_TAP" -s "3,virtio-blk,$VM_DISK" \
-		${seed:+-s 4,ahci-cd,$seed} "$VM_NAME" </dev/null &
+	set -- -c "$VM_CPUS" -m "$mem" -A -H -P -s 0,hostbridge -s 31,lpc -l com1,stdio
+	if [ "$VM_BOOT" = uefi ]; then
+		set -- "$@" -l "bootrom,$VM_FIRMWARE"
+	fi
+	set -- "$@" -s "2,virtio-net,$VM_TAP" -s "3,virtio-blk,$VM_DISK"
+	if [ -n "$seed" ]; then
+		set -- "$@" -s "4,ahci-cd,$seed"
+	fi
+	i=0
+	while [ "$i" -lt "${VM_DISK_COUNT:-0}" ]; do
+		eval "d=\${VM_DISK_$i}"
+		set -- "$@" -s "$d"
+		i=$((i + 1))
+	done
+	bhyve "$@" "$VM_NAME" </dev/null &
 	pid=$!
 	while :; do
 		wait $pid
@@ -110,6 +123,23 @@ pub fn env(id: &str, vm: &VmConfig, root: &std::path::Path, dir: &std::path::Pat
     if let Some(g) = &vm.gateway6 {
         env.push(format!("VM_GATEWAY6={g}"));
     }
+    if let Some(seed) = &vm.seed_iso {
+        env.push(format!("VM_SEED_ISO={seed}"));
+    }
+    if !vm.disks.is_empty() {
+        env.push(format!("VM_DISK_COUNT={}", vm.disks.len()));
+        for (i, d) in vm.disks.iter().enumerate() {
+            let slot = 5 + i;
+            let mut spec = format!("{slot},{},{}", d.driver.as_str(), d.path);
+            if d.read_only {
+                spec.push_str(",ro");
+            }
+            if let Some(ser) = &d.serial {
+                spec.push_str(&format!(",ser={ser}"));
+            }
+            env.push(format!("VM_DISK_{i}={spec}"));
+        }
+    }
     env
 }
 
@@ -131,6 +161,21 @@ mod tests {
             mtu: 1420,
             dns: "10.200.1.1".into(),
             hostname: "web-1".into(),
+            disks: vec![
+                legion_runtime::VmDiskConfig {
+                    path: "/dev/zvol/tank/legion/volumes/shop/data".into(),
+                    driver: legion_runtime::VmDiskDriver::VirtioBlk,
+                    read_only: false,
+                    serial: Some("data-0".into()),
+                },
+                legion_runtime::VmDiskConfig {
+                    path: "/dev/zvol/tank/legion/volumes/shop/ro".into(),
+                    driver: legion_runtime::VmDiskDriver::Nvme,
+                    read_only: true,
+                    serial: None,
+                },
+            ],
+            seed_iso: Some("/var/run/legion/files/t1/seed.iso".into()),
         };
         let env = env(
             "0123456789abcdef",
@@ -144,6 +189,10 @@ mod tests {
             "VM_TAP=tap3",
             "VM_BOOT=freebsd",
             "VM_MEMORY=536870912",
+            "VM_SEED_ISO=/var/run/legion/files/t1/seed.iso",
+            "VM_DISK_COUNT=2",
+            "VM_DISK_0=5,virtio-blk,/dev/zvol/tank/legion/volumes/shop/data,ser=data-0",
+            "VM_DISK_1=6,nvme,/dev/zvol/tank/legion/volumes/shop/ro,ro",
         ] {
             assert!(env.iter().any(|e| e == want), "{want} in {env:?}");
         }

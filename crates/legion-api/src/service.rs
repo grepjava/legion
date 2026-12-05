@@ -179,6 +179,12 @@ impl ServiceSpec {
 
 impl ServiceSpec {
     fn admit_replication(&self, r: &crate::replication::Replication) -> Result<(), Invalid> {
+        if self.pod.vm().is_some() {
+            return Err(Invalid::new(
+                "replication",
+                "database replication runs inside jail containers, not VMs",
+            ));
+        }
         if self.mode != ServiceMode::Stateful {
             return Err(Invalid::new(
                 "replication",
@@ -391,9 +397,22 @@ impl PodSpec {
         self.containers.first().and_then(|c| c.vm.as_ref())
     }
 
-    /// A VM is its pod alone: nothing else shares its address, and nothing
-    /// can be put inside it (no files, no volumes, no exec).
-    fn admit_vm(&self, path: &str) -> Result<(), Invalid> {
+    /// Whether this pod uses persistent VM block volumes or cloud-init data
+    /// (requires protocol >= 5 on the target node).
+    pub fn uses_vm_volumes(&self) -> bool {
+        self.vm()
+            .is_some_and(|vm| !vm.disks.is_empty() || vm.cloud_init.is_some())
+            || self
+                .volumes
+                .iter()
+                .any(|v| v.claim.as_ref().is_some_and(|c| c.volume_mode.is_block()))
+    }
+
+    /// A VM is its pod alone: nothing else shares its address, no host files
+    /// are nullfs-mounted inside it (persistent block disks are attached under
+    /// `vm.disks`, cloud-init data under `vm.cloudInit`), and probes are
+    /// network-only.
+    fn admit_vm(&self, path: &str, volumes: &BTreeSet<&str>) -> Result<(), Invalid> {
         let vms: Vec<usize> = self
             .containers
             .iter()
@@ -401,19 +420,26 @@ impl PodSpec {
             .filter(|(_, c)| c.vm.is_some())
             .map(|(i, _)| i)
             .collect();
-        if let Some((i, c)) = self
+        if let Some((i, _)) = self
             .init_containers
             .iter()
             .enumerate()
             .find(|(_, c)| c.vm.is_some())
         {
-            let _ = c;
             return Err(Invalid::new(
                 field(&index(path, "initContainers", i), "vm"),
                 "an init container is no VM",
             ));
         }
         let Some(&i) = vms.first() else {
+            for (i, v) in self.volumes.iter().enumerate() {
+                if v.claim.as_ref().is_some_and(|c| c.volume_mode.is_block()) {
+                    return Err(Invalid::new(
+                        field(&index(path, "volumes", i), "claim.volumeMode"),
+                        "`volumeMode: block` is for VM pods; use `volumeMode: filesystem` for jails",
+                    ));
+                }
+            }
             return Ok(());
         };
         let p = index(path, "containers", i);
@@ -435,12 +461,11 @@ impl PodSpec {
             (!c.volume_mounts.is_empty(), "volumeMounts"),
             (!c.secrets.is_empty(), "secrets"),
             (!c.configs.is_empty(), "configs"),
-            (!self.volumes.is_empty(), "volumes"),
         ];
         if let Some((_, what)) = into.iter().find(|(set, _)| *set) {
             return Err(Invalid::new(
                 field(&p, what),
-                "nothing is put inside a VM: give it to the guest another way",
+                "nothing is put inside a VM: attach disks under `vm.disks` or pass data via `vm.cloudInit`",
             ));
         }
         if [&c.probes.startup, &c.probes.liveness, &c.probes.readiness]
@@ -453,6 +478,139 @@ impl PodSpec {
                 "a VM is checked over the network: http, tcp or grpc",
             ));
         }
+        for (vi, v) in self.volumes.iter().enumerate() {
+            let vp = index(path, "volumes", vi);
+            if v.tmpfs.is_some() {
+                return Err(Invalid::new(
+                    field(&vp, "tmpfs"),
+                    "a VM attaches persistent block volumes via `vm.disks`, not `tmpfs`",
+                ));
+            }
+            if let Some(claim) = &v.claim
+                && !claim.volume_mode.is_block()
+            {
+                return Err(Invalid::new(
+                    field(&vp, "claim.volumeMode"),
+                    "a VM's claimed volume must set `volumeMode: block`",
+                ));
+            }
+        }
+        let vm_path = field(&p, "vm");
+        if vm.disks.len() > Vm::MAX_DISKS {
+            return Err(Invalid::new(
+                field(&vm_path, "disks"),
+                format!("at most {} persistent disks per VM", Vm::MAX_DISKS),
+            ));
+        }
+        let mut attached = BTreeSet::new();
+        let mut serials = BTreeSet::new();
+        for (di, d) in vm.disks.iter().enumerate() {
+            let dp = index(&vm_path, "disks", di);
+            if !volumes.contains(d.volume.as_str()) {
+                return Err(Invalid::new(
+                    field(&dp, "volume"),
+                    format!("no pod volume named {:?}", d.volume),
+                ));
+            }
+            if !attached.insert(d.volume.as_str()) {
+                return Err(Invalid::new(
+                    field(&dp, "volume"),
+                    format!("volume {:?} is attached twice", d.volume),
+                ));
+            }
+            if let Some(serial) = &d.serial {
+                if serial.is_empty()
+                    || serial.len() > VmDisk::MAX_SERIAL
+                    || !serial
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                {
+                    return Err(Invalid::new(
+                        field(&dp, "serial"),
+                        format!(
+                            "must be 1 to {} ASCII letters, digits, `-`, `_` or `.`",
+                            VmDisk::MAX_SERIAL
+                        ),
+                    ));
+                }
+                if !serials.insert(serial.as_str()) {
+                    return Err(Invalid::new(
+                        field(&dp, "serial"),
+                        format!("duplicate disk serial {serial:?}"),
+                    ));
+                }
+            }
+        }
+        for (vi, v) in self.volumes.iter().enumerate() {
+            if !attached.contains(v.name.as_str()) {
+                return Err(Invalid::new(
+                    index(path, "volumes", vi),
+                    format!("volume {:?} is not attached under `vm.disks`", v.name),
+                ));
+            }
+        }
+        if let Some(ci) = &vm.cloud_init {
+            let cp = field(&vm_path, "cloudInit");
+            let sources = usize::from(ci.user_data.is_some())
+                + usize::from(ci.user_data_secret.is_some())
+                + usize::from(ci.user_data_config.is_some());
+            if sources > 1 {
+                return Err(Invalid::new(
+                    &cp,
+                    "set at most one of `userData`, `userDataSecret` and `userDataConfig`",
+                ));
+            }
+            if let Some(name) = &ci.user_data_secret {
+                check_name(&field(&cp, "userDataSecret"), name)?;
+            }
+            if let Some(name) = &ci.user_data_config {
+                check_name(&field(&cp, "userDataConfig"), name)?;
+            }
+            if let Some(u) = &ci.user_data {
+                if u.len() > crate::data::MAX_DATA {
+                    return Err(Invalid::new(
+                        field(&cp, "userData"),
+                        format!(
+                            "{} bytes is above the {}-byte limit",
+                            u.len(),
+                            crate::data::MAX_DATA
+                        ),
+                    ));
+                }
+                if u.contains(' ') {
+                    return Err(Invalid::new(
+                        field(&cp, "userData"),
+                        "must not contain NUL bytes",
+                    ));
+                }
+            }
+            if let Some(m) = &ci.meta_data {
+                if m.len() > VmCloudInit::MAX_META_DATA {
+                    return Err(Invalid::new(
+                        field(&cp, "metaData"),
+                        format!(
+                            "{} bytes is above the {}-byte limit",
+                            m.len(),
+                            VmCloudInit::MAX_META_DATA
+                        ),
+                    ));
+                }
+                if m.contains(' ') {
+                    return Err(Invalid::new(
+                        field(&cp, "metaData"),
+                        "must not contain NUL bytes",
+                    ));
+                }
+            }
+            for (ki, key) in ci.ssh_authorized_keys.iter().enumerate() {
+                if key.trim().is_empty() || key.chars().any(char::is_control) {
+                    return Err(Invalid::new(
+                        index(&cp, "sshAuthorizedKeys", ki),
+                        "must be a single-line SSH public key",
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -463,7 +621,6 @@ impl PodSpec {
                 "a pod needs at least one container",
             ));
         }
-        self.admit_vm(path)?;
         for (i, name) in self.image_pull_secrets.iter().enumerate() {
             check_name(&index(path, "imagePullSecrets", i), name)?;
         }
@@ -478,6 +635,7 @@ impl PodSpec {
                 ));
             }
         }
+        self.admit_vm(path, &volumes)?;
 
         // Containers share one network stack, so port names and numbers are
         // unique across the pod.
@@ -568,6 +726,16 @@ impl PodSpec {
                     refs.insert((Kind::Secret, n.clone()));
                 }
                 if let Some(n) = &e.config {
+                    refs.insert((Kind::Config, n.clone()));
+                }
+            }
+            if let Some(vm) = &c.vm
+                && let Some(ci) = &vm.cloud_init
+            {
+                if let Some(n) = &ci.user_data_secret {
+                    refs.insert((Kind::Secret, n.clone()));
+                }
+                if let Some(n) = &ci.user_data_config {
                     refs.insert((Kind::Config, n.clone()));
                 }
             }
@@ -702,6 +870,91 @@ pub struct Vm {
     pub memory: crate::quantity::Bytes,
     #[serde(default)]
     pub boot: VmBoot,
+    /// Persistent block volumes attached to the VM as virtual disks (PCI slots
+    /// 5..=30, after the boot disk at slot 3 and cloud-init seed ISO at slot 4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disks: Vec<VmDisk>,
+    /// Cloud-init NoCloud (`cidata`) configuration rendered into a read-only
+    /// seed ISO attached at slot 4 (`ahci-cd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_init: Option<VmCloudInit>,
+}
+
+impl Vm {
+    /// Maximum persistent disks per VM (bhyve PCI slots 5..=30).
+    pub const MAX_DISKS: usize = 26;
+}
+
+/// Device emulation for a persistent disk attached to a bhyve VM.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VmDiskDriver {
+    #[default]
+    VirtioBlk,
+    Nvme,
+}
+
+impl VmDiskDriver {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VmDiskDriver::VirtioBlk => "virtio-blk",
+            VmDiskDriver::Nvme => "nvme",
+        }
+    }
+}
+
+/// A persistent block volume attached to a bhyve VM as a virtual disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VmDisk {
+    /// Name of a volume in `pod.volumes` (backed by a `volumeMode: block` Volume).
+    pub volume: String,
+    /// Device emulation: `virtio-blk` (default) or `nvme`.
+    #[serde(default, skip_serializing_if = "VmDiskDriver::is_default")]
+    pub driver: VmDiskDriver,
+    /// Present the disk read-only (`ro` option to bhyve).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    /// Optional disk serial visible to the guest (1..=20 ASCII letters, digits,
+    /// `-`, `_` or `.`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+}
+
+impl VmDisk {
+    /// Virtio-blk serial length limit.
+    pub const MAX_SERIAL: usize = 20;
+}
+
+/// Cloud-init NoCloud (`cidata`) seed configuration for a VM pod.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VmCloudInit {
+    /// Inline cloud-config (`#cloud-config\n...`) or shell script.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_data: Option<String>,
+    /// Name of a `Secret` in the same namespace supplying `user-data`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_data_secret: Option<String>,
+    /// Name of a `Config` in the same namespace supplying `user-data`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_data_config: Option<String>,
+    /// Extra `meta-data` YAML appended after Legion's `instance-id` and
+    /// `local-hostname`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta_data: Option<String>,
+    /// SSH public keys written to `public-keys` in `meta-data`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_authorized_keys: Vec<String>,
+}
+
+impl VmCloudInit {
+    /// Largest inline `metaData` allowed.
+    pub const MAX_META_DATA: usize = 64 * 1024;
 }
 
 fn one_cpu() -> u16 {
@@ -1269,6 +1522,9 @@ impl PodVolume {
                 // Checked as the Volumes it makes are.
                 let mut v = crate::volume::VolumeSpec {
                     size: c.size,
+                    volume_mode: c.volume_mode,
+                    sparse: c.sparse,
+                    volblocksize: c.volblocksize,
                     replica: c.replica.clone(),
                     ..Default::default()
                 };
@@ -1292,11 +1548,24 @@ pub fn claim_volume(claim: &str, service: &str, ordinal: u32) -> String {
 
 /// A Volume per stateful task, made from this template.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClaimSource {
-    /// ZFS quota of each task's Volume; none by default.
+    /// ZFS quota (or zvol size for `volumeMode: block`) of each task's Volume;
+    /// none by default for `filesystem`, required for `block`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<Bytes>,
+    /// `filesystem` (default, for jails) or `block` (ZFS zvol, for VMs).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::volume::VolumeMode::is_filesystem"
+    )]
+    pub volume_mode: crate::volume::VolumeMode,
+    /// Thin provisioning (`zfs create -s`). `volumeMode: block` only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sparse: bool,
+    /// ZFS zvol `volblocksize` (512B..=128Ki, power of two). `volumeMode: block` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volblocksize: Option<Bytes>,
     /// A replica of each task's Volume on another node, as a Volume's
     /// `replica`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

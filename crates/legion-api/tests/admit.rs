@@ -596,6 +596,90 @@ fn a_vm_is_its_pod_alone() {
 }
 
 #[test]
+fn vm_persistent_disks_and_cloud_init_admission() {
+    // Stateful VM with block claim + nvme disk + cloud-init secret & ssh keys.
+    let ok = service(
+        r#"  mode: stateful
+  replicas: 1
+  pod:
+    containers:
+      - name: guest
+        image: "guest:1"
+        vm:
+          cpus: 2
+          memory: 512Mi
+          boot: uefi
+          disks:
+            - volume: data
+              driver: nvme
+              serial: pg-data-0
+            - volume: shared
+              readOnly: true
+          cloudInit:
+            userDataSecret: vm-init
+            sshAuthorizedKeys:
+              - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA test@host"
+    volumes:
+      - name: data
+        claim: { size: 10Gi, volumeMode: block, sparse: true, volblocksize: 8Ki }
+      - name: shared
+        volume: { name: base-disk }
+"#,
+    );
+    let o = admitted(&ok);
+    let spec: ServiceSpec = parse(&o.spec).unwrap();
+    assert!(spec.pod.uses_vm_volumes());
+    assert!(
+        spec.pod
+            .container_data_refs()
+            .contains(&(legion_api::Kind::Secret, "vm-init".into()))
+    );
+
+    let bad_cases = [
+        (
+            "  pod:\n    containers: [{ name: g, image: \"g:1\", vm: { memory: 256Mi, disks: [{ volume: t }] } }]\n    volumes: [{ name: t, tmpfs: {} }]\n",
+            "not `tmpfs`",
+        ),
+        (
+            "  mode: stateful\n  pod:\n    containers: [{ name: g, image: \"g:1\", vm: { memory: 256Mi, disks: [{ volume: d }] } }]\n    volumes: [{ name: d, claim: { size: 1Gi } }]\n",
+            "volumeMode: block",
+        ),
+        (
+            "  mode: stateful\n  pod:\n    containers: [{ name: app, image: \"a:1\" }]\n    volumes: [{ name: d, claim: { size: 1Gi, volumeMode: block } }]\n",
+            "for VM pods",
+        ),
+        (
+            "  pod:\n    containers: [{ name: g, image: \"g:1\", vm: { memory: 256Mi, disks: [{ volume: missing }] } }]\n",
+            "no pod volume named",
+        ),
+        (
+            "  pod:\n    containers: [{ name: g, image: \"g:1\", vm: { memory: 256Mi } }]\n    volumes: [{ name: d, volume: { name: disk } }]\n",
+            "not attached under `vm.disks`",
+        ),
+        (
+            "  pod:\n    containers: [{ name: g, image: \"g:1\", vm: { memory: 256Mi, disks: [{ volume: d }, { volume: d }] } }]\n    volumes: [{ name: d, volume: { name: disk } }]\n",
+            "attached twice",
+        ),
+        (
+            "  pod:\n    containers: [{ name: g, image: \"g:1\", vm: { memory: 256Mi, disks: [{ volume: d, serial: \"bad serial!\" }] } }]\n    volumes: [{ name: d, volume: { name: disk } }]\n",
+            "ASCII letters",
+        ),
+        (
+            "  pod:\n    containers: [{ name: g, image: \"g:1\", vm: { memory: 256Mi, cloudInit: { userData: hi, userDataSecret: s } } }]\n",
+            "at most one of",
+        ),
+        (
+            "  pod:\n    containers: [{ name: g, image: \"g:1\", vm: { memory: 256Mi, cloudInit: { sshAuthorizedKeys: [\"ssh-ed25519 A\\nB\"] } } }]\n",
+            "single-line SSH",
+        ),
+    ];
+    for (spec, says) in bad_cases {
+        let e = rejected(&service(spec));
+        assert!(e.contains(says), "expected {says:?}, got: {e}");
+    }
+}
+
+#[test]
 fn a_replicated_database_is_admitted_on_a_stateful_service_alone() {
     let ok = service(
         "  mode: stateful\n  replicas: 3\n  replication: { plugin: postgres, synchronous: 1, read: true }\n  pod:\n    onPartition: stop\n    containers: [{ name: pg, image: pg:17 }]\n    volumes: [{ name: data, claim: { size: 1Gi } }]\n",

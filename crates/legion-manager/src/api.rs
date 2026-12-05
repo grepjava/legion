@@ -735,6 +735,7 @@ impl ApiService {
             crate::security::check(&self.store, &object)?;
             check_host(&self.store, &object)?;
             check_alias(&self.store, &object)?;
+            check_volume_modes(&self.store, &object)?;
             if req.dry_run {
                 return Ok(ApplyResponse {
                     object: Some((&object).into()),
@@ -863,6 +864,16 @@ fn check_storage(store: &Store, cur: &Object, next: &Object) -> Result<(), Statu
         legion_api::parse(&cur.spec).map_err(internal)?,
         legion_api::parse(&next.spec).map_err(invalid)?,
     );
+    if before.volume_mode.is_block()
+        && after.volume_mode.is_block()
+        && let (Some(was), Some(now)) = (before.size, after.size)
+        && now < was
+    {
+        return Err(Status::invalid_argument(format!(
+            "{}: a block volume's size cannot shrink ({now} < {was})",
+            cur.key()
+        )));
+    }
     if before.same_storage(&after) {
         return Ok(());
     }
@@ -878,6 +889,94 @@ fn check_storage(store: &Store, cur: &Object, next: &Object) -> Result<(), Statu
     }
     if let Some(task) = mounted_by(store, cur, false)? {
         return refuse(format!("is mounted by task {task}"));
+    }
+    Ok(())
+}
+
+/// Enforces cross-object compatibility between VM/jail pods and referenced
+/// `Volume` objects' `volumeMode` (`block` for bhyve VMs, `filesystem` for jails).
+fn check_volume_modes(store: &Store, object: &Object) -> Result<(), Status> {
+    use legion_api::job::{CronJobSpec, JobSpec};
+    use legion_api::service::{PodSpec, ServiceSpec};
+    use legion_api::volume::{VolumeDriver, VolumeSpec};
+
+    let check_pod = |namespace: &str, pod: &PodSpec| -> Result<(), Status> {
+        let is_vm = pod.vm().is_some();
+        for pv in &pod.volumes {
+            let Some(vol_name) = pv.volume.as_ref().map(|v| v.name.as_str()) else {
+                continue;
+            };
+            let Some(vol) = store
+                .get(&ObjectKey::new(Kind::Volume, namespace, vol_name))
+                .map_err(internal)?
+            else {
+                continue;
+            };
+            let vspec: VolumeSpec = legion_api::parse(&vol.spec).map_err(internal)?;
+            if is_vm && (vspec.driver != VolumeDriver::Zfs || !vspec.volume_mode.is_block()) {
+                return Err(Status::invalid_argument(format!(
+                    "volume {}: VM pods only attach ZFS Volumes with volumeMode: block (Volume {vol_name} is {} / {})",
+                    pv.name,
+                    vspec.driver.as_str(),
+                    vspec.volume_mode.as_str()
+                )));
+            }
+            if !is_vm && vspec.volume_mode.is_block() {
+                return Err(Status::invalid_argument(format!(
+                    "volume {}: Volume {vol_name} has volumeMode: block, which is only for VM pods",
+                    pv.name
+                )));
+            }
+        }
+        Ok(())
+    };
+
+    match object.kind {
+        Kind::Service => {
+            let spec: ServiceSpec = legion_api::parse(&object.spec).map_err(invalid)?;
+            check_pod(&object.metadata.namespace, &spec.pod)?;
+        }
+        Kind::Job => {
+            let spec: JobSpec = legion_api::parse(&object.spec).map_err(invalid)?;
+            check_pod(&object.metadata.namespace, &spec.pod)?;
+        }
+        Kind::CronJob => {
+            let spec: CronJobSpec = legion_api::parse(&object.spec).map_err(invalid)?;
+            check_pod(&object.metadata.namespace, &spec.job.pod)?;
+        }
+        Kind::Volume => {
+            let vspec: VolumeSpec = legion_api::parse(&object.spec).map_err(invalid)?;
+            let svcs = store
+                .list(Kind::Service, Some(&object.metadata.namespace))
+                .map_err(internal)?;
+            for s in &svcs.objects {
+                let Ok(spec) = serde_json::from_value::<ServiceSpec>(s.spec.clone()) else {
+                    continue;
+                };
+                if !spec.pod.volumes.iter().any(|pv| {
+                    pv.volume.as_ref().map(|v| v.name.as_str())
+                        == Some(object.metadata.name.as_str())
+                }) {
+                    continue;
+                }
+                let is_vm = spec.pod.vm().is_some();
+                if is_vm && (vspec.driver != VolumeDriver::Zfs || !vspec.volume_mode.is_block()) {
+                    return Err(Status::failed_precondition(format!(
+                        "{} is attached by VM service {}: it must remain a ZFS volume with volumeMode: block",
+                        object.key(),
+                        s.metadata.name
+                    )));
+                }
+                if !is_vm && vspec.volume_mode.is_block() {
+                    return Err(Status::failed_precondition(format!(
+                        "{} is mounted by jail service {}: volumeMode: block is only for VM pods",
+                        object.key(),
+                        s.metadata.name
+                    )));
+                }
+            }
+        }
+        _ => {}
     }
     Ok(())
 }

@@ -67,8 +67,24 @@ pub(crate) enum Error {
     Rejected(String),
 }
 
+/// Where a pod volume lives on the host: a directory to nullfs-mount into
+/// jails, or a ZFS zvol device (`/dev/zvol/...`) to attach to a bhyve VM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Source {
+    Dir(String),
+    Block(String),
+}
+
 /// Where each pod volume is on the host, by pod volume name.
-pub(crate) type Sources = BTreeMap<String, String>;
+pub(crate) type Sources = BTreeMap<String, Source>;
+
+/// The host block device path for a VM's block volume, if prepared.
+pub(crate) fn block_path<'a>(sources: &'a Sources, name: &str) -> Option<&'a str> {
+    match sources.get(name) {
+        Some(Source::Block(path)) => Some(path.as_str()),
+        _ => None,
+    }
+}
 
 /// What the node's volumes need, from the agent's context.
 pub(crate) struct Places<'a> {
@@ -155,9 +171,10 @@ pub(crate) async fn prepare<C: Control>(
             let size = v.tmpfs.as_ref().and_then(|t| t.size).map(|b| b.0);
             let dir = task_volume(p.files_dir, &a.uid, &v.name);
             let name = v.name.clone();
-            crate::task::blocking(sys, move |sys| tmpfs(sys, &dir, size))
+            let path = crate::task::blocking(sys, move |sys| tmpfs(sys, &dir, size))
                 .await
-                .map_err(|e| Error::Failed(format!("tmpfs volume {name}: {e}")))?
+                .map_err(|e| Error::Failed(format!("tmpfs volume {name}: {e}")))?;
+            Source::Dir(path)
         };
         sources.insert(v.name.clone(), source);
     }
@@ -176,7 +193,7 @@ async fn volume<C: Control>(
     a: &Assignment,
     v: &PodVolume,
     name: &str,
-) -> Result<String, Error> {
+) -> Result<Source, Error> {
     let namespace = a.key.namespace.as_str();
     let failed = |e: String| Error::Failed(format!("volume {name}: {e}"));
     // Without a ZFS root no dataset is named, and a ZFS volume stays
@@ -226,13 +243,24 @@ async fn ready(
     dataset: Option<String>,
     spec: VolumeSpec,
     guard: tokio::sync::MutexGuard<'_, ()>,
-) -> Result<String, Error> {
+) -> Result<Source, Error> {
     let namespace = a.key.namespace.as_str();
     let failed = |e: String| Error::Failed(format!("volume {name}: {e}"));
+    let is_vm = a.spec.pod.vm().is_some();
     if v.claim.is_some() && spec.driver != VolumeDriver::Zfs {
         return Err(Error::Rejected(format!(
             "volume {name}: a claim is for a ZFS volume, not {}",
             spec.driver.as_str()
+        )));
+    }
+    if is_vm && (spec.driver != VolumeDriver::Zfs || !spec.volume_mode.is_block()) {
+        return Err(Error::Rejected(format!(
+            "volume {name}: VM pods only attach ZFS volumes with volumeMode: block"
+        )));
+    }
+    if !is_vm && spec.volume_mode.is_block() {
+        return Err(Error::Rejected(format!(
+            "volume {name}: volumeMode: block is only for VM pods"
         )));
     }
     let task_dir = task_volume(p.files_dir, &a.uid, &v.name);
@@ -245,6 +273,7 @@ async fn ready(
                     "volume {name}: this node has no ZFS dataset for volumes"
                 ))
             })?;
+            let is_block = spec.volume_mode.is_block();
             let step = a.spec.snapshot.clone().filter(|_| v.claim.is_some());
             let result = crate::task::blocking(sys, move |sys| {
                 let path = zfs(sys, &dataset, &spec)?;
@@ -255,13 +284,22 @@ async fn ready(
             })
             .await;
             drop(guard);
-            result.map_err(failed)
+            result
+                .map(|path| {
+                    if is_block {
+                        Source::Block(path)
+                    } else {
+                        Source::Dir(path)
+                    }
+                })
+                .map_err(failed)
         }
         VolumeDriver::Nfs => {
             drop(guard);
             let nfs = spec.nfs.ok_or_else(|| failed("no nfs section".into()))?;
             crate::task::blocking(sys, move |sys| mount_nfs(sys, &nfs, &task_dir))
                 .await
+                .map(Source::Dir)
                 .map_err(failed)
         }
         VolumeDriver::Iscsi => {
@@ -304,7 +342,7 @@ async fn ready(
             let result =
                 crate::task::blocking(sys, move |sys| mount_iscsi(sys, &iscsi, &dir, fresh)).await;
             drop(guard);
-            result.map_err(failed)
+            result.map(Source::Dir).map_err(failed)
         }
         VolumeDriver::Plugin => {
             let plugin = spec
@@ -339,6 +377,7 @@ async fn ready(
                 mount_plugin(sys, &program, &task_dir, &dir, &input)
             })
             .await
+            .map(Source::Dir)
             .map_err(failed)
         }
     }
@@ -668,12 +707,25 @@ fn unmount_plugin(sys: &dyn Sys, program: &str, dir: &str, input: &str) -> Resul
     Ok(())
 }
 
-/// Sets `dataset`'s quota to the spec's size, if it is there and has another.
+/// Sets `dataset`'s quota (or grows a zvol's `volsize`) to the spec's size.
 fn keep_quota(sys: &dyn Sys, dataset: &str, spec: &VolumeSpec) -> Result<(), String> {
     let found = sys.zfs_list(dataset).map_err(|e| e.to_string())?;
     let Some(ds) = found.into_iter().find(|d| d.name == dataset) else {
         return Ok(());
     };
+    if ds.is_volume || spec.volume_mode.is_block() {
+        if !ds.is_volume {
+            return Err(format!("{dataset} is a filesystem, not a ZFS volume"));
+        }
+        // A zvol may grow, never shrink.
+        if let Some(want) = spec.size.map(|b| b.0)
+            && ds.volsize.is_none_or(|cur| want > cur)
+        {
+            sys.zfs_set(dataset, "volsize", &want.to_string())
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
     if ds.quota != spec.size.map(|b| b.0) {
         let quota = spec.size.map_or("none".to_owned(), |b| b.0.to_string());
         sys.zfs_set(dataset, "quota", &quota)
@@ -745,19 +797,76 @@ pub(crate) async fn keep_quotas<C: Control>(
 /// (seen 2026-11-29: a move's switch-over stuck on "no mountpoint set").
 pub(crate) fn mount(sys: &dyn Sys, dataset: &str) -> Result<(), String> {
     let listed = sys.zfs_list(dataset).map_err(|e| e.to_string())?;
-    if listed
-        .iter()
-        .any(|d| d.name == dataset && d.mountpoint.is_none())
-    {
-        sys.zfs_set(dataset, "mountpoint", &format!("/{dataset}"))
-            .map_err(|e| e.to_string())?;
+    if let Some(ds) = listed.iter().find(|d| d.name == dataset) {
+        // ZFS block volumes (zvols) have no mountpoint; GEOM exposes `/dev/zvol/<ds>`.
+        if ds.is_volume {
+            return Ok(());
+        }
+        if ds.mountpoint.is_none() {
+            sys.zfs_set(dataset, "mountpoint", &format!("/{dataset}"))
+                .map_err(|e| e.to_string())?;
+        }
     }
     sys.zfs_mount(dataset).map_err(|e| e.to_string())
 }
 
-/// Creates the dataset if needed, keeps its quota in line with the spec and
-/// returns where it is mounted.
+/// Drops a finished move's two snapshots (`FULL` + `LAST`), leaving a lone
+/// `FULL` snapshot in place while a move is still under way.
+fn drop_move_snapshots(sys: &dyn Sys, dataset: &str) -> Result<(), String> {
+    let snaps = sys.zfs_snapshots(dataset).map_err(|e| e.to_string())?;
+    let moves = [crate::transfer::FULL, crate::transfer::LAST];
+    if moves.iter().all(|m| snaps.iter().any(|s| s == m)) {
+        for m in moves {
+            sys.zfs_destroy(&format!("{dataset}@{m}"), false)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Creates the dataset (filesystem or zvol) if needed, keeps its quota or
+/// volsize in line with the spec, and returns its mountpoint or `/dev/zvol/...`.
 pub(crate) fn zfs(sys: &dyn Sys, dataset: &str, spec: &VolumeSpec) -> Result<String, String> {
+    let existing = sys
+        .zfs_list(dataset)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|d| d.name == dataset);
+    if spec.volume_mode.is_block() {
+        match existing {
+            Some(ds) if !ds.is_volume => {
+                return Err(format!("{dataset} is a filesystem, not a ZFS volume"));
+            }
+            Some(_) => {}
+            None => {
+                let size = spec
+                    .size
+                    .ok_or_else(|| format!("{dataset}: a block volume needs a size"))?
+                    .0;
+                sys.zfs_create_zvol(dataset, size, spec.sparse, spec.volblocksize.map(|b| b.0))
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        keep_quota(sys, dataset, spec)?;
+        drop_move_snapshots(sys, dataset)?;
+        let device = format!("/dev/zvol/{dataset}");
+        // GEOM creates `/dev/zvol/<dataset>` asynchronously after `zfs create -V`.
+        let mut tries = 0;
+        loop {
+            match sys.fs_type(&device) {
+                Ok(_) => break,
+                Err(e) if e.to_string().contains("No such file or directory") && tries < 50 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(e) => return Err(format!("{device}: {e}")),
+            }
+        }
+        return Ok(device);
+    }
+    if existing.is_some_and(|ds| ds.is_volume) {
+        return Err(format!("{dataset} is a ZFS volume, not a filesystem"));
+    }
     let quota = spec.size.map_or("none".to_owned(), |b| b.0.to_string());
     let props: &[(&str, &str)] = match spec.size {
         Some(_) => &[("quota", &quota)],
@@ -767,17 +876,7 @@ pub(crate) fn zfs(sys: &dyn Sys, dataset: &str, spec: &VolumeSpec) -> Result<Str
     keep_quota(sys, dataset, spec)?;
     // One received from another node may not be mounted yet.
     mount(sys, dataset)?;
-    // A move's two snapshots: the move is over, the Volume being used
-    // here (received, or kept by a move given up). Only a full copy's is
-    // one still under way.
-    let snaps = sys.zfs_snapshots(dataset).map_err(|e| e.to_string())?;
-    let moves = [crate::transfer::FULL, crate::transfer::LAST];
-    if moves.iter().all(|m| snaps.iter().any(|s| s == m)) {
-        for m in moves {
-            sys.zfs_destroy(&format!("{dataset}@{m}"), false)
-                .map_err(|e| e.to_string())?;
-        }
-    }
+    drop_move_snapshots(sys, dataset)?;
     let ds = sys
         .zfs_list(dataset)
         .map_err(|e| e.to_string())?
@@ -827,9 +926,9 @@ fn tmpfs(sys: &dyn Sys, dir: &Path, size: Option<u64>) -> Result<String, String>
 pub(crate) fn mounts(c: &legion_api::service::Container, sources: &Sources) -> Vec<Mount> {
     c.volume_mounts
         .iter()
-        .filter_map(|m| {
-            let source = sources.get(&m.name)?;
-            Some(Mount::nullfs(source, &m.path, m.read_only))
+        .filter_map(|m| match sources.get(&m.name) {
+            Some(Source::Dir(source)) => Some(Mount::nullfs(source, &m.path, m.read_only)),
+            _ => None,
         })
         .collect()
 }
@@ -893,5 +992,95 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, [ATTACHED]);
+    }
+
+    #[test]
+    fn block_volume_creates_zvol_grows_never_shrinks_and_skips_mount() {
+        use legion_api::quantity::Bytes;
+        use legion_api::volume::VolumeMode;
+
+        let sys = legion_sys::FakeSys::new();
+        sys.zfs_create("tank/legion", &[("mountpoint", "none")])
+            .unwrap();
+        let ds = dataset("tank/legion", "shop", "vm-data");
+        let mut spec = VolumeSpec {
+            size: Some(Bytes(64 << 20)),
+            volume_mode: VolumeMode::Block,
+            sparse: true,
+            volblocksize: Some(Bytes(8192)),
+            ..Default::default()
+        };
+        assert_eq!(zfs(&sys, &ds, &spec).unwrap(), format!("/dev/zvol/{ds}"));
+
+        // `mount()` is a no-op on zvols (used by restore, move, and replica promote).
+        mount(&sys, &ds).unwrap();
+
+        // Growing updates volsize.
+        spec.size = Some(Bytes(128 << 20));
+        keep_quota(&sys, &ds, &spec).unwrap();
+        let info = sys
+            .zfs_list(&ds)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.name == ds)
+            .unwrap();
+        assert!(info.is_volume);
+        assert_eq!(info.volsize, Some(128 << 20));
+        assert_eq!(info.mountpoint, None);
+
+        // Shrinking is never applied.
+        spec.size = Some(Bytes(32 << 20));
+        keep_quota(&sys, &ds, &spec).unwrap();
+        let info = sys
+            .zfs_list(&ds)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.name == ds)
+            .unwrap();
+        assert_eq!(info.volsize, Some(128 << 20));
+
+        // Filesystem spec against an existing zvol is rejected.
+        let fs_spec = VolumeSpec::default();
+        assert!(zfs(&sys, &ds, &fs_spec).is_err());
+
+        // Block spec against an existing filesystem is rejected.
+        let fs_ds = dataset("tank/legion", "shop", "fs-data");
+        sys.zfs_create(&fs_ds, &[]).unwrap();
+        assert!(zfs(&sys, &fs_ds, &spec).is_err());
+    }
+
+    #[test]
+    fn block_volume_transfers_and_restores_without_mounting() {
+        use legion_api::quantity::Bytes;
+        use legion_api::volume::VolumeMode;
+
+        let from = legion_sys::FakeSys::new();
+        let to = legion_sys::FakeSys::new();
+        from.zfs_create("tank/legion", &[]).unwrap();
+        to.zfs_create("tank/legion/volumes/shop", &[]).unwrap();
+        let ds = dataset("tank/legion", "shop", "vm-disk");
+        let spec = VolumeSpec {
+            size: Some(Bytes(64 << 20)),
+            volume_mode: VolumeMode::Block,
+            ..Default::default()
+        };
+        zfs(&from, &ds, &spec).unwrap();
+        from.zfs_snapshot(&format!("{ds}@legion-backup-1")).unwrap();
+
+        let mut stream = Vec::new();
+        from.zfs_send(&format!("{ds}@legion-backup-1"), None, &mut stream)
+            .unwrap();
+        let lock = tokio::sync::Mutex::new(());
+        crate::transfer::restore(&to, &lock, &ds, &mut stream.as_slice()).unwrap();
+
+        let info = to
+            .zfs_list(&ds)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.name == ds)
+            .unwrap();
+        assert!(info.is_volume);
+        assert_eq!(info.volsize, Some(64 << 20));
+        assert_eq!(zfs(&to, &ds, &spec).unwrap(), format!("/dev/zvol/{ds}"));
     }
 }

@@ -101,7 +101,7 @@
     },
     sortBy: 'name',
     text: (v) =>
-      `${key(v)} ${nodeOf(v)} ${v.spec?.driver ?? 'zfs'} ${(attachedBy.get(key(v)) ?? []).join(' ')}`
+      `${key(v)} ${nodeOf(v)} ${v.spec?.driver ?? 'zfs'} ${v.spec?.volumeMode ?? 'filesystem'} ${(attachedBy.get(key(v)) ?? []).join(' ')}`
   });
 
   // Create Volume dialog
@@ -109,6 +109,9 @@
   let cNamespace = $state('');
   let cName = $state('');
   let cDriver: 'zfs' | 'nfs' | 'iscsi' = $state('zfs');
+  let cVolumeMode: 'filesystem' | 'block' = $state('filesystem');
+  let cSparse = $state(false);
+  let cVolblocksize = $state('');
   let cSize = $state('');
   let cNode = $state('');
   let cNfsServer = $state('');
@@ -121,6 +124,9 @@
     cNamespace = session.namespace || nsChoices[0] || 'default';
     cName = '';
     cDriver = 'zfs';
+    cVolumeMode = 'filesystem';
+    cSparse = false;
+    cVolblocksize = '';
     cSize = '';
     cNode = '';
     createDialog?.showModal();
@@ -133,6 +139,11 @@
     message = '';
     const spec: Record<string, unknown> = { driver: cDriver };
     if (cDriver === 'zfs') {
+      if (cVolumeMode === 'block') {
+        spec.volumeMode = 'block';
+        if (cSparse) spec.sparse = true;
+        if (cVolblocksize.trim()) spec.volblocksize = cVolblocksize.trim();
+      }
       if (cSize.trim()) spec.size = cSize.trim();
       if (cNode.trim()) spec.node = cNode.trim();
     } else if (cDriver === 'nfs') {
@@ -547,7 +558,12 @@
                 >
               {/if}
             </td>
-            <td><span class="tag mono">{drv}</span></td>
+            <td>
+              <span class="tag mono">{drv}</span>
+              {#if v.spec?.volumeMode === 'block'}
+                <span class="tag">{v.spec?.sparse ? t('block (thin)') : t('block')}</span>
+              {/if}
+            </td>
             <td>{v.status?.node ?? v.spec?.node ?? '—'}</td>
             <td>
               {#if sp}
@@ -683,9 +699,31 @@
     </label>
     {#if cDriver === 'zfs'}
       <label>
-        {t('Quota size')} <span class="muted">{t('(optional, e.g. 10Gi)')}</span>
-        <input bind:value={cSize} placeholder="10Gi" />
+        {t('Volume mode')}
+        <select bind:value={cVolumeMode}>
+          <option value="filesystem">{t('Filesystem dataset (jail pods)')}</option>
+          <option value="block">{t('Block zvol (bhyve VM disk)')}</option>
+        </select>
       </label>
+      <label>
+        {#if cVolumeMode === 'block'}
+          {t('Volume size')} <span class="muted">{t('(required, e.g. 20Gi)')}</span>
+          <input bind:value={cSize} placeholder="20Gi" required />
+        {:else}
+          {t('Quota size')} <span class="muted">{t('(optional, e.g. 10Gi)')}</span>
+          <input bind:value={cSize} placeholder="10Gi" />
+        {/if}
+      </label>
+      {#if cVolumeMode === 'block'}
+        <label class="inline">
+          <input type="checkbox" bind:checked={cSparse} />
+          {t('Thin provisioned (sparse)')}
+        </label>
+        <label>
+          {t('Block size')} <span class="muted">{t('(optional, 512B–128Ki, default 16Ki)')}</span>
+          <input bind:value={cVolblocksize} placeholder="16Ki" />
+        </label>
+      {/if}
       <label>
         {t('Pin to node')} <span class="muted">{t('(optional; empty places with first task)')}</span>
         <input bind:value={cNode} placeholder="n1" />
@@ -714,7 +752,10 @@
       </label>
     {/if}
     <div class="controls">
-      <button class="primary" disabled={busy || !cName.trim()}>{t('Create Volume')}</button>
+      <button
+        class="primary"
+        disabled={busy || !cName.trim() || (cDriver === 'zfs' && cVolumeMode === 'block' && !cSize.trim())}
+      >{t('Create Volume')}</button>
       <button type="button" onclick={() => createDialog?.close()}>{t('Cancel')}</button>
     </div>
   </form>

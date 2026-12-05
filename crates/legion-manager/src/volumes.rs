@@ -627,17 +627,52 @@ impl Volumes for VolumesService {
                 )
                 .await
                 .map_err(Status::unavailable)?;
-                crate::backups::said(&mut a, &node)
+                let (out, _) = crate::backups::said(&mut a, &node)
                     .await
                     .map_err(Status::failed_precondition)?;
+                #[derive(serde::Deserialize, Default)]
+                #[serde(rename_all = "camelCase")]
+                struct RestoredMeta {
+                    #[serde(default)]
+                    volume_mode: Option<legion_api::volume::VolumeMode>,
+                    #[serde(default)]
+                    size: Option<u64>,
+                    #[serde(default)]
+                    volblocksize: Option<u64>,
+                }
+                let meta: RestoredMeta = if out.is_empty() {
+                    RestoredMeta::default()
+                } else {
+                    serde_json::from_slice(&out).unwrap_or_default()
+                };
                 // The data is there: the Volume now, on that node, as big
-                // as the one backed up.
-                let size = source.as_ref().and_then(|(_, s, _)| s.size);
+                // and in the same mode (filesystem or block) as the one backed up.
+                let volume_mode = source
+                    .as_ref()
+                    .map(|(_, s, _)| s.volume_mode)
+                    .or(meta.volume_mode)
+                    .unwrap_or_default();
+                let size = source
+                    .as_ref()
+                    .and_then(|(_, s, _)| s.size)
+                    .or_else(|| meta.size.map(legion_api::quantity::Bytes));
+                let sparse = source.as_ref().is_some_and(|(_, s, _)| s.sparse);
+                let volblocksize = source
+                    .as_ref()
+                    .and_then(|(_, s, _)| s.volblocksize)
+                    .or_else(|| meta.volblocksize.map(legion_api::quantity::Bytes));
                 let mut object = Object::new(
                     Kind::Volume,
                     &namespace,
                     &into,
-                    serde_json::to_value(VolumeSpec { size, ..Default::default() }).map_err(internal)?,
+                    serde_json::to_value(VolumeSpec {
+                        size,
+                        volume_mode,
+                        sparse,
+                        volblocksize,
+                        ..Default::default()
+                    })
+                    .map_err(internal)?,
                 );
                 object.status = serde_json::to_value(VolumeStatus {
                     node: node.clone(),
@@ -875,6 +910,9 @@ impl Volumes for VolumesService {
                     &into,
                     serde_json::to_value(VolumeSpec {
                         size: spec.size,
+                        volume_mode: spec.volume_mode,
+                        sparse: spec.sparse,
+                        volblocksize: spec.volblocksize,
                         ..Default::default()
                     })
                     .map_err(internal)?,

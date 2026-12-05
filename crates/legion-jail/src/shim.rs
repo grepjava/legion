@@ -392,7 +392,7 @@ mod imp {
             // SAFETY: the child is ours and not yet reaped; the jail is
             // the one it was started in.
             unsafe {
-                libc::kill(pid, libc::SIGKILL);
+                libc::kill(if rec.vm.is_some() { -pid } else { pid }, libc::SIGKILL);
                 let mut status = 0;
                 libc::waitpid(pid, &mut status, 0);
                 libc::jail_remove(jid);
@@ -425,9 +425,10 @@ mod imp {
                         // SAFETY: the child is ours and not yet reaped.
                         unsafe { libc::kill(pid, rec.stop_signal) };
                     }
-                    // SAFETY: the child is ours and not yet reaped.
+                    // SAFETY: the child is ours and not yet reaped; a VM runs
+                    // in its own process group so -pid kills both sh and bhyve.
                     super::FenceStep::Kill => unsafe {
-                        libc::kill(pid, libc::SIGKILL);
+                        libc::kill(if rec.vm.is_some() { -pid } else { pid }, libc::SIGKILL);
                     },
                     super::FenceStep::Nothing => {}
                 }
@@ -594,6 +595,10 @@ mod imp {
     /// Becomes the record's command on the host, with its environment;
     /// returns only if that fails.
     fn exec_host(rec: &Record) {
+        // Own process group so fencing and forced stops kill both /bin/sh and
+        // its child bhyve process together, closing any /dev/zvol/* devices.
+        // SAFETY: in the freshly forked child before execve.
+        unsafe { libc::setpgid(0, 0) };
         let cstrings = |v: &[String]| -> Option<Vec<CString>> {
             v.iter().map(|s| CString::new(s.as_bytes()).ok()).collect()
         };

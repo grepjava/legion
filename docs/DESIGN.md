@@ -1785,8 +1785,8 @@ Built (P3, after the spike): a container with `vm: { cpus, memory, boot }`
 is a virtual machine. Its image is an OCI image whose one file is the
 guest's disk, `/disk.img`: it travels, loads and is pinned as any image,
 and each task's root is a clone of it, so the guest writes its own copy.
-A VM is its pod's only container, with nothing put inside it (no
-volumes, secrets or configs) and probes over the network only. Its pod's
+A VM is its pod's only container, with no jail mounts (`volumeMounts`,
+`tmpfs`, `secrets`, `configs`) and probes over the network only. Its pod's
 network is a tap the agent makes, renamed as any pod's host end (its
 device keeps its `tapN`, which bhyve opens) and put on the bridge, so
 policy, endpoints and detaching treat it as any pod; the guest takes the
@@ -1800,8 +1800,36 @@ container with 0; the stop signal is the ACPI power button, and removing
 the container destroys the VM whatever its script did. Its lab test,
 `a_vm_pod_boots_and_serves`, boots the spike's guest as a Service's task
 and reaches it at its address. Its memory and CPUs count as its
-requests at the least, as they are set aside whole. Not built: volumes
-for a guest (virtio-blk zvols).
+requests at the least, as they are set aside whole. Persistent ZFS block volumes & cloud-init (built 2026-12-05, protocol 5):
+- **ZFS zvol Volumes (`volumeMode: block`)**: a ZFS `Volume` or stateful
+  claim with `volumeMode: block` (required `size`, optional `sparse: true`
+  for thin provisioning and `volblocksize` power of two in `512B..=128Ki`,
+  ZFS default `16Ki`) is provisioned as a ZFS `zvol` (`zfs create -p [-s]
+  [-b <bs>] -V <size>`) and exposed at `/dev/zvol/<dataset>`. Block volumes
+  may grow (`zfs set volsize=...`), never shrink; storage mode/thin/block
+  size are immutable while in use; admission rejects attaching a block
+  Volume to a jail pod or a filesystem/non-ZFS Volume to a VM pod.
+- **VM disks (`vm.disks`)**: up to 26 persistent disks attached at bhyve
+  PCI slots `5..=30` as `virtio-blk` (default) or `nvme`, with optional
+  `readOnly: true` and `serial` (`<= 20` safe ASCII chars).
+- **Snapshots, backups, replicas and staged migration**: `zfs list` and
+  `zfs_space` cover `-t filesystem,volume`; `volumes::mount` skips zvols;
+  scheduled snapshots, `BackupTarget` backups/restores (preserving
+  `volumeMode`, `size` and `volblocksize` even when restoring a deleted
+  Volume), clones, Volume replicas, and staged migration (`legion volume
+  move` / `legion node drain`) work on zvols out of the box. On stop
+  grace expiry or partition fencing (`onPartition: stop`), the supervisor
+  kills the VM's process group (`-pid`) and destroys the bhyve VM so
+  `/dev/zvol/<dataset>` is guaranteed closed before final incremental
+  `zfs send` or replica failover.
+- **Cloud-init / seed ISO (`vm.cloudInit`)**: optional inline `userData`,
+  `userDataSecret` (`Secret`), or `userDataConfig` (`Config`), plus
+  `sshAuthorizedKeys` and optional extra `metaData` alongside Legion's pod
+  `network-config`. Built via `makefs -t cd9660 -o rockridge -o label=cidata`
+  inside a private `0700` tmpfs at `<files dir>/<task uid>/vm-seed` (so
+  Secret bytes never touch ZFS disk) and attached read-only at
+  `-s 4,ahci-cd,<seed.iso>` for both `boot: uefi` and `boot: freebsd`
+  (when `cloudInit` is configured).
 
 ### 6.9 Database replication
 

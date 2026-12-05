@@ -6016,7 +6016,15 @@ fn scaling_down_past_the_primary_switches_over_first() {
     w.service("pg", &spec);
     w.members_say(1, |_| 500, &[]);
     w.settle();
-    assert_eq!(w.running().len(), 1);
+    assert_eq!(
+        w.running().len(),
+        1,
+        "tasks: {:?}",
+        w.tasks
+            .iter()
+            .map(|t| (&t.spec.node, t.status.state, &t.status.message))
+            .collect::<Vec<_>>()
+    );
 }
 
 /// The lab's case: the replica an update replaced has not said yet that it
@@ -6174,7 +6182,15 @@ fn snapshot_seeding_holds_new_replica_until_seeded_passes_flag_and_prunes_when_h
     let mut w = World::new();
     let spec1 = DATABASE.replace("replicas: 3", "replicas: 1");
     database(&mut w, &spec1);
-    assert_eq!(w.running().len(), 1);
+    assert_eq!(
+        w.running().len(),
+        1,
+        "tasks: {:?}",
+        w.tasks
+            .iter()
+            .map(|t| (&t.spec.node, t.status.state, &t.status.message))
+            .collect::<Vec<_>>()
+    );
 
     // Primary reports healthy and advertises seedFromSnapshot: true.
     w.members_say(1, |_| 100, &[]);
@@ -6270,7 +6286,15 @@ fn snapshot_seeding_fallback_and_explicit_opt_in_hold_work() {
     );
     database(&mut w, &spec);
     // Explicit opt-in holds replica slots 1 and 2 until seeded or fallen back.
-    assert_eq!(w.running().len(), 1);
+    assert_eq!(
+        w.running().len(),
+        1,
+        "tasks: {:?}",
+        w.tasks
+            .iter()
+            .map(|t| (&t.spec.node, t.status.state, &t.status.message))
+            .collect::<Vec<_>>()
+    );
     assert_eq!(
         w.tasks
             .iter()
@@ -6318,4 +6342,111 @@ fn snapshot_seeding_fallback_and_explicit_opt_in_hold_work() {
         !t1.spec.replication.as_ref().unwrap().seeded,
         "fallback task must have seeded=false"
     );
+}
+
+/// Stateful VM with a `volumeMode: block` claim creates the claimed Volume with
+/// `volumeMode: block`, `sparse`, and `volblocksize`; gates placement to agents
+/// speaking protocol >= 5; grows `size` without shrinking; and stages a
+/// migration onto another protocol-5 node when its node drains.
+#[test]
+fn stateful_vm_block_volumes_gate_protocol_grow_without_shrinking_and_migrate_on_drain() {
+    use legion_api::protocol::Protocol;
+    use legion_api::volume::VolumeMode;
+
+    let mut w = World::new();
+    allow(&mut w, "allow: [vm]");
+    w.node("n1", &[]);
+    w.node("n2", &[]);
+    // n1 is an older protocol-4 agent; n2 speaks protocol 5.
+    w.node_mut("n1").status.protocol = Protocol {
+        speaks: 4,
+        oldest: 1,
+    };
+    w.node_mut("n2").status.protocol = Protocol {
+        speaks: 5,
+        oldest: 1,
+    };
+
+    let vm_yaml = r#"
+mode: stateful
+replicas: 1
+pod:
+  volumes:
+    - name: data
+      claim:
+        size: 10Gi
+        volumeMode: block
+        sparse: true
+        volblocksize: 8Ki
+  containers:
+    - name: vm
+      image: example.com/freebsd-vm:15
+      vm:
+        cpus: 2
+        memory: 1Gi
+        boot: uefi
+        disks:
+          - volume: data
+            driver: virtio-blk
+            serial: data0
+        cloudInit:
+          sshAuthorizedKeys:
+            - "ssh-ed25519 AAAA test@host"
+"#;
+    w.service("appvm", vm_yaml);
+    w.settle();
+
+    // Claimed Volume carries block storage settings.
+    let vol = w
+        .volumes
+        .get(&("shop".into(), "data-appvm-0".into()))
+        .expect("claimed block volume created");
+    assert_eq!(vol.spec.volume_mode, VolumeMode::Block);
+    assert!(vol.spec.sparse);
+    assert_eq!(vol.spec.volblocksize, Some(Bytes(8192)));
+    assert_eq!(vol.spec.size, Some(Bytes(10 << 30)));
+
+    // Only protocol-5 node n2 runs the VM.
+    assert_eq!(
+        w.running().len(),
+        1,
+        "tasks: {:?}",
+        w.tasks
+            .iter()
+            .map(|t| (&t.spec.node, t.status.state, &t.status.message))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(w.node_of(0), "n2");
+
+    // Growing claim size propagates to the claimed Volume.
+    w.service("appvm", &vm_yaml.replace("size: 10Gi", "size: 20Gi"));
+    w.settle();
+    assert_eq!(
+        w.volumes[&("shop".into(), "data-appvm-0".into())].spec.size,
+        Some(Bytes(20 << 30))
+    );
+
+    // Shrinking claim size is NOT propagated to a block Volume.
+    w.service("appvm", &vm_yaml.replace("size: 10Gi", "size: 5Gi"));
+    w.settle();
+    assert_eq!(
+        w.volumes[&("shop".into(), "data-appvm-0".into())].spec.size,
+        Some(Bytes(20 << 30)),
+        "block volume claim must never shrink"
+    );
+
+    // Upgrade n1 to protocol 5 and drain n2: planner starts a staged migration
+    // of the block Volume to n1.
+    w.node_mut("n1").status.protocol = Protocol {
+        speaks: 5,
+        oldest: 1,
+    };
+    w.availability("n2", Availability::Drain);
+    w.settle();
+    let mig = w.volumes[&("shop".into(), "data-appvm-0".into())]
+        .status
+        .migration
+        .as_ref()
+        .expect("draining n2 starts staged migration of VM block volume");
+    assert_eq!(mig.to, "n1");
 }

@@ -184,7 +184,14 @@ impl FakeSys {
 
     /// Takes a whole stream of snapshot `name` (made from `since`, or `-`)
     /// into `dataset`, as `zfs receive -F -u` does.
-    fn received(&self, dataset: &str, name: &str, since: &str, data: Vec<u8>) -> Result<()> {
+    fn received(
+        &self,
+        dataset: &str,
+        name: &str,
+        since: &str,
+        volsize: Option<u64>,
+        data: Vec<u8>,
+    ) -> Result<()> {
         let mut s = self.state();
         if s.free.is_some_and(|free| data.len() as u64 > free) {
             let kind = if since == "-" {
@@ -223,8 +230,14 @@ must destroy them to overwrite it"
                     name: dataset.to_owned(),
                     mountpoint: None,
                     quota: None,
+                    is_volume: volsize.is_some(),
+                    volsize,
                 },
             );
+            if let Some(vs) = volsize {
+                s.props
+                    .insert((dataset.to_owned(), "volsize".to_owned()), vs.to_string());
+            }
         } else if s
             .snapshots
             .iter()
@@ -1320,8 +1333,12 @@ impl Sys for FakeSys {
         for name in std::mem::take(&mut names) {
             let (used, avail) = s.dataset_space.get(name).copied().unwrap_or_else(|| {
                 let written = s.contents.get(name).map_or(0, |b| b.len() as u64);
-                let quota = s.datasets.get(name).and_then(|d| d.quota).unwrap_or(0);
-                (written, quota.saturating_sub(written))
+                let limit = s
+                    .datasets
+                    .get(name)
+                    .and_then(|d| if d.is_volume { d.volsize } else { d.quota })
+                    .unwrap_or(0);
+                (written, limit.saturating_sub(written))
             });
             out.push(DatasetSpace {
                 name: name.clone(),
@@ -1345,12 +1362,16 @@ impl Sys for FakeSys {
                 name: parent,
                 mountpoint: None,
                 quota: None,
+                is_volume: false,
+                volsize: None,
             });
         }
         let mut ds = Dataset {
             name: name.to_owned(),
             mountpoint: Some(format!("/{name}")),
             quota: None,
+            is_volume: false,
+            volsize: None,
         };
         for (k, v) in props {
             apply_prop(&mut ds, k, v)?;
@@ -1372,15 +1393,49 @@ impl Sys for FakeSys {
         Ok(())
     }
 
-    fn zfs_create_volume(&self, name: &str, size: u64) -> Result<()> {
-        if self.state().datasets.contains_key(name) {
+    fn zfs_create_zvol(
+        &self,
+        name: &str,
+        size: u64,
+        sparse: bool,
+        volblocksize: Option<u64>,
+    ) -> Result<()> {
+        let mut s = self.state();
+        if s.datasets.contains_key(name) {
             return Ok(());
         }
-        self.zfs_create(name, &[("mountpoint", "none")])?;
-        let mut s = self.state();
-        s.no_mountpoint.remove(name);
+        let parts: Vec<&str> = name.split('/').collect();
+        for n in 1..parts.len() {
+            let parent = parts[..n].join("/");
+            s.datasets.entry(parent.clone()).or_insert(Dataset {
+                name: parent,
+                mountpoint: None,
+                quota: None,
+                is_volume: false,
+                volsize: None,
+            });
+        }
+        s.datasets.insert(
+            name.to_owned(),
+            Dataset {
+                name: name.to_owned(),
+                mountpoint: None,
+                quota: None,
+                is_volume: true,
+                volsize: Some(size),
+            },
+        );
         s.props
             .insert((name.to_owned(), "volsize".to_owned()), size.to_string());
+        let bs = volblocksize.unwrap_or(16 * 1024);
+        s.props
+            .insert((name.to_owned(), "volblocksize".to_owned()), bs.to_string());
+        if sparse {
+            s.props.insert(
+                (name.to_owned(), "refreservation".to_owned()),
+                "0".to_owned(),
+            );
+        }
         Ok(())
     }
 
@@ -1392,13 +1447,14 @@ impl Sys for FakeSys {
         Ok(Some(match prop {
             "quota" => ds.quota.map_or("0".to_owned(), |q| q.to_string()),
             "mountpoint" => ds.mountpoint.clone().unwrap_or_else(|| "none".to_owned()),
-            "type" => match s
-                .props
-                .contains_key(&(name.to_owned(), "volsize".to_owned()))
-            {
-                true => "volume".to_owned(),
-                false => "filesystem".to_owned(),
-            },
+            "type" => {
+                if ds.is_volume {
+                    "volume".to_owned()
+                } else {
+                    "filesystem".to_owned()
+                }
+            }
+            "volsize" => ds.volsize.map_or_else(|| "-".to_owned(), |v| v.to_string()),
             other => s
                 .props
                 .get(&(name.to_owned(), other.to_owned()))
@@ -1427,6 +1483,10 @@ impl Sys for FakeSys {
             )
         })?;
         apply_prop(ds, prop, value)?;
+        if prop == "volsize" {
+            s.props
+                .insert((name.to_owned(), "volsize".to_owned()), value.to_owned());
+        }
         if prop == "mountpoint" {
             if matches!(value, "none" | "legacy") {
                 s.no_mountpoint.insert(name.to_owned());
@@ -1530,13 +1590,29 @@ impl Sys for FakeSys {
                 format!("cannot create '{dataset}': parent does not exist"),
             ));
         }
+        let src_ds = snapshot
+            .split_once('@')
+            .and_then(|(d, _)| s.datasets.get(d))
+            .cloned();
+        let is_volume = src_ds.as_ref().is_some_and(|d| d.is_volume);
+        let volsize = src_ds.as_ref().and_then(|d| d.volsize);
         let mut ds = Dataset {
             name: dataset.to_owned(),
-            mountpoint: Some(format!("/{dataset}")),
+            mountpoint: if is_volume {
+                None
+            } else {
+                Some(format!("/{dataset}"))
+            },
             quota: None,
+            is_volume,
+            volsize,
         };
         for (k, v) in props {
             apply_prop(&mut ds, k, v)?;
+        }
+        if let Some(vs) = volsize {
+            s.props
+                .insert((dataset.to_owned(), "volsize".to_owned()), vs.to_string());
         }
         s.datasets.insert(dataset.to_owned(), ds);
         let data = s.contents.get(snapshot).cloned().unwrap_or_default();
@@ -1696,9 +1772,13 @@ impl Sys for FakeSys {
                 )));
             }
             let data = s.contents.get(snapshot).cloned().unwrap_or_default();
+            let magic = match s.datasets.get(ds) {
+                Some(d) if d.is_volume => format!("fakezvol:{}", d.volsize.unwrap_or(0)),
+                _ => "fakezfs".to_owned(),
+            };
             (
                 format!(
-                    "fakezfs {name} {} {} {ds}\n",
+                    "{magic} {name} {} {} {ds}\n",
                     since.unwrap_or("-"),
                     data.len()
                 ),
@@ -1738,7 +1818,7 @@ impl Sys for FakeSys {
         if got.cut() {
             return Err(incomplete());
         }
-        self.received(dataset, &got.name, &got.since, got.data)
+        self.received(dataset, &got.name, &got.since, got.volsize, got.data)
     }
 
     fn zfs_receive_resumable(&self, dataset: &str, input: &mut dyn std::io::Read) -> Result<()> {
@@ -1785,6 +1865,8 @@ impl Sys for FakeSys {
                             name: dataset.to_owned(),
                             mountpoint: None,
                             quota: None,
+                            is_volume: got.volsize.is_some(),
+                            volsize: got.volsize,
                         },
                     );
                 }
@@ -1813,7 +1895,7 @@ impl Sys for FakeSys {
                 s.datasets.remove(dataset);
             }
         }
-        self.received(dataset, &got.name, &got.since, got.data)
+        self.received(dataset, &got.name, &got.since, got.volsize, got.data)
     }
 
     /// Of the snapshot's name and what it holds: as with ZFS, the same on
@@ -1884,7 +1966,7 @@ impl Sys for FakeSys {
     fn zfs_send_resume(&self, token: &str, out: &mut dyn std::io::Write) -> Result<()> {
         let (snapshot, since, len, at) = resume_token(token)?;
         let (ds, name) = snapshot.split_once('@').expect("checked");
-        let data = {
+        let (data, magic) = {
             let s = self.state();
             let Some(data) = s
                 .contents
@@ -1899,12 +1981,16 @@ impl Sys for FakeSys {
                     ),
                 ));
             };
-            data
+            let magic = match s.datasets.get(ds) {
+                Some(d) if d.is_volume => format!("fakezvol:{}", d.volsize.unwrap_or(0)),
+                _ => "fakezfs".to_owned(),
+            };
+            (data, magic)
         };
         if data.len() as u64 != len || at > len {
             return Err(fail("zfs send", "resume token is corrupt".to_owned()));
         }
-        out.write_all(format!("fakezfs {name} {since} {len} {ds} {at}\n").as_bytes())
+        out.write_all(format!("{magic} {name} {since} {len} {ds} {at}\n").as_bytes())
             .and_then(|()| out.write_all(&data[at as usize..]))
             .map_err(|e| fail("zfs send", e.to_string()))
     }
@@ -1923,6 +2009,12 @@ impl Sys for FakeSys {
                 format!("cannot open '{dataset}': dataset does not exist"),
             )
         })?;
+        if ds.is_volume {
+            return Err(fail(
+                "zfs mount",
+                format!("cannot mount '{dataset}': not a filesystem"),
+            ));
+        }
         ds.mountpoint.get_or_insert_with(|| format!("/{dataset}"));
         Ok(())
     }
@@ -1980,7 +2072,7 @@ impl Sys for FakeSys {
         let mut s = self.state();
         // A ZFS volume's device.
         if let Some(ds) = device.strip_prefix("/dev/zvol/")
-            && s.props.contains_key(&(ds.to_owned(), "volsize".to_owned()))
+            && s.datasets.get(ds).is_some_and(|d| d.is_volume)
         {
             return Ok(s.filesystems.get(device).cloned());
         }
@@ -2094,6 +2186,29 @@ impl Sys for FakeSys {
         }
     }
 
+    fn makefs_iso(&self, iso: &std::path::Path, dir: &std::path::Path, label: &str) -> Result<()> {
+        let mut files = BTreeMap::new();
+        for entry in std::fs::read_dir(dir).map_err(|e| fail("makefs", e.to_string()))? {
+            let entry = entry.map_err(|e| fail("makefs", e.to_string()))?;
+            let path = entry.path();
+            if path.is_file() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let data =
+                    std::fs::read_to_string(&path).map_err(|e| fail("makefs", e.to_string()))?;
+                files.insert(name, data);
+            }
+        }
+        let manifest = serde_json::json!({ "label": label, "files": files });
+        let bytes = serde_json::to_vec(&manifest).map_err(|e| fail("makefs", e.to_string()))?;
+        std::fs::write(iso, bytes).map_err(|e| fail("makefs", e.to_string()))?;
+        self.state().ran.push(format!(
+            "makefs -t cd9660 -o rockridge -o label={label} {} {}",
+            iso.display(),
+            dir.display()
+        ));
+        Ok(())
+    }
+
     fn unmount(&self, path: &str) -> Result<()> {
         let hook = self.state().before_unmount.take();
         if let Some(Hook(f)) = hook {
@@ -2173,6 +2288,15 @@ fn pf_tables(rules: &str) -> Vec<(String, Vec<IpAddr>)> {
 fn apply_prop(ds: &mut Dataset, prop: &str, value: &str) -> Result<()> {
     match prop {
         "quota" => {
+            if ds.is_volume {
+                return Err(fail(
+                    "zfs set",
+                    format!(
+                        "cannot set property for '{}': 'quota' does not apply to datasets of this type",
+                        ds.name
+                    ),
+                ));
+            }
             ds.quota = match value {
                 "none" | "0" => None,
                 v => Some(
@@ -2181,7 +2305,31 @@ fn apply_prop(ds: &mut Dataset, prop: &str, value: &str) -> Result<()> {
                 ),
             }
         }
+        "volsize" => {
+            if !ds.is_volume {
+                return Err(fail(
+                    "zfs set",
+                    format!(
+                        "cannot set property for '{}': 'volsize' does not apply to datasets of this type",
+                        ds.name
+                    ),
+                ));
+            }
+            let size: u64 = value
+                .parse()
+                .map_err(|_| fail("zfs set", format!("bad numeric value '{value}'")))?;
+            ds.volsize = Some(size);
+        }
         "mountpoint" => {
+            if ds.is_volume {
+                return Err(fail(
+                    "zfs set",
+                    format!(
+                        "cannot set property for '{}': 'mountpoint' does not apply to datasets of this type",
+                        ds.name
+                    ),
+                ));
+            }
             ds.mountpoint = match value {
                 "none" | "legacy" => None,
                 v => Some(v.to_owned()),
@@ -2207,11 +2355,13 @@ struct Partial {
     data: Vec<u8>,
 }
 
-/// A fake `zfs send` stream: `fakezfs <name> <since> [<length> <dataset>
-/// [<offset>]]`, then the data (from `offset`, for one resumed).
+/// A fake `zfs send` stream: `fakezfs` (or `fakezvol:<volsize>`) `<name>
+/// <since> [<length> <dataset> [<offset>]]`, then the data (from `offset`,
+/// for one resumed).
 struct Stream {
     name: String,
     since: String,
+    volsize: Option<u64>,
     len: u64,
     source: String,
     offset: Option<u64>,
@@ -2225,8 +2375,15 @@ impl Stream {
         let header = String::from_utf8_lossy(&stream[..end]).into_owned();
         let data = stream[end + 1..].to_vec();
         let mut parts = header.split(' ');
-        let (Some("fakezfs"), Some(name), Some(since)) = (parts.next(), parts.next(), parts.next())
+        let (Some(magic), Some(name), Some(since)) = (parts.next(), parts.next(), parts.next())
         else {
+            return Err(bad());
+        };
+        let volsize = if magic == "fakezfs" {
+            None
+        } else if let Some(vs) = magic.strip_prefix("fakezvol:") {
+            Some(vs.parse().map_err(|_| bad())?)
+        } else {
             return Err(bad());
         };
         let len = match parts.next() {
@@ -2242,6 +2399,7 @@ impl Stream {
         Ok(Stream {
             name: name.to_owned(),
             since: since.to_owned(),
+            volsize,
             len,
             source,
             offset,
@@ -2582,5 +2740,49 @@ mod tests {
         assert_eq!(sys.zfs_snapshots(ds).unwrap(), ["b", "a"]);
         assert!(sys.zfs_rollback(&format!("{ds}@c")).is_err());
         assert!(sys.zfs_snapshots("tank/nothing").unwrap().is_empty());
+    }
+
+    #[test]
+    fn zvol_create_grow_clone_send_and_reject_mount() {
+        let a = FakeSys::new();
+        let b = FakeSys::new();
+        b.zfs_create("tank/vols", &[("mountpoint", "none")])
+            .unwrap();
+        let ds = "tank/vols/disk0";
+        a.zfs_create_zvol(ds, 10 << 30, true, Some(8192)).unwrap();
+        let listed = a.zfs_list(ds).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].is_volume);
+        assert_eq!(listed[0].volsize, Some(10 << 30));
+        assert_eq!(listed[0].mountpoint, None);
+        assert_eq!(a.zfs_get(ds, "type").unwrap().as_deref(), Some("volume"));
+        assert_eq!(
+            a.zfs_get(ds, "volblocksize").unwrap().as_deref(),
+            Some("8192")
+        );
+        assert_eq!(
+            a.zfs_get(ds, "refreservation").unwrap().as_deref(),
+            Some("0")
+        );
+        assert!(a.zfs_mount(ds).is_err(), "cannot mount a zvol");
+        assert!(a.zfs_set(ds, "quota", "1024").is_err(), "no quota on zvol");
+        a.zfs_set(ds, "volsize", &(20u64 << 30).to_string())
+            .unwrap();
+        assert_eq!(a.zfs_list(ds).unwrap()[0].volsize, Some(20 << 30));
+
+        // Snapshot, clone, and send/receive preserve zvol type & volsize.
+        a.zfs_snapshot(&format!("{ds}@s1")).unwrap();
+        a.zfs_clone(&format!("{ds}@s1"), "tank/vols/disk0-clone", &[])
+            .unwrap();
+        let cloned = a.zfs_list("tank/vols/disk0-clone").unwrap();
+        assert!(cloned[0].is_volume);
+        assert_eq!(cloned[0].volsize, Some(20 << 30));
+
+        let mut buf = Vec::new();
+        a.zfs_send(&format!("{ds}@s1"), None, &mut buf).unwrap();
+        b.zfs_receive(ds, &mut buf.as_slice()).unwrap();
+        let recv = b.zfs_list(ds).unwrap();
+        assert!(recv[0].is_volume);
+        assert_eq!(recv[0].volsize, Some(20 << 30));
     }
 }

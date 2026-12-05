@@ -100,6 +100,8 @@ pub fn vm_config(
         mtu: 1500,
         dns: net.gateway().to_string(),
         hostname: spec.hostname.clone().unwrap_or_else(|| spec.name.clone()),
+        disks: Vec::new(),
+        seed_iso: None,
     }
 }
 

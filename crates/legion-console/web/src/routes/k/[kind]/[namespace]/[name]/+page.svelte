@@ -114,6 +114,11 @@
     const o = object as LObject | null;
     return !!(o?.spec?.replica || o?.status?.replica);
   });
+  // What the strip shows of it: a VM's monitor for its kind, and its state.
+  const isVm = $derived.by(() => {
+    const o = object as LObject | null;
+    return (o?.spec?.pod?.containers ?? []).some((c: { vm?: unknown }) => c.vm);
+  });
   const tabs = $derived([
     { id: 'details', label: t('Details') },
     ...(kind === 'Service' ? [{ id: 'rollout', label: t('Rollout') }] : []),
@@ -128,7 +133,7 @@
     ...(kind === 'Task'
       ? [
           { id: 'logs', label: t('Logs') },
-          { id: 'files', label: t('Files') },
+          ...(!isVm ? [{ id: 'files', label: t('Files') }] : []),
           { id: 'terminal', label: t('Console') }
         ]
       : []),
@@ -138,11 +143,6 @@
     { id: 'yaml', label: t('YAML') }
   ] as { id: typeof tab; label: string }[]);
   const cols = $derived(detailColumns(kind));
-  // What the strip shows of it: a VM's monitor for its kind, and its state.
-  const isVm = $derived.by(() => {
-    const o = object as LObject | null;
-    return (o?.spec?.pod?.containers ?? []).some((c: { vm?: unknown }) => c.vm);
-  });
   const objState = $derived.by(() => {
     const o = object as LObject | null;
     const st = o?.status?.state;
@@ -324,6 +324,53 @@
             >{object.spec.service}</a
           >
         </dd>
+      {/if}
+      {#if (kind === 'Service' || kind === 'Task') && isVm}
+        {@const vmInfo = (object.spec?.pod?.containers ?? []).find((c: { vm?: Record<string, unknown> }) => c.vm)?.vm}
+        {@const podVols = (object.spec?.pod?.volumes ?? []) as { name: string; volume?: { name: string }; claim?: { size?: string } }[]}
+        {#if vmInfo?.disks?.length}
+          <dt>{t('VM disks')}</dt>
+          <dd>
+            <ul class="lacks">
+              {#each vmInfo.disks as d (d.volume)}
+                {@const pv = podVols.find((v) => v.name === d.volume)}
+                <li>
+                  {#if pv?.volume?.name}
+                    <a href="/k/Volume/{encodeURIComponent(namespace)}/{encodeURIComponent(pv.volume.name)}">{d.volume} ({pv.volume.name})</a>
+                  {:else if pv?.claim}
+                    <code>{d.volume}</code> <span class="muted">({t('claim')}{pv.claim.size ? `, ${pv.claim.size}` : ''})</span>
+                  {:else}
+                    <code>{d.volume}</code>
+                  {/if}
+                  <span class="tag mono">{d.driver ?? 'virtio-blk'}</span>
+                  {#if d.readOnly}<span class="tag">{t('read-only')}</span>{/if}
+                  {#if d.serial}<span class="muted">{t('serial {serial}', { serial: d.serial })}</span>{/if}
+                </li>
+              {/each}
+            </ul>
+          </dd>
+        {/if}
+        {#if vmInfo?.cloudInit}
+          {@const ci = vmInfo.cloudInit}
+          <dt>{t('Cloud-init')}</dt>
+          <dd>
+            {#if ci.userDataSecret}
+              <a href="/k/Secret/{encodeURIComponent(namespace)}/{encodeURIComponent(ci.userDataSecret)}">{t('Secret {name}', { name: ci.userDataSecret })}</a>
+            {:else if ci.userDataConfig}
+              <a href="/k/Config/{encodeURIComponent(namespace)}/{encodeURIComponent(ci.userDataConfig)}">{t('Config {name}', { name: ci.userDataConfig })}</a>
+            {:else if ci.userData}
+              {t('inline user-data')}
+            {:else}
+              {t('default user-data')}
+            {/if}
+            {#if ci.sshAuthorizedKeys?.length}
+              · {t('{n} SSH key(s)', { n: ci.sshAuthorizedKeys.length })}
+            {/if}
+            {#if ci.metaData}
+              · {t('custom meta-data')}
+            {/if}
+          </dd>
+        {/if}
       {/if}
       <dt>{t('Version')}</dt>
       <dd>{t('{version} (generation {generation})', { version: object.metadata.version, generation: object.metadata.generation })}</dd>

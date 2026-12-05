@@ -34,6 +34,18 @@ describe('what a Volume offers by driver', () => {
     expect(cannotSnapshot(volume({}, { lost: 'n1' }))).toMatch(/lost/);
   });
 
+  it('shows volumeMode (filesystem, block, block thin) and detail volblocksize', () => {
+    const list = listColumns('Volume');
+    const details = detailColumns('Volume');
+    const mode = list.find((c) => c.label === 'Mode')!;
+    const bs = details.find((c) => c.label === 'Block size')!;
+    expect(mode.value(volume({}))).toBe('filesystem');
+    expect(mode.value(volume({ volumeMode: 'block', size: '20Gi' }))).toBe('block');
+    expect(mode.value(volume({ volumeMode: 'block', sparse: true, size: '20Gi', volblocksize: '8Ki' }))).toBe('block (thin)');
+    expect(bs.value(volume({ volumeMode: 'block', volblocksize: '8Ki' }))).toBe('8Ki');
+    expect(list.some((c) => c.label === 'Block size')).toBe(false);
+  });
+
   it('says why for NFS, iSCSI and plugin Volumes, which the managers refuse', () => {
     for (const driver of ['nfs', 'iscsi', 'plugin']) {
       const v = volume({ driver }, { node: 'n1' });

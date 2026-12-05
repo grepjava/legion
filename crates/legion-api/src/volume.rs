@@ -14,9 +14,27 @@ use crate::quantity::{Bytes, Duration};
 pub struct VolumeSpec {
     #[serde(default)]
     pub driver: VolumeDriver,
-    /// ZFS quota; none by default. ZFS only.
+    /// ZFS quota (or zvol size for `volumeMode: block`); none by default for
+    /// `filesystem`, required for `block`. ZFS only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<Bytes>,
+    /// How a ZFS Volume is presented: `filesystem` (the default, a dataset
+    /// mounted into jails) or `block` (a ZFS zvol attached to a bhyve VM as a
+    /// disk; DESIGN.md §6.8). ZFS only.
+    #[serde(
+        default,
+        rename = "volumeMode",
+        skip_serializing_if = "VolumeMode::is_filesystem"
+    )]
+    pub volume_mode: VolumeMode,
+    /// Thin provisioning (`zfs create -s`): blocks are allocated as written
+    /// rather than reserved up front. `volumeMode: block` only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sparse: bool,
+    /// ZFS zvol `volblocksize` (a power of two from 512B to 128Ki; ZFS
+    /// defaults to 16Ki). `volumeMode: block` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volblocksize: Option<Bytes>,
     /// The node to keep the data on. Unset, the first task to use the
     /// Volume decides; set to another node, the data moves there, as off
     /// a draining node, its tasks with it (DESIGN.md §4.3). ZFS only.
@@ -406,6 +424,41 @@ impl ReplicaStatus {
     }
 }
 
+/// How a ZFS Volume is presented to tasks (DESIGN.md §6.8).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VolumeMode {
+    /// A ZFS filesystem dataset mounted into jails.
+    #[default]
+    Filesystem,
+    /// A ZFS block volume (zvol) attached to a bhyve VM as a virtual disk.
+    Block,
+}
+
+impl VolumeMode {
+    /// ZFS default zvol `volblocksize` (16Ki).
+    pub const DEFAULT_VOLBLOCKSIZE: u64 = 16 * 1024;
+    /// Smallest allowed zvol `volblocksize` (512B).
+    pub const MIN_VOLBLOCKSIZE: u64 = 512;
+    /// Largest allowed zvol `volblocksize` (128Ki).
+    pub const MAX_VOLBLOCKSIZE: u64 = 128 * 1024;
+
+    pub fn is_filesystem(&self) -> bool {
+        *self == VolumeMode::Filesystem
+    }
+
+    pub fn is_block(&self) -> bool {
+        *self == VolumeMode::Block
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VolumeMode::Filesystem => "filesystem",
+            VolumeMode::Block => "block",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VolumeDriver {
@@ -568,6 +621,9 @@ impl VolumeSpec {
     /// A ZFS volume's size and node may change under its tasks; these not.
     pub fn same_storage(&self, other: &VolumeSpec) -> bool {
         self.driver == other.driver
+            && self.volume_mode == other.volume_mode
+            && self.sparse == other.sparse
+            && self.volblocksize == other.volblocksize
             && self.nfs == other.nfs
             && self.iscsi == other.iscsi
             && self.plugin == other.plugin
@@ -639,6 +695,15 @@ impl Spec for VolumeSpec {
             b.check("backup")?;
         }
         if driver != VolumeDriver::Zfs {
+            if self.volume_mode != VolumeMode::Filesystem {
+                return Err(not_zfs("volumeMode"));
+            }
+            if self.sparse {
+                return Err(not_zfs("sparse"));
+            }
+            if self.volblocksize.is_some() {
+                return Err(not_zfs("volblocksize"));
+            }
             if self.replica.is_some() {
                 return Err(not_zfs("replica"));
             }
@@ -659,6 +724,47 @@ impl Spec for VolumeSpec {
             }
             if self.node.is_some() {
                 return Err(not_zfs("node"));
+            }
+        } else if self.volume_mode == VolumeMode::Block {
+            let bs = match self.volblocksize {
+                Some(Bytes(b)) => {
+                    if !b.is_power_of_two()
+                        || !(VolumeMode::MIN_VOLBLOCKSIZE..=VolumeMode::MAX_VOLBLOCKSIZE)
+                            .contains(&b)
+                    {
+                        return Err(Invalid::new(
+                            "volblocksize",
+                            "must be a power of two from 512 to 128Ki",
+                        ));
+                    }
+                    b
+                }
+                None => VolumeMode::DEFAULT_VOLBLOCKSIZE,
+            };
+            let Some(Bytes(size)) = self.size else {
+                return Err(Invalid::new(
+                    "size",
+                    "is needed for `volumeMode: block` volumes",
+                ));
+            };
+            if !size.is_multiple_of(bs) {
+                return Err(Invalid::new(
+                    "size",
+                    format!("must be a multiple of volblocksize ({})", Bytes(bs)),
+                ));
+            }
+        } else {
+            if self.sparse {
+                return Err(Invalid::new(
+                    "sparse",
+                    "is for `volumeMode: block` volumes only",
+                ));
+            }
+            if self.volblocksize.is_some() {
+                return Err(Invalid::new(
+                    "volblocksize",
+                    "is for `volumeMode: block` volumes only",
+                ));
             }
         }
         let sections = [
@@ -1121,5 +1227,79 @@ mod tests {
         r.snapshot.clear();
         r.taken_ms = None;
         assert_eq!(r.settled(every, i64::MAX), ReplicaState::Failed);
+    }
+
+    #[test]
+    fn block_volumes_validate_mode_size_sparse_and_volblocksize() {
+        let b = admit(
+            "volumeMode: block
+size: 10Gi
+sparse: true
+volblocksize: 8Ki",
+        )
+        .unwrap();
+        assert_eq!(b.volume_mode, VolumeMode::Block);
+        assert!(b.sparse);
+        assert_eq!(b.volblocksize, Some(Bytes(8192)));
+        assert_eq!(b.access(), Access::Local);
+        // Default filesystem omits volumeMode on serialization.
+        let fs = admit("size: 1Gi").unwrap();
+        let json = serde_json::to_value(&fs).unwrap();
+        assert!(json.get("volumeMode").is_none());
+        assert!(json.get("sparse").is_none());
+        // same_storage treats mode, sparse, volblocksize as immutable.
+        assert!(!fs.same_storage(&b));
+        let mut b2 = b.clone();
+        b2.size = Some(Bytes(20 << 30));
+        assert!(b.same_storage(&b2));
+        b2.volblocksize = Some(Bytes(16384));
+        assert!(!b.same_storage(&b2));
+
+        for (yaml, why) in [
+            ("volumeMode: block", "size: is needed"),
+            (
+                "volumeMode: block
+size: 1000",
+                "multiple of volblocksize",
+            ),
+            (
+                "volumeMode: block
+size: 1Gi
+volblocksize: 3Ki",
+                "power of two",
+            ),
+            (
+                "volumeMode: block
+size: 1Gi
+volblocksize: 256Ki",
+                "power of two",
+            ),
+            (
+                "volumeMode: block
+size: 1Gi
+volblocksize: 256",
+                "power of two",
+            ),
+            (
+                "sparse: true
+size: 1Gi",
+                "sparse: is for `volumeMode: block`",
+            ),
+            (
+                "volblocksize: 8Ki
+size: 1Gi",
+                "volblocksize: is for `volumeMode: block`",
+            ),
+            (
+                "driver: nfs
+volumeMode: block
+size: 1Gi
+nfs: { node: n1 }",
+                "volumeMode: is for ZFS",
+            ),
+        ] {
+            let e = admit(yaml).unwrap_err();
+            assert!(e.contains(why), "{yaml}: {e}");
+        }
     }
 }

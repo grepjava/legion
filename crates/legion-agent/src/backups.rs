@@ -576,7 +576,7 @@ impl Remote for Ssh {
     }
     fn partial(&self) -> Result<Option<(String, String)>, String> {
         let said = self.ask(&format!(
-            "zfs get -H -o name,value -r -t filesystem receive_resume_token {} 2>/dev/null || true",
+            "zfs get -H -o name,value -r -t filesystem,volume receive_resume_token {} 2>/dev/null || true",
             quoted(&self.target.dataset)
         ))?;
         Ok(said.lines().find_map(|l| {
@@ -788,11 +788,37 @@ pub(crate) async fn restore_session(
     let ds = v.dataset(namespace, &o.volume)?;
     let remote = reach(o.target.as_ref(), namespace, &o.of)?;
     let lock = v.lock.clone();
-    crate::task::blocking(&v.sys, move |sys| {
-        restore(sys, &lock, remote.as_ref(), &ds, &o.held)
+    let meta = crate::task::blocking(&v.sys, move |sys| -> Result<serde_json::Value, String> {
+        restore(sys, &lock, remote.as_ref(), &ds, &o.held)?;
+        let mut obj = serde_json::Map::new();
+        if let Some(d) = sys
+            .zfs_list(&ds)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|d| d.name == ds)
+            && d.is_volume
+        {
+            obj.insert("volumeMode".into(), serde_json::json!("block"));
+            if let Some(size) = d.volsize {
+                obj.insert("size".into(), serde_json::json!(size));
+            }
+            if let Some(bs) = sys
+                .zfs_get(&ds, "volblocksize")
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                obj.insert("volblocksize".into(), serde_json::json!(bs));
+            }
+        }
+        Ok(serde_json::Value::Object(obj))
     })
     .await
     .map_err(tonic::Status::failed_precondition)?;
+    if !meta.as_object().is_none_or(|m| m.is_empty()) {
+        let json = serde_json::to_vec(&meta).map_err(|e| tonic::Status::internal(e.to_string()))?;
+        let _ = tx.send(frame(Frame::Stdout(json))).await;
+    }
     let _ = tx.send(frame(Frame::ExitCode(0))).await;
     Ok(())
 }

@@ -1672,6 +1672,25 @@ impl legion_runtime::Runtime for JailRuntime {
         if self.wait_over(&rec, timeout).await? {
             return Ok(());
         }
+        // A VM runs bhyve on the host outside its jail, so jail_remove alone
+        // does not terminate it or close its /dev/zvol/* descriptors. Kill
+        // its process group and destroy the bhyve instance before returning.
+        if rec.vm.is_some() {
+            #[cfg(unix)]
+            if alive(run.pid) {
+                // SAFETY: run.pid is the process group leader set by exec_host.
+                unsafe { libc::kill(-(run.pid as libc::pid_t), libc::SIGKILL) };
+            }
+            let name = crate::vm::name(&rec.id);
+            let _ = tokio::process::Command::new("pkill")
+                .args(["-KILL", "-f", &format!("^bhyve: {name}$")])
+                .status()
+                .await;
+            let _ = tokio::process::Command::new("bhyvectl")
+                .args([&format!("--vm={name}"), "--destroy"])
+                .status()
+                .await;
+        }
         match self.sys.jail_remove(&rec.jail) {
             Ok(()) | Err(legion_sys::Error::NotFound(_)) => {}
             Err(e) => return Err(internal(e)),
@@ -3411,6 +3430,8 @@ exit 0
                     mtu: 1500,
                     dns: "10.200.0.1".into(),
                     hostname: "guest".into(),
+                    disks: Vec::new(),
+                    seed_iso: None,
                 };
                 annotations.insert(
                     legion_runtime::ANNOTATION_VM.to_owned(),

@@ -179,8 +179,16 @@ export function columns(kind: string): Column[] {
     case 'Volume':
       return [
         { label: t('Driver'), value: (o) => s(o.spec?.driver ?? 'zfs') },
+        {
+          label: t('Mode'),
+          value: (o) => {
+            const mode = o.spec?.volumeMode ?? 'filesystem';
+            return mode === 'block' && o.spec?.sparse ? t('block (thin)') : s(mode);
+          }
+        },
         { label: t('Node'), value: (o) => s(o.status?.node), href: (o) => nodeHref(o.status?.node) },
         { label: t('Size'), value: (o) => s(o.spec?.size) },
+        { label: t('Block size'), only: 'details', value: (o) => s(o.spec?.volblocksize) },
         { label: t('Lost'), value: (o) => s(o.status?.lost) },
         {
           // Its page says more of a move (lib/VolumeMove.svelte).

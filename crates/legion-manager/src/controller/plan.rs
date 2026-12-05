@@ -1423,6 +1423,9 @@ fn claims(
                 None => {
                     let spec = VolumeSpec {
                         size: src.size,
+                        volume_mode: src.volume_mode,
+                        sparse: src.sparse,
+                        volblocksize: src.volblocksize,
                         replica: src.replica.clone(),
                         snapshots: src.snapshots.clone(),
                         backup: src.backup.clone(),
@@ -1440,11 +1443,7 @@ fn claims(
                     plan.actions.push(Action::Create(o));
                 }
                 Some(v)
-                    if (v.spec.size != src.size
-                        || v.spec.replica != src.replica
-                        || v.spec.snapshots != src.snapshots
-                        || v.spec.backup != src.backup)
-                        && v.spec.driver == VolumeDriver::Zfs
+                    if v.spec.driver == VolumeDriver::Zfs
                         && v.object
                             .metadata
                             .labels
@@ -1452,17 +1451,34 @@ fn claims(
                             .map(String::as_str)
                             == Some(svc) =>
                 {
-                    let mut o = v.object.clone();
-                    o.spec = serde_json::to_value(VolumeSpec {
-                        size: src.size,
-                        replica: src.replica.clone(),
-                        snapshots: src.snapshots.clone(),
-                        backup: src.backup.clone(),
-                        ..v.spec.clone()
-                    })
-                    .expect("serialises");
-                    plan.actions
-                        .push(Action::Update(o, v.object.metadata.version));
+                    // Block volumes (zvols) may grow, never shrink, and their
+                    // immutable storage settings (`volumeMode`, `sparse`,
+                    // `volblocksize`) stay as created.
+                    let next_size = if v.spec.volume_mode.is_block() {
+                        match (v.spec.size, src.size) {
+                            (Some(cur), Some(want)) if want < cur => Some(cur),
+                            (_, want) => want,
+                        }
+                    } else {
+                        src.size
+                    };
+                    if v.spec.size != next_size
+                        || v.spec.replica != src.replica
+                        || v.spec.snapshots != src.snapshots
+                        || v.spec.backup != src.backup
+                    {
+                        let mut o = v.object.clone();
+                        o.spec = serde_json::to_value(VolumeSpec {
+                            size: next_size,
+                            replica: src.replica.clone(),
+                            snapshots: src.snapshots.clone(),
+                            backup: src.backup.clone(),
+                            ..v.spec.clone()
+                        })
+                        .expect("serialises");
+                        plan.actions
+                            .push(Action::Update(o, v.object.metadata.version));
+                    }
                 }
                 Some(_) => {}
             }
@@ -1742,6 +1758,10 @@ fn new_task(
 /// The protocol from which an agent pauses a task ([`TaskSpec::paused`]).
 const PAUSES: u32 = 3;
 
+/// The oldest agent protocol that supports VM persistent ZFS block volumes
+/// (`vm.disks`) and cloud-init (`vm.cloudInit`).
+const VM_VOLUMES: u32 = 5;
+
 /// A paused service's tasks told to pause, a resumed one's to resume, in
 /// their spec, for their agents. Only on nodes whose agent reads it: a task
 /// on an older node, or not yet placed, runs on (and is paused once it is
@@ -1908,6 +1928,13 @@ fn eligible(
     }
     if s.spec.replication.is_some() && !replication::reads(n) {
         return Err("its agent is too old to replicate a database (protocol 4)");
+    }
+    if s.spec.pod.uses_vm_volumes()
+        && legion_api::protocol::Protocol::said(n.status.protocol.speaks, n.status.protocol.oldest)
+            .speaks
+            < VM_VOLUMES
+    {
+        return Err("its agent is too old for VM disks or cloud-init (protocol 5)");
     }
     let (os, arch, linux) = n.status.platform.runs();
     if s.refused.contains(&(os.to_owned(), arch.to_owned(), linux)) {

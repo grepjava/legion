@@ -1000,9 +1000,9 @@ impl<R: Runner> Sys for Shell<R> {
             "-p",
             "-r",
             "-t",
-            "filesystem",
+            "filesystem,volume",
             "-o",
-            "name,mountpoint,quota",
+            "name,mountpoint,quota,type,volsize",
             root,
         ]);
         let out = self.output("zfs", &a, None)?;
@@ -1031,7 +1031,7 @@ impl<R: Runner> Sys for Shell<R> {
             "-p",
             "-r",
             "-t",
-            "filesystem",
+            "filesystem,volume",
             "-o",
             "name,used,avail",
             root,
@@ -1070,8 +1070,21 @@ impl<R: Runner> Sys for Shell<R> {
         Err(failed("zfs", &a, &out))
     }
 
-    fn zfs_create_volume(&self, name: &str, size: u64) -> Result<()> {
-        let a = args(["create", "-p", "-V", &size.to_string(), name]);
+    fn zfs_create_zvol(
+        &self,
+        name: &str,
+        size: u64,
+        sparse: bool,
+        volblocksize: Option<u64>,
+    ) -> Result<()> {
+        let mut a = args(["create", "-p"]);
+        if sparse {
+            a.push("-s".to_owned());
+        }
+        if let Some(bs) = volblocksize {
+            a.extend(["-b".to_owned(), bs.to_string()]);
+        }
+        a.extend(["-V".to_owned(), size.to_string(), name.to_owned()]);
         let out = self.output("zfs", &a, None)?;
         if out.success || out.stderr.contains("dataset already exists") {
             return Ok(());
@@ -1395,6 +1408,20 @@ impl<R: Runner> Sys for Shell<R> {
         }
     }
 
+    fn makefs_iso(&self, iso: &std::path::Path, dir: &std::path::Path, label: &str) -> Result<()> {
+        let a = vec![
+            "-t".to_owned(),
+            "cd9660".to_owned(),
+            "-o".to_owned(),
+            "rockridge".to_owned(),
+            "-o".to_owned(),
+            format!("label={label}"),
+            iso.to_string_lossy().into_owned(),
+            dir.to_string_lossy().into_owned(),
+        ];
+        self.run("makefs", &a).map(drop)
+    }
+
     fn unmount(&self, path: &str) -> Result<()> {
         self.run("umount", &args(["-f", path])).map(drop)
     }
@@ -1661,10 +1688,21 @@ fn parse_dataset(line: &str) -> Option<Dataset> {
         "0" | "-" | "none" => None,
         q => Some(q.parse().ok()?),
     };
+    let is_volume = match cols.next()? {
+        "volume" => true,
+        "filesystem" => false,
+        _ => return None,
+    };
+    let volsize = match cols.next()? {
+        "-" | "none" | "0" => None,
+        v => Some(v.parse().ok()?),
+    };
     Some(Dataset {
         name,
         mountpoint,
         quota,
+        is_volume,
+        volsize,
     })
 }
 
@@ -2657,13 +2695,13 @@ mod tests {
                 ok(""),
             ),
             (
-                "zfs list -H -p -r -t filesystem -o name,mountpoint,quota tank/legion",
+                "zfs list -H -p -r -t filesystem,volume -o name,mountpoint,quota,type,volsize tank/legion",
                 ok(
-                    "tank/legion\t/var/db/legion/zfs\t0\ntank/legion/volumes/shop/data\t/var/db/legion/zfs/volumes/shop/data\t10737418240\ntank/legion/podman\tnone\t0\n",
+                    "tank/legion\t/var/db/legion/zfs\t0\tfilesystem\t-\ntank/legion/volumes/shop/data\t/var/db/legion/zfs/volumes/shop/data\t10737418240\tfilesystem\t-\ntank/legion/podman\tnone\t0\tfilesystem\t-\ntank/legion/volumes/shop/disk\t-\t-\tvolume\t21474836480\n",
                 ),
             ),
             (
-                "zfs list -H -p -r -t filesystem -o name,mountpoint,quota tank/nothing",
+                "zfs list -H -p -r -t filesystem,volume -o name,mountpoint,quota,type,volsize tank/nothing",
                 err("cannot open 'tank/nothing': dataset does not exist"),
             ),
             ("zfs snapshot tank/legion/volumes/shop/data@t1", ok("")),
@@ -2676,10 +2714,14 @@ mod tests {
         sh.zfs_create("tank/legion/volumes/shop/data", &[("quota", "10737418240")])
             .unwrap();
         let ds = sh.zfs_list("tank/legion").unwrap();
-        assert_eq!(ds.len(), 3);
+        assert_eq!(ds.len(), 4);
         assert_eq!(ds[0].quota, None);
+        assert!(!ds[0].is_volume);
         assert_eq!(ds[1].quota, Some(10 << 30));
         assert_eq!(ds[2].mountpoint, None);
+        assert!(ds[3].is_volume);
+        assert_eq!(ds[3].volsize, Some(20 << 30));
+        assert_eq!(ds[3].mountpoint, None);
         assert!(sh.zfs_list("tank/nothing").unwrap().is_empty());
         sh.zfs_snapshot("tank/legion/volumes/shop/data@t1").unwrap();
         sh.zfs_clone(
@@ -2788,13 +2830,13 @@ mod tests {
         ]}}"#;
         let sh = Script::shell(vec![
             (
-                "zfs list -H -p -r -t filesystem -o name,used,avail tank/legion",
+                "zfs list -H -p -r -t filesystem,volume -o name,used,avail tank/legion",
                 ok(
                     "tank/legion\t536870912\t10737418240\ntank/legion/volumes/shop/db\t268435456\t2147483648\n",
                 ),
             ),
             (
-                "zfs list -H -p -r -t filesystem -o name,used,avail tank/missing",
+                "zfs list -H -p -r -t filesystem,volume -o name,used,avail tank/missing",
                 err("cannot open 'tank/missing': dataset does not exist"),
             ),
             ("netstat --libxo=json -i -b -n", ok(netstat)),
