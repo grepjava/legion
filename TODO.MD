@@ -16,6 +16,10 @@ In order of priority:
 5. [Ready-to-deploy applications](#5-ready-to-deploy-applications): built
 6. [Console polish](#6-console-polish): built
 7. [Console gaps found writing its documentation](#7-console-gaps-found-writing-its-documentation): built
+8. [Ingress upgrades: ACME DNS-01, HTTP/2 & gRPC backends, and retries](#8-ingress-upgrades-acme-dns-01-http2--grpc-backends-and-retries): planned
+9. [ZFS-native database replication (`seedFromSnapshot`) and PITR verification](#9-zfs-native-database-replication-seedfromsnapshot-and-pitr-verification): planned
+10. [Persistent ZFS Volumes for bhyve VM pods](#10-persistent-zfs-volumes-for-bhyve-vm-pods): planned
+11. [Control-plane and PF scaling](#11-control-plane-and-pf-scaling): planned
 
 ## 1. Scheduled Volume snapshots and backups
 
@@ -286,3 +290,146 @@ tests (CHANGELOG, Web console). 5 settled on 30 November 2026 and built: a
 Namespace holding anything is refused, or deleted with its contents when
 asked (`--with-contents`, Delete with everything in it), Volumes last. Of 6, a task's Files tab keeps needing
 `edit`: the files hold its mounted Secrets, which take `edit` to read.
+
+## 8. Ingress upgrades: ACME DNS-01, HTTP/2 & gRPC backends, and retries
+
+**Today.** Legion's built-in ingress terminates HTTP/1.1, HTTP/2 and TLS
+on the front end and obtains ACME certificates via HTTP-01 challenges
+only (`DESIGN.md` §5). Wildcard hosts (`*.example.com`) are refused,
+backends are reached over HTTP/1.1 only (so gRPC backends and WebSocket
+over HTTP/2 do not work), and a backend connection reset during a
+rollout fails the request instead of retrying another ready task.
+
+**Proposed.**
+- *ACME DNS-01 challenges*: allow wildcard hosts (`*.example.com`) and
+  private/non-public routes to obtain certificates via DNS-01, with
+  built-in support for common providers (e.g. Cloudflare, RFC 2136) plus
+  a pluggable exec/webhook solver configured via Secrets.
+- *HTTP/2 & gRPC backends*: allow a Route backend to speak h2c or HTTP/2
+  over TLS (preserving trailers for gRPC), and support RFC 8441
+  WebSocket over HTTP/2.
+- *Idempotent backend retries*: retry safe/idempotent requests (or
+  explicitly configured routes) on another ready task when a backend
+  refuses or resets a connection before sending response headers.
+
+**To settle first.**
+- How DNS-01 credentials and solver configuration live in the API (a
+  cluster-scoped `DnsSolver` or per-Route ACME config referencing a
+  Secret) and how propagation checks avoid stalling ACME renewals.
+- How a Route declares an h2c/gRPC backend (`protocol: h2c` / `grpc`)
+  without breaking existing HTTP/1.1 routes or older proxies on rolling
+  upgrade.
+
+**Done when** a wildcard Route obtains and renews a certificate via
+DNS-01 against Pebble/mock DNS, a gRPC service answers end-to-end
+through Legion's ingress, and an idempotent request survives a backend
+task stopping mid-rollout (covered by unit and lab tests).
+
+## 9. ZFS-native database replication (`seedFromSnapshot`) and PITR verification
+
+**Today.** Legion ships four native SPI v1 replication plugins
+(`postgres`, `mysql`, `mariadb`, `redis`). Seeding a new or diverged
+replica currently copies data over the database protocol (`pg_basebackup`,
+MySQL `CLONE`, `mariadb-dump`, Redis diskless RDB), which is slow and
+adds load to the primary on large datasets (`docs/REPLICATION.md` lists
+`seedFromSnapshot` as not in v1). Archive and point-in-time restore
+(`legion replication restore`) are implemented for `postgres`, `mysql`
+and `mariadb`, but only `postgres` has been exercised live against a
+`BackupTarget`.
+
+**Proposed.**
+- *`seedFromSnapshot` capability (SPI v1 extension)*: when a plugin
+  declares `seedFromSnapshot: true`, Legion takes a coordinated ZFS
+  snapshot of a healthy member's Volume (preferring a replica when
+  available so the primary stays untouched), transfers it to the target
+  member via `zfs send | recv` (reusing the Volume migrator's resumable
+  transfer path), and calls `prepare` so the plugin fixes up identity,
+  crash-recovers if needed, and catches up via WAL/binlog streaming.
+- *End-to-end PITR verification*: live-test `archive` + `legion
+  replication restore --to <time>` against a `BackupTarget` for `mysql`
+  and `mariadb` as well as `postgres`, and add conformance coverage.
+- *Console polish for all four plugins*: verify the Replication tab and
+  Guided Deploy surface `postgres`, `mysql`, `mariadb` and `redis`
+  cleanly (GTID / offset / semi-sync details, switchover and PITR
+  restore).
+
+**To settle first.**
+- Whether snapshot coordination needs a pre/post hook in the plugin
+  (e.g. `pg_backup_start`/`pg_backup_stop` or `FLUSH TABLES WITH READ
+  LOCK`, or crash-consistent ZFS snapshot recovery) per engine.
+- Snapshot retention and cleanup so seeding never holds back WAL/binlog
+  pruning or breaks scheduled Volume snapshots/backups.
+
+**Done when** a multi-gigabyte `postgres`, `mysql` or `mariadb` replica
+seeds from a ZFS snapshot across nodes without streaming a full dump
+from the primary, catches up cleanly to `healthy`, and live PITR restore
+passes for `postgres`, `mysql` and `mariadb`.
+
+## 10. Persistent ZFS Volumes for bhyve VM pods
+
+**Today.** Legion runs bhyve VM pods on the pod network (`DESIGN.md`
+§6.8), but VM tasks cannot attach Legion Volumes (`TODO.MD` §2). As a
+result, VM workloads have no persistent storage managed by Legion and
+cannot use scheduled snapshots, off-cluster backups, Volume replicas or
+staged migration on drain.
+
+**Proposed.**
+- *ZFS zvol Volumes for VMs*: allow a `Volume` (and stateful claim) to
+  back a bhyve VM disk as a ZFS `zvol` attached via `virtio-blk` (or
+  `nvme`), alongside existing filesystem datasets for jail pods.
+- *Snapshots, backups and staged migration*: wire zvol-backed Volumes
+  through Legion's existing snapshot schedules, `BackupTarget` backups,
+  Volume replicas and `legion volume move` / `legion node drain` flows.
+- *Cloud-init / seed ISO support*: optional read-only seed volume from a
+  ConfigMap/Secret so Linux and FreeBSD guest VMs boot configured on the
+  pod's network without baking credentials into disk images.
+
+**To settle first.**
+- API representation (`volumeMode: block` vs filesystem, zvol `volblocksize`
+  and sparse provisioning) and admission rules preventing a jail pod
+  from mounting a block Volume or vice versa unless explicitly intended.
+- Clean guest shutdown (`ACPI` poweroff within `stopGracePeriod`) before
+  final incremental `zfs send` during staged migration.
+
+**Done when** a stateful bhyve VM pod boots with a persistent zvol
+Volume, survives a restart and a node drain/migration to another host
+with its data intact, and takes scheduled snapshots and backups that
+restore cleanly (lab).
+
+## 11. Control-plane and PF scaling
+
+**Today.** Scaling past the v0.1.19 measured baseline (`docs/MEASURE.md`)
+is parked in `ROADMAP.MD` (P3). Two known bottlenecks dominate at higher
+service and task counts: `legion/svc` reloads as one flat PF anchor
+(~4.2 s at 2,000 services), and the scheduler/planner scans every Node
+per Task (`on_node` in `controller/plan.rs`, `plan/jobs.rs`,
+`held_by_orphans`) and clones all tasks in `orphan()` even when no node
+is down.
+
+**Proposed.**
+- *Benchmark harness first*: drive a simulated 200-node / 20,000-task
+  cluster on the fake runtime to measure planner pass time, Raft write
+  rate, store snapshot size, endpoint fan-out and console list latency.
+- *Planner indexing & allocation cleanup*: index Nodes by name once per
+  reconcile pass (`O(tasks + nodes)` instead of `O(tasks × nodes)`),
+  borrow tasks in `orphan()` when no node is down/removed, and replace
+  JSON-string status diffing with typed comparisons.
+- *Per-`/24` PF VIP anchors*: split `legion/svc` by the VIP's `/24`
+  (`vip-<b>`, plus its IPv6 twin) so adding or updating a service
+  reloads at most 254 services (~100 ms instead of ~4.2 s), with clean
+  upgrade migration and crash recovery.
+- *Console server-side pagination* on large list endpoints (Tasks,
+  Services, Events, Volumes) so the UI stays responsive at thousands of
+  objects.
+
+**To settle first.**
+- Upgrade path for PF anchor layout so live services do not drop traffic
+  while transitioning from flat `legion/svc` to per-`/24` anchors.
+- Whether `controller/mod.rs` also needs a watch-backed in-memory cache
+  based on benchmark results (avoiding the complexity if indexing alone
+  hits the target).
+
+**Done when** the benchmark harness records before/after numbers showing
+sub-200 ms PF updates at 2,000 services and linear planner pass times at
+200 nodes / 20,000 tasks, with zero regressions in the existing lab
+suite.
