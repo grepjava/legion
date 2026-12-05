@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use legion_api::data::DataSpec;
 use legion_api::job::{CronJobStatus, JobState, JobStatus};
 use legion_api::node::{NodeSpec, NodeState, NodeStatus};
-use legion_api::route::RouteSpec;
+use legion_api::replication::SeedPhase;
+use legion_api::route::{BackendProtocol, RouteSpec};
 use legion_api::service::{ServiceStatus, UpdateState};
 use legion_api::task::{TaskSpec, TaskState};
 use legion_api::volume::{VolumeSpec, VolumeStatus};
@@ -114,6 +115,7 @@ impl Tab {
                 "NAMESPACE",
                 "NAME",
                 "DRIVER",
+                "MODE",
                 "USED/SIZE",
                 "NODE",
                 "USED BY",
@@ -1240,7 +1242,7 @@ impl View {
                 self.quit = true;
                 return None;
             }
-            KeyCode::F(3) | KeyCode::F(12) => {
+            KeyCode::F(3) | KeyCode::F(12) | KeyCode::Backspace => {
                 self.back();
                 return None;
             }
@@ -1252,7 +1254,7 @@ impl View {
                 self.graphs();
                 return None;
             }
-            KeyCode::F(10) => {
+            KeyCode::F(10) | KeyCode::Tab => {
                 self.bar = Some((0, 0));
                 return None;
             }
@@ -2440,16 +2442,31 @@ fn workload_rows(model: &Model, view: &View) -> Vec<TableRow> {
         });
         let stopped = s.spec["stopped"].as_bool() == Some(true);
         let paused = s.spec["paused"].as_bool() == Some(true);
-        let warn = warn || stopped || paused;
+        let seeding = st
+            .seeding
+            .values()
+            .filter(|s| matches!(s.phase, SeedPhase::Seeding | SeedPhase::Seeded))
+            .count();
+        let warn = warn || stopped || paused || seeding > 0;
         let update = if stopped {
             "stopped".to_owned()
         } else if paused {
             "paused".to_owned()
+        } else if let Some(u) = st.update.as_ref() {
+            word(&u.state)
+        } else if seeding > 0 {
+            format!("seeding ({seeding})")
         } else {
-            st.update
-                .as_ref()
-                .map(|u| word(&u.state))
-                .unwrap_or_default()
+            String::new()
+        };
+        let is_vm = s.spec["pod"]["containers"]
+            .as_array()
+            .is_some_and(|cs| cs.iter().any(|c| c.get("vm").is_some()));
+        let mode = s.spec["mode"].as_str().unwrap_or("replicated");
+        let kind_cell = if is_vm {
+            format!("{mode} (vm)")
+        } else {
+            mode.to_owned()
         };
         let short = st.ready < st.desired;
         let tasks = colored(
@@ -2466,7 +2483,7 @@ fn workload_rows(model: &Model, view: &View) -> Vec<TableRow> {
                 vec![
                     dimmed(s.metadata.namespace.clone()),
                     text(s.metadata.name.clone()),
-                    text(s.spec["mode"].as_str().unwrap_or("replicated").to_owned()),
+                    text(kind_cell),
                     tasks,
                     state,
                     cpu,
@@ -2702,11 +2719,18 @@ fn volume_rows(model: &Model) -> Vec<TableRow> {
                 }
                 _ => text(sp.size.map(|s| bytes(s.0)).unwrap_or_default()),
             };
+            let mode = crate::cli::volume_mode_cell(&v.spec);
+            let mode_cell = if mode == "filesystem" {
+                dimmed(mode)
+            } else {
+                text(mode)
+            };
             TableRow::new(
                 vec![
                     dimmed(v.metadata.namespace.clone()),
                     text(v.metadata.name.clone()),
                     text(word(&sp.driver)),
+                    mode_cell,
                     size_cell,
                     text(node),
                     text(used_by),
@@ -2732,19 +2756,57 @@ fn network_rows(model: &Model) -> Vec<TableRow> {
             tls: None,
         });
         let port = sp.port.map(|p| format!(":{p}")).unwrap_or_default();
+        let proto = if sp.protocol == BackendProtocol::H2c {
+            " [h2c]"
+        } else {
+            ""
+        };
+        let retries = sp
+            .retries
+            .map(|n| format!(" retries={n}"))
+            .unwrap_or_default();
         let tls = match &sp.tls {
-            Some(t) => format!("  https, {}", t.secret),
+            Some(t) => match &t.acme {
+                Some(acme) => match &acme.dns {
+                    Some(dns) => {
+                        let solver = if dns.cloudflare.is_some() {
+                            "cloudflare"
+                        } else if dns.rfc2136.is_some() {
+                            "rfc2136"
+                        } else if dns.webhook.is_some() {
+                            "webhook"
+                        } else {
+                            "dns"
+                        };
+                        format!("  https, acme dns-01 ({solver})")
+                    }
+                    None => "  https, acme http-01".to_owned(),
+                },
+                None => format!("  https, {}", t.secret),
+            },
             None => String::new(),
+        };
+        let acme_err = r.status["acme"]["error"]
+            .as_str()
+            .is_some_and(|e| !e.is_empty());
+        let what = format!(
+            "{}{} → {}{port}{proto}{retries}{tls}{}",
+            sp.host,
+            sp.path,
+            sp.service,
+            if acme_err { " (acme failing)" } else { "" }
+        );
+        let what_cell = if acme_err {
+            colored(what, fg(BAD))
+        } else {
+            text(what)
         };
         TableRow::new(
             vec![
                 dimmed(r.metadata.namespace.clone()),
                 text(r.metadata.name.clone()),
                 text("route"),
-                text(format!(
-                    "{}{} → {}{port}{tls}",
-                    sp.host, sp.path, sp.service
-                )),
+                what_cell,
             ],
             Some(key(r)),
         )

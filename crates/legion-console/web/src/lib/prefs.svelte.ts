@@ -66,7 +66,7 @@ export const prefs = $state({
   /** The side bar's sections the user closed, by their key; until they
    * choose, the ways to make things and the configuration, so the side
    * bar's foot is in view on a laptop's screen. */
-  closed: hasStorage ? read(KEYS.closed, ['create', 'config'] as string[], isStrings) : [],
+  closed: hasStorage ? read(KEYS.closed, ['create', 'config', 'help'] as string[], isStrings) : [],
   tree: (hasStorage ? read(KEYS.tree, 'pages' as TreeMode, isMode) : 'pages') as TreeMode,
   /** The tree's branches opened, by their key. */
   treeOpen: hasStorage ? read(KEYS.treeOpen, [] as string[], isStrings) : []

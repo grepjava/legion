@@ -225,7 +225,7 @@ fn shows_every_kind_with_its_use() {
     typed(&mut v, &m, "4");
     assert_eq!(
         line(&screen(&m, &v), "data"),
-        "shop data zfs 1Gi n1 web-1-1,web-2-1"
+        "shop data zfs filesystem 1Gi n1 web-1-1,web-2-1"
     );
     typed(&mut v, &m, "5");
     assert_eq!(
@@ -1401,7 +1401,7 @@ fn the_menu_graphs_zfs_and_network_and_storage_their_space() {
     typed(&mut v, &m, "4");
     assert_eq!(
         line(&screen(&m, &v), "data"),
-        "shop data zfs 256Mi/1Gi n1 web-1-1,web-2-1"
+        "shop data zfs filesystem 256Mi/1Gi n1 web-1-1,web-2-1"
     );
 
     // The menu, room allowing, graphs CPU, memory, ZFS and network.
@@ -2322,4 +2322,148 @@ fn a_trickle_of_network_is_a_low_line_with_no_share() {
         .collect();
     assert_eq!(first.chars().count(), 40);
     assert!(first.chars().all(|c| c == '⠀' || c == ' '), "{first:?}");
+}
+
+#[test]
+fn tui_surfaces_zvol_mode_h2c_dns01_vm_seeding_sort_indicator_and_non_fkey_nav() {
+    let mut m = Model::new(None);
+    m.listed(
+        vec![
+            node("n1", 1, "ready", "active"),
+            object(
+                Kind::Volume,
+                "shop",
+                "vm-disk",
+                2,
+                serde_json::json!({
+                    "driver": "zfs",
+                    "volumeMode": "block",
+                    "sparse": true,
+                    "size": "20Gi"
+                }),
+                serde_json::json!({"node": "n1"}),
+            ),
+            object(
+                Kind::Route,
+                "shop",
+                "grpc-api",
+                3,
+                serde_json::json!({
+                    "host": "*.api.example.com",
+                    "path": "/",
+                    "service": "api",
+                    "port": 50051,
+                    "protocol": "h2c",
+                    "retries": 2,
+                    "tls": {
+                        "secret": "wildcard-tls",
+                        "acme": {
+                            "dns": {
+                                "cloudflare": { "apiTokenSecret": "cf-token" }
+                            }
+                        }
+                    }
+                }),
+                serde_json::json!({}),
+            ),
+            object(
+                Kind::Service,
+                "shop",
+                "linux-vm",
+                4,
+                serde_json::json!({
+                    "mode": "stateful",
+                    "replicas": 1,
+                    "pod": {
+                        "containers": [{
+                            "name": "linux-vm",
+                            "image": "linux-vm:1",
+                            "vm": { "cpus": 2, "memory": "512Mi", "boot": "uefi" }
+                        }]
+                    }
+                }),
+                serde_json::json!({"ready": 1, "desired": 1}),
+            ),
+            object(
+                Kind::Service,
+                "shop",
+                "pg",
+                5,
+                serde_json::json!({
+                    "mode": "stateful",
+                    "replicas": 2,
+                    "pod": { "containers": [{ "name": "pg", "image": "postgres:17" }] }
+                }),
+                serde_json::json!({
+                    "observedGeneration": 1,
+                    "ready": 1,
+                    "running": 1,
+                    "desired": 2,
+                    "seeding": {
+                        "pg-1": { "from": "pg-0", "phase": "seeding", "volume": "data-pg-1" }
+                    }
+                }),
+            ),
+        ],
+        BTreeSet::new(),
+    );
+
+    let mut v = View::default();
+    // Tab opens the action bar (non-F-key equivalent to F10) and Esc closes it.
+    v.key(&m, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert!(v.bar.is_some());
+    v.key(&m, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(v.bar.is_none());
+
+    // Workloads tab shows VM tag and live ZFS seeding state, plus sort header indicator.
+    typed(&mut v, &m, "2");
+    let s = screen_sized(&m, &v, 140, 30);
+    assert!(s.contains("stateful (vm)"), "{s}");
+    assert!(s.contains("seeding (1)"), "{s}");
+    typed(&mut v, &m, ">");
+    let sorted = screen_sized(&m, &v, 140, 30);
+    assert!(
+        sorted.contains("CPU ▼") || sorted.contains("CPU ▲"),
+        "{sorted}"
+    );
+
+    // Storage tab shows MODE column with block (thin).
+    typed(&mut v, &m, "4");
+    let storage = screen_sized(&m, &v, 140, 30);
+    assert!(storage.contains("MODE"), "{storage}");
+    assert!(storage.contains("block (thin)"), "{storage}");
+
+    // Network tab shows h2c protocol, retries, and ACME DNS-01 solver.
+    typed(&mut v, &m, "5");
+    let net = screen_sized(&m, &v, 140, 30);
+    assert!(net.contains("[h2c]"), "{net}");
+    assert!(net.contains("retries=2"), "{net}");
+    assert!(net.contains("acme dns-01 (cloudflare)"), "{net}");
+
+    // Backspace goes back one panel (non-F-key equivalent to F3).
+    v.key(&m, KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    assert_eq!(*v.panel(), view::Panel::Menu);
+}
+
+#[test]
+fn fit_widths_caps_wide_text_columns_on_narrow_terminals() {
+    let titles = [
+        "NAMESPACE",
+        "NAME",
+        "KIND",
+        "TASKS",
+        "STATE",
+        "CPU",
+        "MEMORY",
+        "IMAGES",
+    ];
+    let mut widths = [9, 28, 13, 5, 10, 6, 8, 64];
+    draw::fit_widths(&titles, &mut widths, 85);
+    assert!(widths.iter().sum::<usize>() <= 85, "{widths:?}");
+    // Compact numeric/state columns stay untouched.
+    assert_eq!(widths[3], 5);
+    assert_eq!(widths[5], 6);
+    assert_eq!(widths[6], 8);
+    // Wide text columns shrank gracefully.
+    assert!(widths[7] < 64, "{widths:?}");
 }

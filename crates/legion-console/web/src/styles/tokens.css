@@ -127,6 +127,9 @@
     --zfs: light-dark(var(--zfs-light), var(--zfs-dark));
   }
 
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 12px;
   accent-color: var(--primary);
   font-family:
     'Inter Variable',

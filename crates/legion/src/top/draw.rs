@@ -746,7 +746,7 @@ fn menu(f: &mut Frame, model: &Model, view: &View, area: Rect) {
         "  Enter or a number opens an option; Enter on a row opens it, F3 goes back.",
     ));
     lines.push(dimmed(
-        "  0–8 go to an option from any panel; F10 opens the action bar; : or = the command line.",
+        "  0–8 go to an option from any panel; F10 or Tab opens the action bar; : or = the command line.",
     ));
     f.render_widget(Paragraph::new(lines).block(panel(title("Options"))), area);
 }
@@ -1371,12 +1371,32 @@ fn draw_table(f: &mut Frame, model: &Model, view: &View, rows: Vec<TableRow>, ar
             r
         })
         .collect();
-    let mut widths: Vec<usize> = titles.iter().map(|t| t.len()).collect();
+    let sort_active =
+        view.sort != SortCol::Default && !(tab == Tab::Workloads && view.tree) && tab != Tab::Log;
+    let header_cells: Vec<(String, bool)> = titles
+        .iter()
+        .map(|&t| {
+            let sorted = sort_active && sort_matches_header(view.sort, t);
+            let label = if sorted {
+                format!("{t} {}", if view.sort_desc { "▼" } else { "▲" })
+            } else {
+                t.to_owned()
+            };
+            (label, sorted)
+        })
+        .collect();
+    let mut widths: Vec<usize> = header_cells
+        .iter()
+        .map(|(label, _)| label.chars().count())
+        .collect();
     for r in &rows {
         for (w, c) in widths.iter_mut().zip(&r.cells) {
             *w = (*w).max(c.width());
         }
     }
+    let spacing = widths.len().saturating_sub(1) * 2;
+    let available = usize::from(area.width).saturating_sub(3 + spacing);
+    fit_widths(&titles, &mut widths, available);
     let last = widths.len() - 1;
     let constraints: Vec<Constraint> = widths
         .iter()
@@ -1412,9 +1432,15 @@ fn draw_table(f: &mut Frame, model: &Model, view: &View, rows: Vec<TableRow>, ar
         constraints,
     )
     .header(
-        Row::new(titles.iter().map(|t| Cell::from(*t)))
-            .style(dim().add_modifier(Modifier::BOLD))
-            .bottom_margin(0),
+        Row::new(header_cells.into_iter().map(|(label, sorted)| {
+            if sorted {
+                Cell::from(Span::styled(label, fg(ACCENT).add_modifier(Modifier::BOLD)))
+            } else {
+                Cell::from(label)
+            }
+        }))
+        .style(dim().add_modifier(Modifier::BOLD))
+        .bottom_margin(0),
     )
     .column_spacing(2)
     .row_highlight_style(highlight)
@@ -1438,6 +1464,47 @@ fn draw_table(f: &mut Frame, model: &Model, view: &View, rows: Vec<TableRow>, ar
 }
 
 /// The selected object, field by field.
+fn sort_matches_header(sort: SortCol, header: &str) -> bool {
+    match sort {
+        SortCol::Default => false,
+        SortCol::Cpu => header == "CPU",
+        SortCol::Memory => matches!(header, "MEMORY" | "USED/SIZE"),
+        SortCol::State => header == "STATE",
+        SortCol::Name => header == "NAME",
+    }
+}
+
+/// Shrinks flexible text columns when a table's natural width exceeds the
+/// terminal, so trailing status/metric columns stay visible on narrow screens.
+pub(super) fn fit_widths(titles: &[&str], widths: &mut [usize], available: usize) {
+    let total: usize = widths.iter().sum();
+    if total <= available || widths.is_empty() {
+        return;
+    }
+    let mut excess = total - available;
+    let flex = |title: &str| {
+        matches!(
+            title,
+            "IMAGES" | "MESSAGE" | "LABELS" | "USED BY" | "WHAT" | "REPLICA" | "NAME"
+        )
+    };
+    // Shrink flexible columns from widest to narrowest down to a readable floor.
+    while excess > 0 {
+        let mut widest: Option<(usize, usize)> = None;
+        for (i, (&t, &w)) in titles.iter().zip(widths.iter()).enumerate() {
+            let floor = t.len().max(10);
+            if flex(t) && w > floor && widest.is_none_or(|(_, bw)| w > bw) {
+                widest = Some((i, w));
+            }
+        }
+        let Some((idx, _)) = widest else {
+            break;
+        };
+        widths[idx] -= 1;
+        excess -= 1;
+    }
+}
+
 fn detail(f: &mut Frame, model: &Model, key: &Key, scroll: u16, area: Rect) {
     let Some(o) = model.get(key) else {
         f.render_widget(
@@ -1762,9 +1829,12 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Enter", "open: a list from the menu, a row's details"),
             ("", "and a node's or workload's tasks from its details"),
-            ("F3 Esc F12", "back one panel; F3 on the menu quits"),
+            ("F3 Esc Backspace", "back one panel; F3 on the menu quits"),
             ("0–8", "go to the graphs or a list from any panel"),
-            ("F10", "the action bar: ←→ menus, ↑↓ items, Enter does one"),
+            (
+                "F10 Tab",
+                "the action bar: ←→ menus, ↑↓ items, Enter does one",
+            ),
             ("↑↓ j k PgUp PgDn g G", "select, or scroll"),
             ("/", "filter the list; Esc clears"),
             ("y", "the YAML of the row or object"),
@@ -2033,8 +2103,8 @@ fn function_keys(view: &View) -> Line<'static> {
             keys.extend([("PgUp PgDn", "Scroll"), ("F3", "Back")]);
         }
     }
-    keys.push(("F10", "Actions"));
-    keys.push(("F1", "Help"));
+    keys.push(("F10/Tab", "Actions"));
+    keys.push(("F1/?", "Help"));
     keys.push(if view.stack.len() == 1 {
         ("F3", "Exit")
     } else {

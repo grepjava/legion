@@ -24,9 +24,8 @@
   // What was typed last, unless a link brings an image of its own.
   // One the user may write in, when the top bar has none.
   const fresh = () => blank(session.namespace || writableNamespace('') || 'default');
-  let form = $state<DeployForm>(
-    (!page.url.searchParams.get('image') && loadDraft<DeployForm>('deploy')) || fresh()
-  );
+  const savedDraft = !page.url.searchParams.get('image') ? loadDraft<Partial<DeployForm>>('deploy') : null;
+  let form = $state<DeployForm>(savedDraft ? { ...fresh(), ...savedDraft } : fresh());
   $effect(() => saveDraft('deploy', $state.snapshot(form), fresh()));
   function startOver() {
     form = fresh();
@@ -45,6 +44,7 @@
       if (clean && !form.name) form.name = clean;
     }
   });
+  const isVm = $derived(form.workload === 'vm');
   const built = $derived(objects(form));
   const yaml = $derived(typeof built === 'string' ? '' : built.map(toYaml).join('---\n'));
   const why = $derived(cannotWrite(form.namespace));
@@ -80,11 +80,26 @@
       label: t('Network'),
       filled: () => !!form.port || !!form.publishedPort || form.probe !== empty.probe
     },
-    { id: 'env', label: t('Environment'), filled: () => !!form.env.trim() },
-    { id: 'storage', label: t('Storage'), filled: () => !!form.mountPath.trim() },
-    { id: 'resources', label: t('Resources'), filled: () => !!form.memory.trim() || !!form.cpu.trim() }
+    isVm
+      ? {
+          id: 'env',
+          label: t('Cloud-init'),
+          filled: () => !!form.vmSshKeys.trim() || !!form.vmUserDataSecret.trim() || !!form.vmUserData.trim()
+        }
+      : { id: 'env', label: t('Environment'), filled: () => !!form.env.trim() },
+    {
+      id: 'storage',
+      label: isVm ? t('VM disk') : t('Storage'),
+      filled: () => (isVm ? !!form.volume.trim() || !!form.volumeSize.trim() : !!form.mountPath.trim())
+    },
+    ...(isVm
+      ? []
+      : [{ id: 'resources', label: t('Resources'), filled: () => !!form.memory.trim() || !!form.cpu.trim() }])
   ]);
   let step = $state('basic');
+  $effect(() => {
+    if (!STEPS.some((s) => s.id === step)) step = 'basic';
+  });
   const stepAt = $derived(STEPS.findIndex((s) => s.id === step));
 </script>
 
@@ -111,7 +126,19 @@
     />
     <div class="panel" role="tabpanel" id="deploy-panel" aria-labelledby="deploy-tab-{step}">
       {#if step === 'basic'}
-        <label>{t('Name')} <input bind:value={form.name} aria-label={t('Name')} placeholder="web" /></label>
+        <label>
+          {t('Workload')}
+          <select bind:value={form.workload} aria-label={t('Workload')}>
+            <option value="jail">{t('Jail container')}</option>
+            <option value="vm">{t('bhyve VM')}</option>
+          </select>
+        </label>
+        {#if isVm}
+          <p class="note muted">
+            {t('Requires a namespace whose security.allow lists vm, and an OCI image holding /disk.img.')}
+          </p>
+        {/if}
+        <label>{t('Name')} <input bind:value={form.name} aria-label={t('Name')} placeholder={isVm ? 'linux-vm' : 'web'} /></label>
         <label
           >{t('Namespace')}
           <select bind:value={form.namespace} aria-label={t('Namespace')}>
@@ -122,7 +149,11 @@
         </label>
         <label
           >{t('Image')}
-          <input bind:value={form.image} aria-label={t('Image')} placeholder="registry.example/web:1" /></label
+          <input
+            bind:value={form.image}
+            aria-label={t('Image')}
+            placeholder={isVm ? 'registry.example/linux-vm:1' : 'registry.example/web:1'}
+          /></label
         >
         <p class="note muted">
           {t('An image from a registry, or one built here:')} <a href="/images">{t('Images')}</a>.
@@ -131,10 +162,30 @@
           >{t('Replicas')}
           <input type="number" min="0" bind:value={form.replicas} aria-label={t('Replicas')} /></label
         >
-        <label
-          >{t('Command')} <span class="muted">{t("(one argument a line; empty keeps the image's)")}</span>
-          <textarea rows="3" bind:value={form.command} aria-label={t('Command')}></textarea>
-        </label>
+        {#if isVm}
+          <div class="vm-row">
+            <label>
+              {t('vCPUs')}
+              <input type="number" min="1" max="64" bind:value={form.vmCpus} aria-label={t('vCPUs')} />
+            </label>
+            <label>
+              {t('Guest memory')}
+              <input bind:value={form.vmMemory} aria-label={t('Guest memory')} placeholder="512Mi" />
+            </label>
+            <label>
+              {t('Boot')}
+              <select bind:value={form.vmBoot} aria-label={t('Boot')}>
+                <option value="uefi">UEFI (cloud-init)</option>
+                <option value="freebsd">FreeBSD (bhyveload)</option>
+              </select>
+            </label>
+          </div>
+        {:else}
+          <label
+            >{t('Command')} <span class="muted">{t("(one argument a line; empty keeps the image's)")}</span>
+            <textarea rows="3" bind:value={form.command} aria-label={t('Command')}></textarea>
+          </label>
+        {/if}
       {:else if step === 'network'}
         <label
           >{t('Container port')} <span class="muted">{t('(empty: it listens on none)')}</span>
@@ -170,26 +221,50 @@
             >{t('Probe path')} <input bind:value={form.probePath} aria-label={t('Probe path')} /></label
           >{/if}
       {:else if step === 'env'}
-        <label
-          >{t('Environment')} <span class="muted">{t('(NAME=value a line)')}</span>
-          <textarea rows="8" use:droppable bind:value={form.env} aria-label={t('Environment')}></textarea>
-        </label>
-        <p class="note muted">{t('Drop a .env file on the field to fill it.')}</p>
-      {:else if step === 'storage'}
-        <label
-          >{t('Mount a Volume at')} <span class="muted">{t('(empty: no Volume)')}</span>
-          <input bind:value={form.mountPath} aria-label={t('Mount path')} placeholder="/data" /></label
-        >
-        {#if form.mountPath.trim()}
+        {#if isVm}
           <label
-            >{t('Volume')}
-            <input bind:value={form.volume} aria-label={t('Volume')} placeholder={form.name || t('name')} /></label
-          >
-          <label
-            >{t("New Volume's size")} <span class="muted">{t('(empty: one there is)')}</span>
-            <input bind:value={form.volumeSize} aria-label={t('Volume size')} placeholder="1Gi" />
+            >{t('SSH authorized keys')} <span class="muted">{t('(one public key per line)')}</span>
+            <textarea rows="3" bind:value={form.vmSshKeys} aria-label={t('SSH authorized keys')} placeholder="ssh-ed25519 AAAA…"></textarea>
           </label>
+          <label
+            >{t('User-data Secret')} <span class="muted">{t('(optional Secret in this namespace; never touches disk)')}</span>
+            <input bind:value={form.vmUserDataSecret} aria-label={t('User-data Secret')} placeholder="vm-cloud-init" />
+          </label>
+          <label
+            >{t('Inline cloud-init user-data')} <span class="muted">{t('(optional; omit if using a Secret)')}</span>
+            <textarea rows="5" bind:value={form.vmUserData} aria-label={t('Inline cloud-init user-data')} placeholder="#cloud-config"></textarea>
+          </label>
+        {:else}
+          <label
+            >{t('Environment')} <span class="muted">{t('(NAME=value a line)')}</span>
+            <textarea rows="8" use:droppable bind:value={form.env} aria-label={t('Environment')}></textarea>
+          </label>
+          <p class="note muted">{t('Drop a .env file on the field to fill it.')}</p>
+        {/if}
+      {:else if step === 'storage'}
+        {#if isVm}
+          <label
+            >{t('Block Volume name')} <span class="muted">{t('(empty: no persistent disk attached)')}</span>
+            <input bind:value={form.volume} aria-label={t('Block Volume name')} placeholder={form.name ? `${form.name}-data` : 'vm-data'} />
+          </label>
+          <label
+            >{t("New block Volume's size")} <span class="muted">{t('(empty: use an existing ZFS block Volume)')}</span>
+            <input bind:value={form.volumeSize} aria-label={t('Volume size')} placeholder="20Gi" />
+          </label>
+          {#if form.volume.trim() || form.volumeSize.trim()}
+            <label
+              >{t('Disk driver')}
+              <select bind:value={form.vmDiskDriver} aria-label={t('Disk driver')}>
+                <option value="virtio-blk">virtio-blk</option>
+                <option value="nvme">nvme</option>
+              </select>
+            </label>
+          {/if}
           {#if form.volumeSize.trim()}
+            <label class="inline-check">
+              <input type="checkbox" bind:checked={form.vmDiskSparse} />
+              <span>{t('Thin-provisioned ZFS zvol (sparse)')}</span>
+            </label>
             <label
               >{t('Copy to another node every')}
               <select bind:value={form.replicaEvery} aria-label={t('Replica')}>
@@ -208,11 +283,47 @@
                   <option value="automatic">{t('automatic: once its node is down and its tasks there stopped')}</option>
                 </select>
               </label>
-              <p class="muted note">
-                {form.failover === 'automatic'
-                  ? t('Its tasks stop where they are cut off from the cluster (onPartition: stop), so only one copy is ever written to. What was written since the last copy is lost with the node.')
-                  : t('A copy is kept on another node; removing this node (legion delete node) carries the Volume on from it. What was written since the last copy is lost.')}
-              </p>
+            {/if}
+          {/if}
+        {:else}
+          <label
+            >{t('Mount a Volume at')} <span class="muted">{t('(empty: no Volume)')}</span>
+            <input bind:value={form.mountPath} aria-label={t('Mount path')} placeholder="/data" /></label
+          >
+          {#if form.mountPath.trim()}
+            <label
+              >{t('Volume')}
+              <input bind:value={form.volume} aria-label={t('Volume')} placeholder={form.name || t('name')} /></label
+            >
+            <label
+              >{t("New Volume's size")} <span class="muted">{t('(empty: one there is)')}</span>
+              <input bind:value={form.volumeSize} aria-label={t('Volume size')} placeholder="1Gi" />
+            </label>
+            {#if form.volumeSize.trim()}
+              <label
+                >{t('Copy to another node every')}
+                <select bind:value={form.replicaEvery} aria-label={t('Replica')}>
+                  <option value={0}>{t('never (no replica)')}</option>
+                  <option value={10}>{t('10 seconds')}</option>
+                  <option value={60}>{t('minute')}</option>
+                  <option value={300}>{t('5 minutes')}</option>
+                  <option value={3600}>{t('hour')}</option>
+                </select>
+              </label>
+              {#if form.replicaEvery}
+                <label
+                  >{t('Failover')}
+                  <select bind:value={form.failover} aria-label={t('Failover')}>
+                    <option value="manual">{t('manual: when its node is removed')}</option>
+                    <option value="automatic">{t('automatic: once its node is down and its tasks there stopped')}</option>
+                  </select>
+                </label>
+                <p class="muted note">
+                  {form.failover === 'automatic'
+                    ? t('Its tasks stop where they are cut off from the cluster (onPartition: stop), so only one copy is ever written to. What was written since the last copy is lost with the node.')
+                    : t('A copy is kept on another node; removing this node (legion delete node) carries the Volume on from it. What was written since the last copy is lost.')}
+                </p>
+              {/if}
             {/if}
           {/if}
         {/if}
@@ -306,12 +417,23 @@
     gap: 0.25rem;
     font-weight: 500;
   }
+  .panel label.inline-check {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 400;
+  }
   .panel label .muted {
     font-weight: 400;
     font-size: 0.84rem;
   }
   .panel .note {
     margin-top: -0.4rem;
+  }
+  .vm-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+    gap: 0.65rem;
   }
   .steps {
     display: flex;

@@ -224,17 +224,55 @@ export function columns(kind: string): Column[] {
         },
         { label: t('Port'), value: (o) => s(o.spec?.port) },
         {
+          label: t('Protocol'),
+          quiet: true,
+          value: (o) => (o.spec?.protocol === 'h2c' ? 'h2c' : 'http1')
+        },
+        {
+          label: t('Retries'),
+          only: 'details',
+          value: (o) => (o.spec?.retries !== undefined && o.spec?.retries !== null ? s(o.spec.retries) : '')
+        },
+        {
           label: t('TLS'),
           value: (o) => {
             const tls = o.spec?.tls;
             if (!tls) return '';
-            return tls.acme ? t('ACME, in Secret {secret}', { secret: tls.secret }) : t('Secret {secret}', { secret: tls.secret });
+            if (!tls.acme) return t('Secret {secret}', { secret: tls.secret });
+            const dns = tls.acme.dns;
+            if (!dns) return t('ACME, in Secret {secret}', { secret: tls.secret });
+            const solver = dns.cloudflare
+              ? 'cloudflare'
+              : dns.rfc2136
+                ? 'rfc2136'
+                : dns.webhook
+                  ? 'webhook'
+                  : 'dns';
+            return t('ACME DNS-01 ({solver}), in Secret {secret}', { solver, secret: tls.secret });
           }
         },
         {
           label: t('Certificate'),
           value: (o) => routeCertificate(o).text,
           tone: (o) => routeCertificate(o).tone
+        },
+        {
+          label: t('ACME challenge'),
+          only: 'details',
+          value: (o) => {
+            const acme = o.spec?.tls?.acme;
+            if (!acme) return '';
+            const dns = acme.dns;
+            if (!dns) return 'HTTP-01';
+            const solver = dns.cloudflare
+              ? 'cloudflare'
+              : dns.rfc2136
+                ? 'rfc2136'
+                : dns.webhook
+                  ? 'webhook'
+                  : 'dns';
+            return `DNS-01 (${solver})`;
+          }
         },
         {
           label: t('ACME authority'),

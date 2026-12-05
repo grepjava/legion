@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LObject, Operation } from './api.ts';
 import { detailColumns, listColumns, routeCertificate } from './columns.ts';
+import { blank, objects } from './deploy.ts';
 import { cannotBackUp, cannotMove, cannotSnapshot, moveTone, notZfs, volumeMove } from './volume.ts';
 
 const volume = (spec: Record<string, unknown>, status: Record<string, unknown> = {}, name = 'pgdata'): LObject =>
@@ -119,9 +120,22 @@ describe('a Route', () => {
 
   it('shows its path, service, port and TLS in the list, and the ACME detail on its page', () => {
     const list = listColumns('Route').map((c) => c.label);
-    expect(list).toEqual(['Host', 'Path', 'Service', 'Port', 'TLS', 'Certificate']);
+    expect(list).toEqual(['Host', 'Path', 'Service', 'Port', 'Protocol', 'TLS', 'Certificate']);
     const details = detailColumns('Route');
-    expect(details.map((c) => c.label)).toEqual([...list, 'ACME authority', 'Why', 'Next try']);
+    expect(details.map((c) => c.label)).toEqual([
+      'Host',
+      'Path',
+      'Service',
+      'Port',
+      'Protocol',
+      'Retries',
+      'TLS',
+      'Certificate',
+      'ACME challenge',
+      'ACME authority',
+      'Why',
+      'Next try'
+    ]);
     const r = route(
       { ...acme, path: '/shop', port: 8080, tls: { secret: 'cert', acme: { email: 'ops@example.org' } } },
       { acme: { error: 'refused', failures: 3, retryAt: '2026-11-30T01:00:00Z' } }
@@ -136,6 +150,54 @@ describe('a Route', () => {
     expect(details.find((c) => c.label === 'Service')!.href!(r)).toBe('/k/Service/shop/web');
     // A path left out is the root.
     expect(details.find((c) => c.label === 'Path')!.value(route({ host: 'a', service: 'web' }))).toBe('/');
+
+    // HTTP/2 gRPC backend, retries, and ACME DNS-01 solver surface cleanly.
+    const grpc = route({
+      host: '*.api.example.org',
+      service: 'api',
+      port: 50051,
+      protocol: 'h2c',
+      retries: 3,
+      tls: { secret: 'wildcard', acme: { dns: { cloudflare: { apiTokenSecret: 'cf' } } } }
+    });
+    const gval = (label: string) => details.find((c) => c.label === label)!.value(grpc);
+    expect(gval('Protocol')).toBe('h2c');
+    expect(gval('Retries')).toBe('3');
+    expect(gval('TLS')).toBe('ACME DNS-01 (cloudflare), in Secret wildcard');
+    expect(gval('ACME challenge')).toBe('DNS-01 (cloudflare)');
+  });
+
+  it('builds a bhyve VM Service + thin block Volume + cloud-init from Guided Deploy', () => {
+    const f = {
+      ...blank('vms'),
+      workload: 'vm' as const,
+      name: 'ubuntu',
+      image: 'registry.example/ubuntu-vm:24',
+      vmCpus: 4,
+      vmMemory: '2Gi',
+      vmBoot: 'uefi' as const,
+      vmDiskDriver: 'nvme' as const,
+      vmDiskSparse: true,
+      volume: 'ubuntu-data',
+      volumeSize: '20Gi',
+      vmSshKeys: 'ssh-ed25519 AAAAtest',
+      vmUserDataSecret: 'ubuntu-init'
+    };
+    const out = objects(f);
+    expect(Array.isArray(out)).toBe(true);
+    const [vol, svc] = out as Record<string, Record<string, unknown>>[];
+    expect(vol.kind).toBe('Volume');
+    expect(vol.spec).toMatchObject({ driver: 'zfs', volumeMode: 'block', sparse: true, size: '20Gi' });
+    expect(svc.kind).toBe('Service');
+    const pod = svc.spec.pod as { containers: { vm: Record<string, unknown> }[]; volumes: unknown[] };
+    expect(pod.volumes).toEqual([{ name: 'data', volume: { name: 'ubuntu-data' } }]);
+    expect(pod.containers[0].vm).toEqual({
+      cpus: 4,
+      memory: '2Gi',
+      boot: 'uefi',
+      disks: [{ volume: 'data', driver: 'nvme' }],
+      cloudInit: { userDataSecret: 'ubuntu-init', sshAuthorizedKeys: ['ssh-ed25519 AAAAtest'] }
+    });
   });
 
   it('shows a Volume move in the list, and on its page as the move card does', () => {

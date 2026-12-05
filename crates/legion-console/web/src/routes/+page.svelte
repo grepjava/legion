@@ -377,24 +377,7 @@
       : statusError}
     href={session.me?.all ? '/cluster' : ''}
     more={t('Operations')}
-  >
-    {#if status}
-      <ul class="plain managers">
-        {#each status.members as m (m.id)}
-          <li>
-            <span class="mono">{m.addr}</span>
-            {#if m.id === status.leader}<span class="tag">{t('leader')}</span>{/if}
-            {#if !m.voter}<span class="tag">{t('learner')}</span>{/if}
-            {#if m.witness}<span class="tag">{t('witness')}</span>{/if}
-            {#if m.witness && m.name && session.me?.all}
-              <!-- A witness has no Node to delete it from: here, by name. -->
-              <button type="button" class="sm danger" onclick={() => removeWitness(m.name!)}>{t('Remove')}</button>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    {/if}
-  </Tile>
+  />
   {#if availability}
     <Tile
       label={t('Availability')}
@@ -519,6 +502,26 @@
     />
   {/if}
 </div>
+
+{#if status?.members.length}
+  <section class="card managers-strip" aria-labelledby="managers-strip-title">
+    <h2 id="managers-strip-title">{t('Raft managers')}</h2>
+    <ul class="plain managers">
+      {#each status.members as m (m.id)}
+        <li>
+          <span class="mono">{m.addr}</span>
+          {#if m.id === status.leader}<span class="tag">{t('leader')}</span>{/if}
+          {#if !m.voter}<span class="tag">{t('learner')}</span>{/if}
+          {#if m.witness}<span class="tag">{t('witness')}</span>{/if}
+          {#if m.witness && m.name && session.me?.all}
+            <!-- A witness has no Node to delete it from: here, by name. -->
+            <button type="button" class="sm danger" onclick={() => removeWitness(m.name!)}>{t('Remove')}</button>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  </section>
+{/if}
 
 <UsageCharts namespace={session.namespace} compact={true} heading={t('History')} />
 
@@ -789,8 +792,31 @@
   .node-meters .meter {
     grid-column: 1 / -1;
   }
+  .managers-strip {
+    margin-top: 0.85rem;
+    padding: 0.75rem 1.1rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.25rem;
+  }
+  .managers-strip h2 {
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--muted);
+    font-weight: 600;
+  }
   .managers {
-    font-size: 0.8rem;
-    margin-top: 0.2rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 1.1rem;
+    font-size: 0.84rem;
+    margin: 0;
+  }
+  .managers li {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
   }
 </style>
