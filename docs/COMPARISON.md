@@ -97,8 +97,8 @@ Linux hosts, an ecosystem of tools and charts, or proven production use.
 | Publishing on the node running the task | `publish: host` | `mode=host` | hostPort |
 | External load balancer integration | An address on the nodes' network held by one ready node with CARP (`endpoint.loadBalancer`), as MetalLB's layer 2 mode | No | LoadBalancer Services (cloud or MetalLB) |
 | HTTP routing by host and path | `Route` objects, served by a proxy in the agent; HTTPS by SNI from Secrets | No | Ingress or Gateway API, with a controller (add-on) |
-| HTTP/2 to backends | No | Not applicable | Depends on the controller |
-| Automatic certificates (ACME) | Yes, for `Route` objects, from Let's Encrypt | Not applicable | Depends on the controller |
+| HTTP/2 to backends | Yes (`protocol: h2c` / `grpc`), plus RFC 8441 WebSocket over HTTP/2 and backend retries | Not applicable | Depends on the controller |
+| Automatic certificates (ACME) | Yes, for `Route` objects (HTTP-01 and DNS-01 for wildcards via Cloudflare, RFC 2136 or webhook) | Not applicable | Depends on the controller |
 | Namespace isolation by default | Yes (a namespace's tasks reach only each other, unless `open`) | Through separate networks | No (everything reaches everything) |
 | Network policy | Ingress and egress by namespace, labels, ports and CIDR; enforced by pf | No | NetworkPolicy, enforced by the CNI plugin |
 | Nodes behind NAT | Workers, reached through their keepalives; two behind NATs through a relay node (`--mesh-nat`, `--mesh-relay`); managers need a reachable address | Needs reachable addresses | Depends on the CNI plugin |

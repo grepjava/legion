@@ -19,6 +19,15 @@ In order of priority:
 8. [Ingress upgrades: ACME DNS-01, HTTP/2 & gRPC backends, and retries](#8-ingress-upgrades-acme-dns-01-http2--grpc-backends-and-retries): built
 9. [ZFS-native database replication (`seedFromSnapshot`) and PITR verification](#9-zfs-native-database-replication-seedfromsnapshot-and-pitr-verification): built
 10. [Persistent ZFS Volumes for bhyve VM pods](#10-persistent-zfs-volumes-for-bhyve-vm-pods): built
+11. [Built-in GitOps reconciliation (`GitRepo`)](#11-built-in-gitops-reconciliation-gitrepo): proposed (Tier 1)
+12. [Weighted/canary `Route`s, path rewrites and rate limiting](#12-weightedcanary-routes-path-rewrites-and-rate-limiting): proposed (Tier 1)
+13. [Built-in cluster OCI registry](#13-built-in-cluster-oci-registry): proposed (Tier 1)
+14. [Workload identities (auto-rotated pod certificates and tokens)](#14-workload-identities-auto-rotated-pod-certificates-and-tokens): proposed (Tier 1)
+15. [Auto-rollout on `Config`/`Secret` change and external secrets](#15-auto-rollout-on-configsecret-change-and-external-secrets): proposed (Tier 2)
+16. [Request-based autoscaling and scale-to-zero](#16-request-based-autoscaling-and-scale-to-zero): proposed (Tier 2)
+17. [Imperative one-liner CLI (`legion run` and `legion expose`)](#17-imperative-one-liner-cli-legion-run-and-legion-expose): proposed (Tier 2)
+18. [Multiplexed Service logs and log shipping (`LogSink`)](#18-multiplexed-service-logs-and-log-shipping-logsink): proposed (Tier 3)
+19. [Multi-cluster CLI contexts, `maxReplicasPerNode`, `aarch64` and FreeBSD port](#19-multi-cluster-cli-contexts-maxreplicaspernode-aarch64-and-freebsd-port): proposed (Tier 3)
 
 ## 1. Scheduled Volume snapshots and backups
 
@@ -416,3 +425,241 @@ restore cleanly (lab).
 - *Cloud-init NoCloud seed ISO*: `files::stage_vm_seed` builds `cidata` (`meta-data`, `user-data`, `network-config`) via `makefs` inside a private `0700` tmpfs at `<files dir>/<task uid>/vm-seed` so `Secret` contents never touch ZFS disk, attached at `-s 4,ahci-cd,<seed.iso>` for both `uefi` and `freebsd` boots.
 - *CLI & Web Console*: added `MODE` (`filesystem`, `block`, `block (thin)`) to `legion get volume`; updated Volumes table, Create Volume dialog (`volumeMode`, required `size`, `sparse`, `volblocksize`), Volume detail columns, VM Service/Task details (attached disks & cloud-init summary, hiding jail-only `Files` tab), and built-in console docs (`storage/volumes.md`).
 - *Tests*: unit coverage across `legion-api`, `legion-runtime`, `legion-sys`, `legion-jail`, `legion-agent`, `legion-manager`, `legion` CLI, and `legion-console`, plus isolated live FreeBSD ZFS zvol + `makefs` verification on `ryzenbsd`.
+
+## 11. Built-in GitOps reconciliation (`GitRepo`)
+
+**Today.** Workloads are applied imperatively via `legion apply`,
+`legion stack deploy` or CI pipelines holding a client certificate. There
+is no built-in reconciler watching a Git repository for declarative
+cluster state (what ArgoCD, Flux and OpenShift GitOps provide on
+Kubernetes).
+
+**Proposed.**
+- *`GitRepo` resource* (namespace- or cluster-scoped): declares `url`,
+  `ref` (branch/tag/commit), `path`, `interval`, optional `authSecret`
+  (SSH deploy key or HTTPS token), `prune: bool` and optional webhook
+  trigger secret.
+- *Leader-side reconciler*: clones/fetches shallowly, validates and runs
+  the existing server-side `diff` + `apply` engine, tracks owned objects
+  for safe pruning, and records sync status, resolved commit SHA, drift
+  diff and last error on `status`.
+- *CLI & Console*: `legion gitops sync|status|diff` and a GitOps view in
+  the web console and `legion top` showing synced/drifted state and
+  one-click manual sync.
+
+**To settle first.**
+- Namespace RBAC boundaries: a namespace-scoped `GitRepo` must never
+  create or prune cluster-scoped kinds or objects in other namespaces.
+- Pure-Rust git fetch vs shelling out to `git`, and handling secret
+  material (e.g. pairing with item 15's `age`-encrypted secrets).
+
+**Done when** pushing a commit to a Git repository reconciles Services,
+Configs and Routes automatically on the lab cluster, manual out-of-band
+edits show as drifted and self-heal on sync, and deleting a manifest
+prunes the object cleanly when `prune: true`.
+
+## 12. Weighted/canary `Route`s, path rewrites and rate limiting
+
+**Today.** `RouteSpec` routes a host and path prefix to a single
+`service` (`crates/legion-api/src/route.rs`). Canary traffic splitting,
+blue-green cutovers, prefix stripping, custom response headers and
+per-route rate limiting are not supported.
+
+**Proposed.**
+- *Weighted backends*: allow `backends: [{ service, port, weight }]`
+  alongside the existing single `service` shorthand (keeping full
+  backward compatibility), plus optional header/cookie match rules for
+  targeted canary testing.
+- *Path rewrites & headers*: `stripPrefix: bool` or `rewritePath`, plus
+  basic CORS and security response headers.
+- *Rate limiting*: per-client-IP or per-route token-bucket limits
+  enforced in the agent ingress proxy (`429 Too Many Requests` with
+  `Retry-After`).
+- *Console*: extend the Guided Route form and Route detail page with
+  weight sliders and one-click promote/abort for canary splits.
+
+**To settle first.**
+- Protocol-version gating and backward-compatible serialization so older
+  agents safely reject or ignore weighted routes during upgrades.
+- Whether weighted split state lives solely on `Route` or also integrates
+  with automated progressive rollout steps on `Service`.
+
+**Done when** a weighted `Route` splits live HTTP/HTTPS traffic across two
+Services within expected ratios, `stripPrefix` rewrites backend paths
+correctly, rate-limited clients receive `429`, and the lab covers it.
+
+## 13. Built-in cluster OCI registry
+
+**Today.** `Build` objects build OCI images on builder nodes (`legion
+local`), but sharing built images across cluster nodes still requires
+pushing to an external container registry.
+
+**Proposed.**
+- *Optional internal OCI Distribution v2 registry*: enabled via manager/cluster
+  configuration, backed by a replicated ZFS Volume or an S3 `BackupTarget`,
+  authenticated automatically with the cluster CA and namespace RBAC.
+- *Zero-config integration*: `Build` can push directly to the cluster
+  registry (`local://<ns>/<name>:<tag>`), `Service` pulls from it without
+  manual `imagePullSecrets`, and garbage collection prunes unreferenced
+  manifests/blobs.
+
+**To settle first.**
+- Storage layout and HA story (single active registry pod with replicated
+  ZFS Volume vs stateless registry replicas backed by S3 `BackupTarget`).
+- How registry TLS trusts the cluster CA across both internal nodes and
+  optional external `legion build --push` clients.
+
+**Done when** a `Build` produces an image, pushes it to the built-in
+registry and rolls out a multi-node `Service` from it with zero external
+registry dependency on the lab cluster.
+
+## 14. Workload identities (auto-rotated pod certificates and tokens)
+
+**Today.** `RoleBinding` binds human users (`cert` or `oidc:`) and OIDC
+groups only (`crates/legion-api/src/rbac.rs`). Pods have no native
+cluster-issued identity for authenticating to the Legion API, external
+OIDC verifiers or peer services over mTLS.
+
+**Proposed.**
+- *Short-lived workload certificates*: opt-in (or default) X.509 client/server
+  certificates per Service signed by the cluster CA with a
+  `spiffe://<cluster>/ns/<ns>/svc/<svc>` URI SAN, written into the pod's
+  private `tmpfs` and auto-rotated by the agent before expiry.
+- *RBAC integration*: allow `RoleBinding` to name `service:<ns>/<svc>`
+  (scoped to its namespace or explicitly granted) so automation/CI pods
+  call the Legion API without static user certificates.
+
+**To settle first.**
+- Certificate TTL, rotation margin and atomic symlink swap inside the
+  jail's `tmpfs` mount so running apps can reload cleanly.
+- Whether to also expose an OIDC discovery document / JWT issuer for
+  cloud workload identity federation.
+
+**Done when** a pod reads its auto-rotated certificate from `tmpfs`,
+authenticates to another Service with verified mTLS and accesses only the
+Legion API endpoints its `RoleBinding` allows, surviving a rotation
+without restart (lab).
+
+## 15. Auto-rollout on `Config`/`Secret` change and external secrets
+
+**Today.** Updating a `Config` or `Secret` writes the new version to the
+store, but running Services referencing it keep their old staged files or
+environment variables until manually restarted or updated. Secrets are
+also static YAML objects with no external secret-store sync.
+
+**Proposed.**
+- *Automatic rollout on change*: include a content digest of referenced
+  `Config` and `Secret` objects in the controller's pod-change check (opt-in
+  or default on `Service.spec.update.rollOnDataChange`) so updating a
+  `Config` or `Secret` triggers a normal rolling update automatically.
+- *External secret sync*: optional `Secret.spec.external` (or sync
+  source) pulling values from Vault, AWS/S3 Secrets or decrypting `age`
+  ciphertexts in GitOps repositories on the leader without storing
+  plaintext in Git.
+
+**To settle first.**
+- Default behavior on existing clusters (`rollOnDataChange` opt-in vs
+  default, ensuring cluster upgrades never spuriously roll all Services).
+- Refresh interval, failure retention (keep last good secret value when
+  an external provider is unreachable) and audit redaction.
+
+**Done when** editing a `Config` or `Secret` rolls its consuming Service
+through the normal update strategy without manual restarts, and an
+external/encrypted secret materializes cleanly on pod `tmpfs`.
+
+## 16. Request-based autoscaling and scale-to-zero
+
+**Today.** Built-in autoscaling (`Service.spec.scale`) evaluates `rctl`
+CPU and memory utilization only. Services cannot scale on HTTP traffic or
+scale down to zero replicas when idle.
+
+**Proposed.**
+- *Ingress metrics in the autoscaler*: aggregate per-Service RPS,
+  in-flight request count and p95 latency from the agents' built-in
+  `Route` proxy into the leader's autoscaler targets.
+- *Scale-to-zero (`minReplicas: 0`)*: when a Service scales to 0, the
+  `Route` proxy holds incoming HTTP requests briefly, asks the leader to
+  wake 1 replica (ZFS-cloned FreeBSD jails start in tens of milliseconds),
+  and forwards once ready.
+
+**To settle first.**
+- Wake-up coordination path (agent → leader fast path vs heartbeat lag)
+  and request queue timeout / concurrency cap while cold-starting.
+- Interaction with `maxUnavailable`, health probes and stateful Services
+  (scale-to-zero restricted to stateless Services).
+
+**Done when** a load spike against a `Route` scales replicas up on RPS
+even at low CPU, idle traffic scales the Service to 0, and the next HTTP
+request wakes a replica and succeeds transparently on the lab.
+
+## 17. Imperative one-liner CLI (`legion run` and `legion expose`)
+
+**Today.** Creating a Service or Route from the CLI requires writing a
+YAML manifest (`legion apply -f`) or a Compose file (`legion stack
+deploy`).
+
+**Proposed.**
+- *`legion run <name> --image <img[:tag]>`*: flags for `--replicas`,
+  `--port`, `--env`, `--volume`, `--route <host>`, `--acme`, `--memory`,
+  `--cpu`, `--namespace` and `--dry-run -o yaml` (printing the generated
+  declarative manifest so quick experiments graduate cleanly to Git).
+- *`legion expose <service> --host <host> [--port <p>] [--acme] [--protocol h2c]`*:
+  creates or updates a matching `Route` object.
+
+**To settle first.**
+- Keep flag surface small and aligned with Guided Deploy / Guided Route
+  fields rather than mirroring every nested YAML field.
+
+**Done when** a single `legion run` command deploys a reachable HTTPS
+Service (or emits clean YAML with `--dry-run -o yaml`), covered by CLI
+unit tests.
+
+## 18. Multiplexed Service logs and log shipping (`LogSink`)
+
+**Today.** `legion logs` fetches or follows one task's log stream at a
+time from its node, and logs live only on the node's local disk until
+rotated or the node is replaced.
+
+**Proposed.**
+- *Multiplexed Service tailing*: `legion logs -f service/<name>` (and
+  label selectors) streaming all replicas and containers concurrently with
+  colored `[task/container]` prefixes and automatic follow as rolling
+  updates replace tasks.
+- *Log shipping (`LogSink`)*: optional cluster/namespace resource
+  configuring agents to ship structured JSON task logs off-node to Loki,
+  S3 (`BackupTarget`), OpenTelemetry (OTLP/HTTP) or syslog with local
+  backpressure bounds.
+
+**To settle first.**
+- Memory and disk-buffer limits in the agent so an unreachable sink never
+  stalls jail stdout/stderr or exhausts memory.
+- Namespace scoping and secret references for sink credentials.
+
+**Done when** `legion logs -f service/<name>` streams across a live
+rolling update without dropping the new replica, and a `LogSink` delivers
+task logs to a test receiver with zero impact when the receiver is down.
+
+## 19. Multi-cluster CLI contexts, `maxReplicasPerNode`, `aarch64` and FreeBSD port
+
+**Today.** Switching between multiple clusters requires passing
+`--url`/`--cert`/`--key` or juggling environment variables; scheduling has
+no explicit `maxReplicasPerNode` cap (`docs/COMPARISON.md`); `aarch64`
+builds are not yet lab-qualified; and the FreeBSD port (`sysutils/legion`)
+is not yet submitted to the ports tree.
+
+**Proposed.**
+- *CLI contexts*: `~/.config/legion/contexts.yaml` with `legion context
+  list|use|add|rm|current` (mirroring `kubectl config use-context`).
+- *`placement.maxReplicasPerNode`*: optional integer cap per node in the
+  scheduler (`crates/legion-manager/src/controller/plan.rs`).
+- *`aarch64` qualification & FreeBSD port*: qualify `aarch64` FreeBSD
+  builds in the lab/CI, refresh `packaging/freebsd/` for `poudriere
+  testport`, and submit `sysutils/legion` to the FreeBSD ports tree.
+
+**To settle first.**
+- Context file permissions (`0600`) and precedence rules with existing
+  `LEGION_*` environment variables and CLI flags.
+
+**Done when** `legion context use` switches seamlessly between clusters,
+`maxReplicasPerNode` is enforced in planner unit/integration tests,
+`aarch64` passes qualification, and `poudriere testport` passes cleanly.

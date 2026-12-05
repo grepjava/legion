@@ -1,17 +1,23 @@
 # Legion development roadmap
 
-Updated: 16 November 2026. Baseline: v0.1.19, and the web console's work
-since ([PHASE.md](PHASE.md)). First written 8 November 2026 at 0.1.15.
+Updated: 5 December 2026. Baseline: v0.3.0 and `main` (`3a5acba`,
+[CHANGELOG.md](CHANGELOG.md), [TODO.MD](TODO.MD)). First written 8 November
+2026 at 0.1.15.
 
 This roadmap proposes future work based on a source review. It does not
 certify runtime behavior or replace the historical implementation tracker
 in [PHASE.md](PHASE.md). Priorities are recommendations, not release or
 delivery commitments.
 
-**Status:** every milestone below is done, through
-[PLAN.md](PLAN.md)'s phases 1 to 9. Each ends with what was built, in which
-release, and where its evidence is. What remains is under
-[What is left](#what-is-left).
+**Status:** P0 through P3 are done (through [PLAN.md](PLAN.md)'s phases 1
+to 9, plus [TODO.MD](TODO.MD) items 1 to 10: scheduled Volume snapshots and
+S3/SSH backups, `doctor --fix pf`, daemonless.io app catalog, web console
+and `legion top` polish, HTTP/2 & gRPC ingress with RFC 8441 WebSocket,
+retries and ACME DNS-01, ZFS `seedFromSnapshot` & PITR across PostgreSQL,
+MySQL, MariaDB and Redis, and persistent ZFS zvols + cloud-init for bhyve
+VM pods). Next-wave platform work is under [P4 — Competing with Swarm,
+OpenShift and Kubernetes](#p4--competing-with-swarm-openshift-and-kubernetes)
+and [What is left](#what-is-left).
 
 ## Direction
 
@@ -464,20 +470,100 @@ Status: measured in v0.1.19 ([docs/MEASURE.md](docs/MEASURE.md)); the
 planner and pf were made faster for what that showed. Scaling past the
 measured sizes is parked, as above.
 
+### P4 — Competing with Swarm, OpenShift and Kubernetes
+
+Scope: close the remaining application-delivery, traffic-control,
+workload-identity and day-0 ergonomics gaps against Docker Swarm,
+OpenShift and Kubernetes while keeping Legion a single FreeBSD-native
+binary (no CRDs, admission webhooks or Helm). Actionable proposals live in
+[TODO.MD](TODO.MD) items 11 to 19.
+
+#### Tier 1 — Application delivery, ingress control & workload identity
+
+- **P4.1 — Built-in GitOps reconciliation (`GitRepo`)** ([TODO.MD #11](TODO.MD#11-built-in-gitops-reconciliation-gitrepo)):
+  reconcile declarative manifests from a Git repository (branch/tag, path,
+  poll interval + webhook trigger, SSH/token Secret, optional prune) via
+  the leader's existing server-side diff/apply path, with drift status and
+  sync history in the CLI, web console and `legion top`.
+  *Starting points:* `crates/legion-api/src/dryrun.rs`,
+  `crates/legion-manager/src/api/`, `crates/legion-console/web/`.
+- **P4.2 — Weighted/canary `Route`s, path rewrites & proxy controls** ([TODO.MD #12](TODO.MD#12-weightedcanary-routes-path-rewrites-and-rate-limiting)):
+  extend `RouteSpec` with weighted multi-service backends (`backends: [{ service, port, weight }]`)
+  and optional header matching for canary and blue-green rollouts, plus
+  `stripPrefix` / path rewrites, per-route rate limiting and CORS/security
+  headers in the built-in ingress proxy.
+  *Starting points:* `crates/legion-api/src/route.rs`,
+  `crates/legion-agent/src/ingress/`, `crates/legion-console/web/src/lib/RouteForm.svelte`.
+- **P4.3 — Built-in cluster OCI registry** ([TODO.MD #13](TODO.MD#13-built-in-cluster-oci-registry)):
+  optional cluster-internal OCI registry backed by a replicated ZFS Volume
+  or S3 `BackupTarget` and authenticated via the cluster CA, completing an
+  air-gapped `Git → Build → internal registry → rolling deploy` loop
+  without external registry infrastructure.
+  *Starting points:* `crates/legion-image/src/registry.rs`,
+  `crates/legion-api/src/build.rs`, `crates/legion-manager/src/builds.rs`.
+- **P4.4 — Workload identities (auto-rotated pod certs & tokens)** ([TODO.MD #14](TODO.MD#14-workload-identities-auto-rotated-pod-certificates-and-tokens)):
+  issue short-lived, auto-rotated X.509 certificates per Service signed by
+  the cluster CA (mounted on pod `tmpfs` with `spiffe://` SANs) and allow
+  scoped `RoleBinding`s for in-cluster automation pods and zero-config
+  service-to-service mTLS.
+  *Starting points:* `crates/legion-api/src/rbac.rs`,
+  `crates/legion-manager/src/ca.rs`, `crates/legion-agent/src/files.rs`.
+
+#### Tier 2 — Developer ergonomics & Swarm-level velocity
+
+- **P4.5 — Auto-rollout on `Config`/`Secret` change & external secrets** ([TODO.MD #15](TODO.MD#15-auto-rollout-on-configsecret-change-and-external-secrets)):
+  optionally trigger a rolling update when a referenced `Config` or
+  `Secret` changes, and add optional secret sync from Vault, S3 or
+  `age`-encrypted GitOps files.
+  *Starting points:* `crates/legion-manager/src/controller/plan.rs`,
+  `crates/legion-api/src/service.rs`, `crates/legion-api/src/data.rs`.
+- **P4.6 — Request-based autoscaling & scale-to-zero** ([TODO.MD #16](TODO.MD#16-request-based-autoscaling-and-scale-to-zero)):
+  feed `Route` RPS, in-flight request counts and latency directly into the
+  autoscaler alongside `rctl` CPU/memory, and support scale-to-zero with
+  fast HTTP wake-up leveraging millisecond ZFS-cloned jail startups.
+  *Starting points:* `crates/legion-agent/src/ingress/`,
+  `crates/legion-manager/src/autoscale.rs`, `crates/legion-api/src/service.rs`.
+- **P4.7 — Imperative one-liner CLI (`legion run` / `legion expose`)** ([TODO.MD #17](TODO.MD#17-imperative-one-liner-cli-legion-run-and-legion-expose)):
+  add `legion run` and `legion expose` (with `--dry-run -o yaml` output so
+  quick deploys graduate cleanly into declarative YAML/GitOps).
+  *Starting points:* `crates/legion/src/cli.rs`, `crates/legion-api/src/service.rs`,
+  `crates/legion-api/src/route.rs`.
+
+#### Tier 3 — Day-2 operations, multi-cluster & distribution
+
+- **P4.8 — Multiplexed Service log tailing & log shipping (`LogSink`)** ([TODO.MD #18](TODO.MD#18-multiplexed-service-logs-and-log-shipping-logsink)):
+  support `legion logs -f service/<name>` across all replicas and
+  containers with colored prefixes, plus an optional `LogSink` resource
+  forwarding JSON logs to Loki, S3, OpenTelemetry or syslog.
+  *Starting points:* `crates/legion/src/cli.rs`, `crates/legion-agent/src/logs.rs`,
+  `crates/legion-console/web/`.
+- **P4.9 — Multi-cluster CLI contexts, `maxReplicasPerNode`, `aarch64` & FreeBSD port** ([TODO.MD #19](TODO.MD#19-multi-cluster-cli-contexts-maxreplicaspernode-aarch64-and-freebsd-port)):
+  add named CLI contexts (`legion context use`), `placement.maxReplicasPerNode`,
+  `aarch64` FreeBSD lab qualification, and submit/maintain the FreeBSD port
+  (`sysutils/legion`).
+  *Starting points:* `crates/legion/src/cli.rs`,
+  `crates/legion-manager/src/controller/plan.rs`, `packaging/freebsd/`.
+
+Acceptance for P4 items follows the same rule as P0–P3: settle each API
+shape in [docs/DESIGN.md](docs/DESIGN.md) before implementation, keep
+rolling-upgrade compatibility across mixed agent versions, and qualify
+live behavior on the disposable FreeBSD 15 lab (`scripts/qualify`).
+
 ## What is left
 
-- The FreeBSD port's submission, waiting on the user's Bugzilla account.
-  The port is made for v0.1.19 but has not been through
-  `poudriere testport` since v0.1.9.
-- A release of the work since v0.1.19 (PHASE.md).
+- Cut `v0.4.0` from `main` (all TODO items 1–10 and FreeBSD 15.1 lab
+  qualification complete).
+- P4 competitive platform milestones ([TODO.MD](TODO.MD) items 11–19).
+- The FreeBSD port's submission (`sysutils/legion`, `poudriere testport`).
 - Scaling past the measured sizes (P3), parked until a user needs it.
-- From the milestones: arm64 and real hardware in qualification (P0.1).
-- In the web console: pausing a task (CONSOLE.md).
+- From P0.1: `aarch64` and real hardware in qualification.
+- In the web console: pausing a task (`CONSOLE.md`).
 
 ## Documentation maintenance
 
-- Keep `docs/COMPARISON.md` to what is built (corrected 16 November
-  2026: ACME, revocation by removal, CA rotation and the P3 extensions).
+- Keep `docs/COMPARISON.md` to what is built (corrected 5 December
+  2026: HTTP/2 & gRPC backends, ACME DNS-01, ZFS replication/PITR, bhyve
+  zvols and cloud-init).
 - Keep historical phase entries clearly historical, particularly the
   former Podman runtime architecture.
 - Record evidence for completed milestones, including privileged test
