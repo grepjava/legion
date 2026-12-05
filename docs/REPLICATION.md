@@ -528,6 +528,83 @@ has shipped the spool.
   backup), refreshes replication credentials and `_legion.epoch`, and
   records `legion_restore.id` so it runs once.
 
+## Legion's MariaDB plugin (`mariadb`)
+
+A static Rust binary, shipped with Legion in
+`/usr/local/libexec/legion/replication/mariadb`. It drives the image's own
+`mariadbd`, `mariadb`, `mariadb-admin`, `mariadb-install-db`,
+`mariadb-dump`, and `mariadb-binlog` (with legacy `mysql*` fallbacks,
+resolving `mariadbd` from `PATH`, `/usr/local/libexec`, or `/usr/sbin`),
+using native MariaDB 10.11 / 11.4+ replication: `domain-server-seq` GTIDs
+(`gtid_strict_mode = ON`), built-in `AFTER_SYNC` semi-synchronous
+replication, consistent `--single-transaction --gtid` streaming seeding,
+and `mariadb-binlog` point-in-time replay.
+
+Options:
+
+| Option | Default | |
+|--------|---------|--|
+| `datadir` | `$MARIADB_DATADIR`, `$MYSQL_DATADIR`, else `/var/db/mysql/data` | The data directory |
+| `port` | 3306 | |
+| `socket` | `/tmp/mysql.sock` | Local Unix socket for the plugin's own queries |
+| `adminUser` | `root` | Local administrative user used over the socket |
+| `adminPasswordFile` | | Optional Secret for `adminUser` (also creates `'adminUser'@'%'` when `allowClients` is true) |
+| `replicationUser` | `replicator` | Created with `REPLICATION SLAVE`, `REPLICATION CLIENT`, `RELOAD`, `SELECT`, `SHOW VIEW`, `TRIGGER`, `EVENT`, and `LOCK TABLES` |
+| `replicationPasswordFile` | required | A Secret mounted in the pod |
+| `binlogExpireSeconds` | `259200` | Binary log retention (3 days) so stopped replicas rejoin via GTID without recloning |
+| `maxBinlogSize` | `64M` | Maximum binary log file size before rotation |
+| `semiSyncTimeoutMs` | `10000000` | Semi-synchronous acknowledgement timeout while synchronous replicas are active |
+| `initArgs` | `[]` | Added to `mariadb-install-db` |
+| `allowClients` | `true` | Grant remote `'adminUser'@'%'` access when `adminPasswordFile` is set |
+
+- **`prepare`, primary:** runs `mariadb-install-db
+  --auth-root-authentication-method=normal --skip-test-db` when empty,
+  bootstraps replication/admin accounts (`sql_log_bin = 0`) and `_legion`
+  (`cluster`, `epoch`, `probe`) on an ephemeral local `mariadbd`, and writes
+  `legion-replication.cnf` (included from `<datadir>/my.cnf`) with
+  `gtid-strict-mode = ON`, `binlog-format = ROW`, `log-slave-updates = ON`,
+  `sync-binlog = 1`, `innodb-flush-log-at-trx-commit = 1`,
+  `relay-log-recovery = ON`, `skip-slave-start = ON`, and unique
+  `server-id = ordinal + 1`.
+- **`prepare`, replica:**
+  - With an empty directory, initializes via `mariadb-install-db` and
+    streams a consistent snapshot of all non-system databases (including
+    `_legion`) via `mariadb-dump --single-transaction --master-data=1
+    --gtid` piped directly into an ephemeral local `mariadbd` with
+    `sql_log_bin = 0`, capturing `gtid_slave_pos`.
+  - With existing data, scans local MariaDB binary and relay logs offline
+    (`GTID_LIST_EVENT` 163 and `GTID_EVENT` 162) and compares against the
+    primary's `gtid_binlog_state`, oldest binlog `Gtid_list` (purged), and
+    `_legion.cluster`. Errant GTIDs, purged history, or cluster mismatch
+    return `diverged`; otherwise the replica rejoins cleanly.
+  - While waiting (`retry`) with `mariadbd` stopped, reports its offline
+    floor position (`term` from `legion-epoch`, `offset` from scanned GTID
+    sequence numbers).
+- **`status`:** queries `@@global.read_only`, `@@global.gtid_current_pos`,
+  `_legion.epoch`, `information_schema.GLOBAL_STATUS`
+  (`Rpl_semi_sync_slave_status`), and `SHOW SLAVE STATUS`. On replicas,
+  `position` unions `gtid_current_pos` with `Gtid_IO_Pos` so received but
+  unapplied relay-log transactions count (`replica <= primary`).
+- **`promote`:** stops the IO thread, drains `Gtid_IO_Pos` via
+  `MASTER_GTID_WAIT(..., 45)` (`retry` on timeout), runs `STOP SLAVE; RESET
+  SLAVE ALL;`, clears `rpl_semi_sync_slave_enabled` and `read_only`, records
+  the new epoch in `_legion.epoch`, and applies primary settings.
+- **`configure`:**
+  - On the primary, updates `binlog_expire_logs_seconds`, ensures
+    `_legion.epoch`, and enables or disables built-in `AFTER_SYNC`
+    semi-synchronous replication (`rpl_semi_sync_master_enabled`; MariaDB
+    native semi-sync supports `synchronous: 1`).
+  - On a replica, advances `gtid_slave_pos = @@global.gtid_current_pos` if
+    returning from a prior primary role, then runs `CHANGE MASTER TO ...
+    MASTER_USE_GTID = slave_pos` and `START SLAVE` without disrupting an
+    already-streaming channel (bouncing `IO_THREAD` only to toggle
+    semi-sync). A member still running with `read_only = OFF` when another
+    leads answers `restart`.
+- **`archive` & `restore`:** archives closed binary logs from
+  `legion-bin.index` into `<datadir>/legion_binlog`, and replays archived
+  logs up to `restore.to` (UTC) via `mariadb-binlog` piped into an
+  ephemeral local `mariadbd`.
+
 ## Legion's Redis / Valkey plugin (`redis`)
 
 A static Rust binary, shipped with Legion in

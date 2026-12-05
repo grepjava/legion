@@ -1865,6 +1865,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "legion-mariadb"
+version = "0.3.0"
+dependencies = [
+ "legion-api",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "legion-mysql"
 version = "0.3.0"
 dependencies = [

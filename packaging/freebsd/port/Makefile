@@ -19,7 +19,7 @@ USES=		cargo
 USE_GITHUB=	yes
 GH_ACCOUNT=	grepjava
 
-CARGO_INSTALL_PATH=	crates/legion crates/legion-pg crates/legion-mysql crates/legion-redis
+CARGO_INSTALL_PATH=	crates/legion crates/legion-pg crates/legion-mysql crates/legion-mariadb crates/legion-redis
 
 PORTDOCS=	CLI.md DESIGN.md README.md REPLICATION.md
 
@@ -47,6 +47,9 @@ post-install:
 	${MV} ${STAGEDIR}${PREFIX}/bin/legion-replication-mysql \
 		${STAGEDIR}${PREFIX}/libexec/legion/replication/mysql
 	${STRIP_CMD} ${STAGEDIR}${PREFIX}/libexec/legion/replication/mysql
+	${MV} ${STAGEDIR}${PREFIX}/bin/legion-replication-mariadb \
+		${STAGEDIR}${PREFIX}/libexec/legion/replication/mariadb
+	${STRIP_CMD} ${STAGEDIR}${PREFIX}/libexec/legion/replication/mariadb
 	${MV} ${STAGEDIR}${PREFIX}/bin/legion-replication-redis \
 		${STAGEDIR}${PREFIX}/libexec/legion/replication/redis
 	${STRIP_CMD} ${STAGEDIR}${PREFIX}/libexec/legion/replication/redis

@@ -1,0 +1,17 @@
+# MariaDB 11.4 LTS from FreeBSD's packages, on Legion's native base: the
+# server and its tools (`mariadbd`, `mariadb`, `mariadb-admin`,
+# `mariadb-install-db`, `mariadb-dump`, `mariadb-binlog`), with built-in
+# `AFTER_SYNC` semi-synchronous replication and MariaDB GTID support.
+#
+#   legion build -t examples/base:15.1 examples/base
+#   legion build -t examples/mariadb:11.4 examples/mariadb
+ARG BASE=localhost/examples/base:15.1
+FROM ${BASE}
+RUN env ASSUME_ALWAYS_YES=yes pkg install -y mariadb114-server >/dev/null \
+ && pkg clean -ay >/dev/null && rm -rf /var/db/pkg/repos /var/cache/pkg/* \
+ && /usr/local/libexec/mariadbd --version
+COPY start.sh /usr/local/libexec/legion-mariadb
+USER mysql
+ENV MARIADB_DATADIR=/var/db/mysql/data
+EXPOSE 3306
+CMD ["/bin/sh", "/usr/local/libexec/legion-mariadb"]
