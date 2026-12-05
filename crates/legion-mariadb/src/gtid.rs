@@ -173,6 +173,14 @@ impl GtidState {
         errant
     }
 
+    /// True if `g` is already covered by this state (a transaction with
+    /// `seq_no <=` the highest recorded `seq_no` in `g.domain_id`).
+    pub fn covers(&self, g: Gtid) -> bool {
+        self.entries
+            .iter()
+            .any(|(&(d, _), &seq)| d == g.domain_id && seq >= g.seq_no)
+    }
+
     /// Returns any domains where the primary already purged transactions
     /// (`primary_purged`) past this replica's local position.
     pub fn missing_purged(&self, primary_purged: &GtidState) -> Vec<Gtid> {

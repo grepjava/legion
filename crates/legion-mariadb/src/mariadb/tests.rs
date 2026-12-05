@@ -41,6 +41,7 @@ struct FakeHost {
     pipes: VecDeque<R<Output>>,
     recorded_runs: Vec<RecordedRun>,
     recorded_pipes: Vec<(String, Vec<String>, String, Vec<String>)>,
+    recorded_pipe_skips: Vec<GtidState>,
     spawns: Vec<(String, Vec<String>)>,
     env: BTreeMap<String, String>,
 }
@@ -52,6 +53,7 @@ impl FakeHost {
             pipes: VecDeque::new(),
             recorded_runs: Vec::new(),
             recorded_pipes: Vec::new(),
+            recorded_pipe_skips: Vec::new(),
             spawns: Vec::new(),
             env: BTreeMap::new(),
         }
@@ -123,6 +125,17 @@ impl Host for FakeHost {
             .unwrap_or_else(|| Err(Fail::new("unexpected run_pipe in test")))
     }
 
+    fn run_pipe_filtered(
+        &mut self,
+        left: (&str, &[String], &[(&str, String)]),
+        right: (&str, &[String], &[(&str, String)]),
+        skip_gtids: &GtidState,
+        deadline: i64,
+    ) -> R<Output> {
+        self.recorded_pipe_skips.push(skip_gtids.clone());
+        self.run_pipe(left, right, deadline)
+    }
+
     fn env(&self, key: &str) -> Option<String> {
         self.env.get(key).cloned()
     }
@@ -162,6 +175,7 @@ fn base_req(operation: &str, me: u32, primary: Option<u32>, dir: &Path, pw: &Pat
         options,
         role: None,
         reclone: false,
+        seeded: false,
         probe: None,
         archive: false,
         restore: None,
@@ -295,7 +309,7 @@ fn describe_reports_mariadb_capabilities() {
     assert!(d.capabilities.archive);
     assert!(d.capabilities.restore);
     assert!(!d.capabilities.rewind);
-    assert!(!d.capabilities.seed_from_snapshot);
+    assert!(d.capabilities.seed_from_snapshot);
 }
 
 #[test]
@@ -621,22 +635,30 @@ fn probe_write_read_and_restore_replay() {
         log: log_dir.display().to_string(),
         to: Some("2026-12-05T07:00:00Z".into()),
     });
-    // ping, reset slave, pipe(mariadb-binlog | mariadb), finalize sql, shutdown
+    // ping, reset slave, SELECT @@global.gtid_current_pos, pipe(mariadb-binlog | mariadb), finalize sql, shutdown
     h.push_ok("mysqld is alive");
     h.push_ok("");
+    h.push_ok("0-1-10\n");
     h.push_pipe_ok();
     h.push_ok("");
     h.push_ok("");
 
     let out = run_op(&req_res, &mut h).unwrap();
     assert_eq!(out["action"], "restored");
-    assert_eq!(h.recorded_pipes.last().unwrap().0, "mariadb-binlog");
+    let pipe = h.recorded_pipes.last().unwrap();
+    assert_eq!(pipe.0, "mariadb-binlog");
+    assert!(pipe.1.contains(&"--no-defaults".to_owned()));
     assert!(
-        h.recorded_pipes
-            .last()
-            .unwrap()
-            .1
+        pipe.1
             .contains(&"--stop-datetime=2026-12-05 07:00:00".to_owned())
+    );
+    assert!(
+        pipe.3
+            .contains(&"--init-command=SET SESSION time_zone = '+00:00'".to_owned())
+    );
+    assert_eq!(
+        h.recorded_pipe_skips.last().unwrap().position_string(),
+        "0-1-10"
     );
     assert_eq!(
         std::fs::read_to_string(data.join(RESTORE_ID))
@@ -644,4 +666,151 @@ fn probe_write_read_and_restore_replay() {
             .trim(),
         "maria@2026-12-05T07:00:00Z"
     );
+}
+
+#[test]
+fn mariadb_time_and_filter_binlog_gtids_skip_overlapping_backup_transactions() {
+    assert_eq!(
+        mariadb_time("2026-12-05T07:00:00.250Z"),
+        "2026-12-05 07:00:00"
+    );
+    assert_eq!(mariadb_time("2026-12-05T07:00:00Z"), "2026-12-05 07:00:00");
+
+    let stream = "/*!50530 SET @@SESSION.PSEUDO_SLAVE_MODE=1*/;
+DELIMITER /*!*/;
+# at 4
+#261205 07:00:00 server id 1  end_log_pos 256 CRC32 0x11111111 	Start: binlog v 4, server v 11.4.3-MariaDB
+BINLOG '
+FORMAT_DESC_FILE_1
+'/*!*/;
+# at 256
+#261205 07:00:00 server id 1  end_log_pos 299 CRC32 0x22222222 	Gtid list [0-1-4]
+# at 299
+#261205 07:00:01 server id 1  end_log_pos 341 CRC32 0x33333333 	GTID 0-1-5 trans
+/*!100002 SET @@session.gtid_seq_no=5*//*!*/;
+START TRANSACTION
+/*!*/;
+INSERT INTO t VALUES (5);
+COMMIT/*!*/;
+# at 400
+#261205 07:00:02 server id 1  end_log_pos 442 CRC32 0x44444444 	GTID 0-1-10 ddl
+CREATE TABLE dup_in_backup (id INT);
+# at 500
+#261205 07:00:03 server id 1  end_log_pos 544 CRC32 0x55555555 	Rotate to legion-bin.000002  pos: 4
+# at 4
+#261205 07:00:03 server id 1  end_log_pos 256 CRC32 0x66666666 	Start: binlog v 4, server v 11.4.3-MariaDB
+BINLOG '
+FORMAT_DESC_FILE_2
+'/*!*/;
+# at 256
+#261205 07:00:04 server id 1  end_log_pos 300 CRC32 0x77777777 	GTID 0-1-10 trans
+INSERT INTO t VALUES (10);
+COMMIT/*!*/;
+# at 300
+#261205 07:00:05 server id 1  end_log_pos 344 CRC32 0x88888888 	GTID 0-1-11 trans
+/*!100002 SET @@session.gtid_seq_no=11*//*!*/;
+INSERT INTO t VALUES (11);
+COMMIT/*!*/;
+# at 344
+#261205 07:00:06 server id 2  end_log_pos 388 CRC32 0x99999999 	GTID 0-2-12 trans
+/*!100002 SET @@session.gtid_seq_no=12*//*!*/;
+INSERT INTO t VALUES (12);
+COMMIT/*!*/;
+DELIMITER ;
+# End of log file
+/*!50530 SET @@SESSION.PSEUDO_SLAVE_MODE=0*/;
+";
+
+    let already = GtidState::parse("0-1-10").unwrap();
+    let mut out = Vec::new();
+    let skipped = filter_binlog_gtids(stream.as_bytes(), &mut out, &already).unwrap();
+    let filtered = String::from_utf8(out).unwrap();
+    assert_eq!(skipped, 3);
+    assert!(filtered.contains("FORMAT_DESC_FILE_1"));
+    assert!(filtered.contains("FORMAT_DESC_FILE_2"));
+    assert!(!filtered.contains("VALUES (5)"));
+    assert!(!filtered.contains("dup_in_backup"));
+    assert!(!filtered.contains("VALUES (10)"));
+    assert!(filtered.contains("VALUES (11)"));
+    assert!(filtered.contains("VALUES (12)"));
+    assert!(filtered.contains("PSEUDO_SLAVE_MODE=0"));
+}
+
+#[test]
+fn seeded_replica_recovers_sets_gtid_slave_pos_and_is_idempotent() {
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    seed_db_markers(&data);
+    let pw = dir.path().join("repl.pw");
+    std::fs::write(&pw, "repl-secret\n").unwrap();
+
+    // Donor runtime leftovers that must be stripped before recovery.
+    std::fs::write(data.join("mariadbd.pid"), "123\n").unwrap();
+    std::fs::write(data.join("mysql.sock"), "").unwrap();
+    std::fs::write(data.join("master.info"), "donor").unwrap();
+    std::fs::write(data.join("relay-log.info"), "donor").unwrap();
+    std::fs::write(data.join(RELAY_LOG_INDEX), "./legion-relay-bin.000001\n").unwrap();
+    std::fs::write(data.join(format!("{RELAY_LOG_BASE}.000001")), b"relay").unwrap();
+    std::fs::create_dir_all(spool_dir(&data)).unwrap();
+    std::fs::write(
+        spool_dir(&data).join("00000001-s1-legion-bin.000001"),
+        b"bin",
+    )
+    .unwrap();
+    std::fs::write(data.join(SEEDED_MARKER), "maria-0\n").unwrap();
+
+    let mut req = base_req("prepare", 1, Some(0), &data, &pw);
+    req.role = Some(Role::Replica);
+    req.seeded = true;
+
+    let mut h = FakeHost::new();
+    // query_primary_identity: scalar row, SHOW BINARY LOGS, SHOW DATABASES
+    h.push_ok("0-1-50\t0-1-50\tcluster-m\t1\n");
+    h.push_ok("");
+    h.push_ok("_legion\napp\n");
+    // finalize_seeded_replica ephemeral: ping, RESET SLAVE ALL, SELECT gtid_current_pos, SET GLOBAL gtid_slave_pos, shutdown
+    h.push_ok("mysqld is alive");
+    h.push_ok("");
+    h.push_ok("0-1-42\n");
+    h.push_ok("");
+    h.push_ok("");
+
+    let out = run_op(&req, &mut h).unwrap();
+    assert_eq!(out["action"], "seeded");
+    assert!(
+        h.recorded_pipes.is_empty(),
+        "seeded replica must not run mariadb-dump"
+    );
+    assert!(h.recorded_runs.iter().any(|r| {
+        r.args
+            .iter()
+            .any(|a| a.contains("SET GLOBAL gtid_slave_pos = '0-1-42'"))
+    }));
+    assert!(!data.join("mariadbd.pid").exists());
+    assert!(!data.join("master.info").exists());
+    assert!(!data.join(RELAY_LOG_INDEX).exists());
+    assert!(!spool_dir(&data).exists());
+    assert_eq!(
+        std::fs::read_to_string(data.join(CLONED_GTID))
+            .unwrap()
+            .trim(),
+        "0-1-42"
+    );
+    assert_eq!(
+        std::fs::read_to_string(data.join(SEEDED_MARKER))
+            .unwrap()
+            .trim(),
+        "maria-1"
+    );
+    assert!(data.join(REPLICA_SIGNAL).exists());
+
+    // Idempotent second prepare for maria-1 skips ephemeral recovery.
+    let mut h2 = FakeHost::new();
+    h2.push_ok("0-1-50\t0-1-50\tcluster-m\t1\n");
+    h2.push_ok("");
+    h2.push_ok("_legion\napp\n");
+    let out2 = run_op(&req, &mut h2).unwrap();
+    assert_eq!(out2["action"], "none");
+    assert!(h2.spawns.is_empty());
 }

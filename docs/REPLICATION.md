@@ -112,7 +112,12 @@ Every request has these fields. Operations add their own.
 - `role` (`prepare` only) is the role to start in. `reclone` (`prepare`
   of a replica only) is true when the member answered `diverged` before
   and the Service allows it to be copied anew: discard the data and copy
-  the primary's.
+  the primary's. `seeded` (`prepare` of a replica only, capability
+  `seedFromSnapshot`) is true when Legion populated the member's data
+  Volume from a ZFS snapshot of another healthy member before starting
+  the task: skip a full network copy, clear any donor-specific runtime
+  or identity files, crash-recover if needed, and follow
+  `topology.primary` from the snapshot's position.
 - `archive` (capability `archive`) is true when the Service archives
   its log (`replication.archive`): the plugin keeps each finished piece of
   the database's log in a spool directory and says where in `status`
@@ -141,7 +146,7 @@ Called once per plugin and image, before anything else.
     "synchronous": true,
     "readableReplicas": true,
     "rewind": true,
-    "seedFromSnapshot": false,
+    "seedFromSnapshot": true,
     "probe": true,
     "archive": true,
     "restore": true
@@ -183,8 +188,8 @@ It makes the data directory ready to start in that role:
   database (a different system identifier) is `diverged`.
 
 A replica's `prepare` may need the primary running. If it is not, the
-code is `retry`. Response: `{}`, or `{"action": "cloned" | "rewound" |
-"none"}` for the record.
+code is `retry`. Response: `{}`, or `{"action": "cloned" | "seeded" |
+"rewound" | "none"}` for the record.
 
 Waiting (`retry`), it should say how far its data goes, read from its
 files with the database stopped, next to the error:
@@ -377,6 +382,12 @@ member's next restart (`legion restart`).
   from the pod network, and creates the replication role in single-user
   mode (`postgres --single`), since nothing is running yet.
 - **`prepare`, replica:**
+  - When `seeded` is true (ZFS snapshot seed), it removes donor runtime
+    files (`postmaster.pid`, `recovery.signal`, donor `pg_replslot/*`,
+    and donor `legion_wal/*`), skips `pg_basebackup`, writes
+    `standby.signal` and `primary_conninfo` so PostgreSQL recovers as a
+    standby and catches up over WAL streaming, and returns
+    `action: "seeded"`.
   - With an empty directory, `pg_basebackup -X stream` from the primary,
     using this member's slot.
   - With existing data, it compares system identifiers
@@ -477,6 +488,13 @@ has shipped the spool.
   primary keeps `legion-replica.signal` and starts `read-only` /
   `super-read-only` until Legion calls `promote`.
 - **`prepare`, replica:**
+  - When `seeded` is true (ZFS snapshot seed), it removes donor
+    `auto.cnf` (so this replica generates its own `server_uuid`) and
+    stale runtime/relay/spool files, runs an ephemeral local `mysqld`
+    with `--relay-log-recovery=ON` to crash-recover InnoDB and clear any
+    copied replica metadata (`STOP REPLICA; RESET REPLICA ALL`), records
+    the recovered `gtid_executed`, stamps `legion-seeded-for` with the
+    member name so retries are idempotent, and returns `action: "seeded"`.
   - With an empty directory, queries the primary for its cluster identity
     and GTID sets, then starts an ephemeral local `mysqld` with
     `mysql_clone.so` and runs `CLONE INSTANCE FROM ... DATA DIRECTORY = ...`,
@@ -567,6 +585,12 @@ Options:
   `relay-log-recovery = ON`, `skip-slave-start = ON`, and unique
   `server-id = ordinal + 1`.
 - **`prepare`, replica:**
+  - When `seeded` is true (ZFS snapshot seed), it clears stale runtime,
+    relay, and spool files, runs an ephemeral local `mariadbd` to
+    crash-recover InnoDB, clears any donor slave metadata
+    (`RESET SLAVE ALL`), sets `gtid_slave_pos = @@global.gtid_current_pos`,
+    stamps `legion-seeded-for` with the member name for idempotency, and
+    returns `action: "seeded"`.
   - With an empty directory, initializes via `mariadb-install-db` and
     streams a consistent snapshot of all non-system databases (including
     `_legion`) via `mariadb-dump --single-transaction --master-data=1
@@ -601,9 +625,13 @@ Options:
     semi-sync). A member still running with `read_only = OFF` when another
     leads answers `restart`.
 - **`archive` & `restore`:** archives closed binary logs from
-  `legion-bin.index` into `<datadir>/legion_binlog`, and replays archived
-  logs up to `restore.to` (UTC) via `mariadb-binlog` piped into an
-  ephemeral local `mariadbd`.
+  `legion-bin.index` into `<datadir>/legion_binlog`. During `restore`,
+  replays archived logs up to `restore.to` (UTC, with `TZ=UTC`,
+  `--no-defaults`, and `SET SESSION time_zone = '+00:00'`) via
+  `mariadb-binlog` streamed through an in-process GTID filter that skips
+  transactions already covered by `@@global.gtid_current_pos` (required
+  under `gtid_strict_mode = ON`) before piping into an ephemeral local
+  `mariadbd`.
 
 ## Legion's Redis / Valkey plugin (`redis`)
 
@@ -671,6 +699,42 @@ Options:
   `SET` and `WAIT <count> <timeout_ms>` on the same connection so the marker
   is confirmed replicated before `probe` returns.
 
+## Seeding replicas from ZFS snapshots (`seedFromSnapshot`)
+
+When a plugin declares `capabilities.seedFromSnapshot: true` (`postgres`,
+`mysql`, and `mariadb` all do; `redis` does not) and the Service's data
+claim is backed by ZFS Volumes, Legion seeds newly added replicas from a
+ZFS snapshot instead of streaming a full database copy over the database
+protocol:
+
+1. While a replica slot has no data Volume yet and a healthy member is
+   running, the planner holds back creating an empty claim Volume and
+   Task for that slot.
+2. The leader chooses a donor member — preferring a healthy streaming
+   replica so the primary stays untouched, falling back to the primary
+   when none is available — and picks an eligible target node for the new
+   replica.
+3. The donor node takes a temporary crash-consistent ZFS snapshot
+   (`@legion-seed-<target-volume>`) and streams it directly to the target
+   node using resumable `zfs send | recv` (`SeedSend` / `SeedReceive`).
+   Temporary snapshots are removed on both nodes immediately after the
+   transfer (and on failure).
+4. Legion registers the target Volume on the destination node, marks the
+   member `seeded` in `status.seeding`, and creates its Task with
+   `seeded: true`. The plugin's `prepare` fixes up per-member identity
+   and crash-recovers if needed, and the replica catches up via WAL or
+   binlog streaming. Once the replica reports healthy and streaming, its
+   `status.seeding` entry is pruned.
+
+By default (`replication.seedFromSnapshot` unset), snapshot seeding
+engages automatically whenever the plugin advertises
+`seedFromSnapshot: true` and a healthy donor already exists. Set
+`replication.seedFromSnapshot: false` to always use native database
+cloning, or `true` to hold replica slots even during initial cluster
+formation until the primary is ready to seed them. If ZFS is unavailable
+or snapshot transfer fails three times, the member automatically falls
+back to native cloning (`phase: fallback`).
+
 ## Restoring to a point in time
 
 With a Service's log archived (`replication.archive`) and its members'
@@ -711,5 +775,4 @@ again, after a backoff, and said there.
 The original goes on as it was; the restored database has a history of
 its own from `to` on, and with `archive` its log goes under its own name.
 
-Not in v1: seeding a replica from a ZFS snapshot (`seedFromSnapshot`);
-cascading replicas; logical replication.
+Not in v1: cascading replicas; logical replication.

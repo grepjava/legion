@@ -50,6 +50,10 @@ pub const RELAY_LOG_INDEX: &str = "legion-relay-bin.index";
 const CLONE_INIT_DIR: &str = "legion_clone_init";
 const CLONE_DATA_DIR: &str = "legion_clone_data";
 const CLONING_MARKER: &str = ".legion_cloning";
+/// Member name whose ZFS snapshot seed has already been finalized on this
+/// data directory (so retries are idempotent while replica-to-replica
+/// snapshots still run fresh identity fixup for the new member).
+pub const SEEDED_MARKER: &str = "legion-seeded";
 /// Spool directory in the data directory where closed binary logs are
 /// hard-linked for Legion's archiver (`replication.archive`).
 pub const SPOOL: &str = "legion_binlog";
@@ -1073,7 +1077,7 @@ pub fn describe() -> Describe {
             synchronous: true,
             readable_replicas: true,
             rewind: false,
-            seed_from_snapshot: false,
+            seed_from_snapshot: true,
             probe: true,
             archive: true,
             restore: true,
@@ -1221,6 +1225,37 @@ impl<H: Host> Mysql<'_, H> {
         std::fs::read_to_string(self.data.join(RESTORE_ID))
             .ok()
             .map(|s| s.trim().to_owned())
+    }
+
+    fn seeded_for(&self) -> Option<String> {
+        std::fs::read_to_string(self.data.join(SEEDED_MARKER))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+
+    fn clean_stale_runtime_files(&self, clear_spool: bool) {
+        let _ = std::fs::remove_dir_all(self.data.join(CLONE_INIT_DIR));
+        let _ = std::fs::remove_dir_all(self.data.join(CLONE_DATA_DIR));
+        let _ = std::fs::remove_file(self.data.join(CLONING_MARKER));
+        let _ = std::fs::remove_file(self.data.join(REPL_SOURCE_FINGERPRINT));
+        let _ = std::fs::remove_file(self.data.join(REPL_USER_FINGERPRINT));
+        let _ = std::fs::remove_file(self.data.join(RELAY_LOG_INDEX));
+        if clear_spool {
+            let _ = std::fs::remove_dir_all(spool_dir(&self.data));
+        }
+        if let Ok(entries) = std::fs::read_dir(&self.data) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let stale = name.ends_with(".pid")
+                    || name.ends_with(".sock")
+                    || name.ends_with(".sock.lock")
+                    || name.starts_with(&format!("{RELAY_LOG_BASE}."));
+                if stale {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
     }
 
     fn stored_epoch(&self) -> u64 {
@@ -1713,6 +1748,7 @@ impl<H: Host> Mysql<'_, H> {
         // and starts as a primary even if the backup came from a replica.
         let _ = std::fs::remove_file(self.data.join("auto.cnf"));
         let _ = std::fs::remove_file(self.data.join(REPLICA_SIGNAL));
+        self.clean_stale_runtime_files(false);
         self.configure_files(false)?;
 
         let sock = self.data.join(".legion_restore.sock");
@@ -1827,6 +1863,93 @@ impl<H: Host> Mysql<'_, H> {
         self.write(RESTORE_ID, &format!("{}\n", r.id), false)?;
         self.record_epoch(self.req.epoch);
         Ok(true)
+    }
+
+    /// Finalizes a replica data directory seeded from a crash-consistent ZFS
+    /// snapshot of a healthy donor: removes `auto.cnf` so this member generates
+    /// a fresh `server_uuid`, clears stale runtime/relay files, runs ephemeral
+    /// `mysqld` for InnoDB recovery + `RESET REPLICA ALL`, records recovered
+    /// `gtid_executed`, and stamps `SEEDED_MARKER` for this member.
+    fn finalize_seeded_replica(&mut self, primary_id: &PrimaryIdentity) -> R<GtidSet> {
+        let _ = std::fs::remove_file(self.data.join("auto.cnf"));
+        let _ = std::fs::remove_file(self.data.join(REPLICA_SIGNAL));
+        let _ = std::fs::remove_file(self.data.join(CLONED_GTID));
+        let _ = std::fs::remove_file(self.data.join(RESTORE_ID));
+        self.clean_stale_runtime_files(true);
+        self.configure_files(true)?;
+
+        let sock = self.data.join(".legion_seed.sock");
+        let pid = self.data.join(".legion_seed.pid");
+        let seed_cnf = self.data.join(".legion_seed_client.cnf");
+        let admin_pw = self.admin_password()?;
+        self.write(
+            ".legion_seed_client.cnf",
+            &client_cnf(
+                &self.o.admin_user,
+                admin_pw.as_deref(),
+                Some(&sock.display().to_string()),
+            ),
+            true,
+        )?;
+
+        let spawn_args = vec![
+            format!("--defaults-file={}", self.data.join("my.cnf").display()),
+            "--skip-networking".into(),
+            "--mysqlx=0".into(),
+            format!("--socket={}", sock.display()),
+            format!("--pid-file={}", pid.display()),
+            "--read-only=OFF".into(),
+            "--super-read-only=OFF".into(),
+            "--skip-replica-start=ON".into(),
+            "--relay-log-recovery=ON".into(),
+            "--event-scheduler=OFF".into(),
+        ];
+        let mut child = self.h.spawn("mysqld", &spawn_args, &[])?;
+
+        let recovered = (|| -> R<GtidSet> {
+            self.wait_ephemeral(&mut child, &seed_cnf)?;
+            let reset_args = vec![
+                format!("--defaults-file={}", seed_cnf.display()),
+                "--protocol=SOCKET".into(),
+                "-e".into(),
+                "STOP REPLICA; RESET REPLICA ALL;".into(),
+            ];
+            let _ = self.run("mysql", &reset_args, &[], None)?;
+
+            let gtid_args = vec![
+                format!("--defaults-file={}", seed_cnf.display()),
+                "--protocol=SOCKET".into(),
+                "-N".into(),
+                "-B".into(),
+                "-e".into(),
+                "SELECT REPLACE(REPLACE(@@global.gtid_executed, '\n', ''), '\r', '')".into(),
+            ];
+            let out = self.run("mysql", &gtid_args, &[], None)?;
+            if !out.ok {
+                return Err(Fail::new(format!(
+                    "reading recovered gtid_executed after snapshot seed: {}",
+                    tail(&out.stderr)
+                )));
+            }
+            GtidSet::parse(out.stdout.trim())
+                .map_err(|e| Fail::new(format!("recovered gtid_executed: {e}")))
+        })();
+
+        self.stop_ephemeral(&mut child, &seed_cnf);
+        let _ = std::fs::remove_file(&seed_cnf);
+        let _ = std::fs::remove_file(&sock);
+        let _ = std::fs::remove_file(&pid);
+
+        let gtids = recovered?;
+        if !gtids.is_empty() {
+            self.write(CLONED_GTID, &format!("{gtids}\n"), false)?;
+        }
+        if !primary_id.cluster_id.is_empty() {
+            self.write(CLUSTER_ID, &format!("{}\n", primary_id.cluster_id), false)?;
+        }
+        self.record_epoch(primary_id.epoch.max(self.req.epoch));
+        self.write(SEEDED_MARKER, &format!("{}\n", self.req.me.member), false)?;
+        Ok(gtids)
     }
 
     fn prepare(&mut self) -> R<Value> {
@@ -1952,6 +2075,13 @@ impl<H: Host> Mysql<'_, H> {
                 ));
             }
             let primary_id = self.identify_primary(&p)?;
+            let needs_seed_fixup = self.req.seeded
+                && self.seeded_for().as_deref() != Some(self.req.me.member.as_str());
+            let seeded_gtids = if needs_seed_fixup {
+                Some(self.finalize_seeded_replica(&primary_id)?)
+            } else {
+                None
+            };
             if let Some(local_cluster) = self.stored_cluster_id()
                 && !primary_id.cluster_id.is_empty()
                 && local_cluster != primary_id.cluster_id
@@ -1964,7 +2094,10 @@ impl<H: Host> Mysql<'_, H> {
                     ),
                 ));
             }
-            let local_gtids = self.offline_gtids(false)?;
+            let local_gtids = match seeded_gtids {
+                Some(s) => s,
+                None => self.offline_gtids(false)?,
+            };
             let errant = local_gtids.subtract(&primary_id.gtid_executed);
             if !errant.is_empty() {
                 return Err(Fail::code(
@@ -1988,7 +2121,7 @@ impl<H: Host> Mysql<'_, H> {
             if !primary_id.cluster_id.is_empty() && self.stored_cluster_id().is_none() {
                 let _ = self.write(CLUSTER_ID, &format!("{}\n", primary_id.cluster_id), false);
             }
-            "none"
+            if needs_seed_fixup { "seeded" } else { "none" }
         };
 
         self.write(REPLICA_SIGNAL, "", false)?;

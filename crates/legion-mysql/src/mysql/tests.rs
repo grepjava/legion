@@ -238,6 +238,7 @@ fn request(s: &Setup, me: u32, primary: Option<u32>, role: Option<Role>) -> Stri
         options,
         role,
         reclone: false,
+        seeded: false,
         probe: None,
         archive: false,
         restore: None,
@@ -304,6 +305,7 @@ fn describe_advertises_mysql_spi_1_and_capabilities() {
     assert_eq!(v["capabilities"]["synchronous"], true);
     assert_eq!(v["capabilities"]["readableReplicas"], true);
     assert_eq!(v["capabilities"]["rewind"], false);
+    assert_eq!(v["capabilities"]["seedFromSnapshot"], true);
     assert_eq!(v["capabilities"]["probe"], true);
     assert_eq!(v["capabilities"]["archive"], true);
     assert_eq!(v["capabilities"]["restore"], true);
@@ -1240,5 +1242,109 @@ fn resolve_program_checks_path_and_falls_back_to_extra_locations() {
             &[extra_mysqld.as_path()]
         ),
         PathBuf::from("/custom/mysqld")
+    );
+}
+
+#[test]
+fn seeded_replica_recovers_drops_donor_uuid_and_is_idempotent() {
+    let s = setup();
+    if !usable(&s) {
+        return;
+    }
+    make_db(&s.data);
+    std::fs::write(
+        s.data.join("auto.cnf"),
+        format!("[auto]\nserver-uuid={UUID_0}\n"),
+    )
+    .unwrap();
+    std::fs::write(s.data.join("mysqld.pid"), "999\n").unwrap();
+    std::fs::write(s.data.join("mysql.sock"), "").unwrap();
+    std::fs::write(s.data.join(format!("{RELAY_LOG_BASE}.000001")), b"relay").unwrap();
+    std::fs::write(s.data.join(RELAY_LOG_INDEX), "./legion-relay-bin.000001\n").unwrap();
+    std::fs::create_dir_all(spool_dir(&s.data)).unwrap();
+    std::fs::write(
+        spool_dir(&s.data).join("00000001-old-legion-bin.000001"),
+        b"bin",
+    )
+    .unwrap();
+    // Simulate a chained replica-to-replica seed (donor was mysql-0).
+    std::fs::write(s.data.join(SEEDED_MARKER), "mysql-0\n").unwrap();
+
+    let mut req: Request =
+        serde_json::from_str(&request(&s, 1, Some(0), Some(Role::Replica))).unwrap();
+    req.seeded = true;
+    let req_str = serde_json::to_string(&req).unwrap();
+
+    let mut h = Fake::default();
+    h.on(
+        "@@global.gtid_purged",
+        true,
+        &format!("{UUID_0}\t{UUID_0}:1-10\t\tcluster-a\t2\n"),
+        "",
+    );
+    h.on("mysqladmin", true, "", "");
+    h.on("RESET REPLICA ALL", true, "", "");
+    h.on(
+        "@@global.gtid_executed",
+        true,
+        &format!("{UUID_0}:1-8\n"),
+        "",
+    );
+
+    let out = handle("prepare", &req_str, &mut h).unwrap();
+    assert!(out.contains("\"seeded\""), "{out}");
+    assert!(
+        !h.ran("CLONE INSTANCE"),
+        "seeded replica must not run CLONE INSTANCE"
+    );
+    assert!(
+        h.ran("RESET REPLICA ALL"),
+        "donor replica channel must be reset"
+    );
+    assert!(
+        h.spawned
+            .iter()
+            .any(|(p, a)| p == "mysqld" && a.iter().any(|x| x == "--relay-log-recovery=ON")),
+        "ephemeral mysqld should crash-recover with relay-log-recovery: {:?}",
+        h.spawned
+    );
+    assert!(
+        !s.data.join("auto.cnf").exists(),
+        "donor auto.cnf must be removed"
+    );
+    assert!(!s.data.join("mysqld.pid").exists(), "stale pid removed");
+    assert!(!s.data.join("mysql.sock").exists(), "stale sock removed");
+    assert!(
+        !s.data.join(RELAY_LOG_INDEX).exists(),
+        "donor relay log index removed"
+    );
+    assert!(!spool_dir(&s.data).exists(), "donor spool cleared");
+    assert_eq!(
+        std::fs::read_to_string(s.data.join(CLONED_GTID))
+            .unwrap()
+            .trim(),
+        format!("{UUID_0}:1-8")
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.data.join(SEEDED_MARKER))
+            .unwrap()
+            .trim(),
+        "mysql-1"
+    );
+    assert!(s.data.join(REPLICA_SIGNAL).exists());
+
+    // Calling prepare again for the same member is idempotent: no second ephemeral recovery.
+    let mut h2 = Fake::default();
+    h2.on(
+        "@@global.gtid_purged",
+        true,
+        &format!("{UUID_0}\t{UUID_0}:1-10\t\tcluster-a\t2\n"),
+        "",
+    );
+    let out2 = handle("prepare", &req_str, &mut h2).unwrap();
+    assert!(out2.contains("\"none\""), "{out2}");
+    assert!(
+        h2.spawned.is_empty(),
+        "idempotent retry must not spawn mysqld"
     );
 }

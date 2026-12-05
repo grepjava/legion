@@ -93,6 +93,10 @@ message SessionOpen {
     // found by it. An agent from before it ends the session with an
     // error: the session has no action.
     SnapshotGuid snapshot_guid = 27;
+    // Managers only, seeding a replicated database member's Volume from a ZFS
+    // snapshot of a healthy existing member (DESIGN.md §6.9, seedFromSnapshot).
+    SeedSend seed_send = 28;
+    SeedReceive seed_receive = 29;
   }
 }
 
@@ -135,6 +139,24 @@ message ResumeToken {
 message SnapshotGuid {
   string volume = 1;
   string snapshot = 2;
+}
+
+// Snapshots a healthy database member's Volume as `snapshot` (`legion-seed-*`)
+// and streams it to seed a new replica Volume, or resumes from `resume_token`,
+// or with `drop` destroys `snapshot` once seeding completes.
+message SeedSend {
+  string volume = 1;
+  string snapshot = 2;
+  string resume_token = 3;
+  bool drop = 4;
+}
+
+// Receives what `SeedSend` sent into `volume` with `zfs receive -s`, strips
+// the seed snapshot and mounts `volume` once complete.
+message SeedReceive {
+  string volume = 1;
+  string snapshot = 2;
+  bool resume = 3;
 }
 
 // Receives what `ReplicaSend` sends: a full copy replaces what is here; an

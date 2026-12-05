@@ -1838,6 +1838,11 @@ pub struct ServiceStatus {
     /// it is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<crate::replication::RestoreStatus>,
+    /// Where ZFS-native snapshot seeding (`seedFromSnapshot`) stands per
+    /// member, as the leader's seeder writes it; carried over and cleaned up
+    /// by the controller once the member is healthy.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seeding: BTreeMap<String, crate::replication::SeedStatus>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

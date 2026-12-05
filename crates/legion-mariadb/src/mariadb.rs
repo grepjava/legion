@@ -3,7 +3,7 @@
 //! `mariadb-dump`, `mariadb-binlog`): the real one ([`System`]) or a test's.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use legion_api::replication::spi::{
@@ -12,7 +12,7 @@ use legion_api::replication::spi::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::gtid::{GtidState, index_files, offline_log_gtids};
+use crate::gtid::{GtidState, index_files, offline_log_gtids, parse_gtid};
 
 /// The configuration file this plugin owns, included from `my.cnf`.
 pub const CONF: &str = "legion-replication.cnf";
@@ -35,6 +35,8 @@ pub const CLUSTER_ID: &str = "legion-cluster.id";
 pub const EPOCH_FILE: &str = "legion-epoch";
 /// Completed point-in-time restore identifier (`restore.id`).
 pub const RESTORE_ID: &str = "legion_restore.id";
+/// Member name whose ZFS snapshot seed has been finalized.
+pub const SEEDED_MARKER: &str = "legion-seeded";
 /// Fingerprint of the last replication user/password applied on primary.
 const REPL_USER_FINGERPRINT: &str = "legion-repl-user.fp";
 /// Fingerprint of the last replication source/credentials applied on replica.
@@ -123,6 +125,19 @@ pub trait Host {
         right: (&str, &[String], &[(&str, String)]),
         deadline: i64,
     ) -> R<Output>;
+
+    /// Pipes `left`'s stdout into `right`'s stdin while filtering out MariaDB
+    /// binlog GTID transactions already covered by `skip_gtids`.
+    fn run_pipe_filtered(
+        &mut self,
+        left: (&str, &[String], &[(&str, String)]),
+        right: (&str, &[String], &[(&str, String)]),
+        skip_gtids: &GtidState,
+        deadline: i64,
+    ) -> R<Output> {
+        let _ = skip_gtids;
+        self.run_pipe(left, right, deadline)
+    }
 
     fn env(&self, key: &str) -> Option<String>;
 }
@@ -274,6 +289,16 @@ impl Host for System {
         deadline: i64,
     ) -> R<Output> {
         run_pipe_system(left, right, deadline)
+    }
+
+    fn run_pipe_filtered(
+        &mut self,
+        left: (&str, &[String], &[(&str, String)]),
+        right: (&str, &[String], &[(&str, String)]),
+        skip_gtids: &GtidState,
+        deadline: i64,
+    ) -> R<Output> {
+        run_pipe_filtered_system(left, right, skip_gtids, deadline)
     }
 
     fn env(&self, key: &str) -> Option<String> {
@@ -471,6 +496,213 @@ fn run_pipe_system(
     }
     Ok(Output {
         ok: ls.success() && rs.success(),
+        stdout: ro,
+        stderr,
+    })
+}
+
+/// Converts an RFC 3339 UTC timestamp (`2026-11-25T10:00:00Z` or
+/// `2026-11-25T10:00:00.250Z`) to the `YYYY-MM-DD HH:MM:SS` form accepted by
+/// `mariadb-binlog --stop-datetime` (run with `TZ=UTC`).
+pub fn mariadb_time(t: &str) -> String {
+    let s = t.strip_suffix('Z').unwrap_or(t);
+    let s = s.split('.').next().unwrap_or(s);
+    s.replacen('T', " ", 1)
+}
+
+/// Filters `mariadb-binlog` SQL output line-by-line, omitting any GTID
+/// transaction already covered by `already` while preserving binlog headers
+/// (`Start: binlog v`, `Format_desc` `BINLOG '...'`), `Rotate` / `Gtid list`
+/// comments, end-of-stream trailers (`DELIMITER ;`, `# End of log file`), and
+/// every newer transaction. Returns the number of skipped GTID transactions.
+pub fn filter_binlog_gtids<R: BufRead, W: Write>(
+    mut reader: R,
+    writer: &mut W,
+    already: &GtidState,
+) -> std::io::Result<usize> {
+    if already.is_empty() {
+        std::io::copy(&mut reader, writer)?;
+        writer.flush()?;
+        return Ok(0);
+    }
+    let mut line = Vec::new();
+    let mut skipping = false;
+    let mut skipped = 0usize;
+    loop {
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line)?;
+        if n == 0 {
+            break;
+        }
+        if let Ok(text) = std::str::from_utf8(&line) {
+            let trimmed = text.trim();
+            if trimmed == "DELIMITER ;" || trimmed.starts_with("# End of log file") {
+                skipping = false;
+            } else if trimmed.starts_with('#') {
+                if let Some(after) = trimmed
+                    .split_once("\tGTID ")
+                    .or_else(|| trimmed.split_once(" GTID "))
+                    .map(|(_, rest)| rest)
+                {
+                    if let Some(tok) = after.split_whitespace().next()
+                        && let Ok(g) = parse_gtid(tok)
+                    {
+                        if already.covers(g) {
+                            skipping = true;
+                            skipped += 1;
+                            continue;
+                        }
+                        skipping = false;
+                    }
+                } else if trimmed.contains("Start: binlog v")
+                    || trimmed.contains("Rotate to ")
+                    || trimmed.contains("Gtid list [")
+                {
+                    skipping = false;
+                }
+            }
+        }
+        if !skipping {
+            writer.write_all(&line)?;
+        }
+    }
+    writer.flush()?;
+    Ok(skipped)
+}
+
+fn run_pipe_filtered_system(
+    left: (&str, &[String], &[(&str, String)]),
+    right: (&str, &[String], &[(&str, String)]),
+    skip_gtids: &GtidState,
+    deadline: i64,
+) -> R<Output> {
+    if skip_gtids.is_empty() {
+        return run_pipe_system(left, right, deadline);
+    }
+    let left_prog = resolve_program(left.0);
+    let right_prog = resolve_program(right.0);
+
+    let mut lcmd = std::process::Command::new(&left_prog);
+    lcmd.args(left.1)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (k, v) in left.2 {
+        lcmd.env(k, v);
+    }
+    let mut lchild = lcmd
+        .spawn()
+        .map_err(|e| Fail::new(format!("running {}: {e}", left_prog.display())))?;
+    let lout = lchild.stdout.take().expect("piped");
+    let lerr = lchild.stderr.take().expect("piped");
+
+    let mut rcmd = std::process::Command::new(&right_prog);
+    rcmd.args(right.1)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (k, v) in right.2 {
+        rcmd.env(k, v);
+    }
+    let mut rchild = match rcmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = lchild.kill();
+            let _ = lchild.wait();
+            return Err(Fail::new(format!("running {}: {e}", right_prog.display())));
+        }
+    };
+    let rin = rchild.stdin.take().expect("piped");
+    let rout = rchild.stdout.take().expect("piped");
+    let rerr = rchild.stderr.take().expect("piped");
+
+    let already = skip_gtids.clone();
+    let pump_t = std::thread::spawn(move || {
+        let reader = BufReader::new(lout);
+        let mut writer = BufWriter::new(rin);
+        filter_binlog_gtids(reader, &mut writer, &already)
+    });
+    let lerr_t = std::thread::spawn(move || {
+        let mut s = String::new();
+        let mut p = lerr;
+        let _ = std::io::Read::read_to_string(&mut p, &mut s);
+        s
+    });
+    let rout_t = std::thread::spawn(move || {
+        let mut s = String::new();
+        let mut p = rout;
+        let _ = std::io::Read::read_to_string(&mut p, &mut s);
+        s
+    });
+    let rerr_t = std::thread::spawn(move || {
+        let mut s = String::new();
+        let mut p = rerr;
+        let _ = std::io::Read::read_to_string(&mut p, &mut s);
+        s
+    });
+
+    let mut lstatus = None;
+    let mut rstatus = None;
+    loop {
+        if lstatus.is_none() {
+            lstatus = lchild
+                .try_wait()
+                .map_err(|e| Fail::new(format!("waiting for {}: {e}", left.0)))?;
+        }
+        if rstatus.is_none() {
+            rstatus = rchild
+                .try_wait()
+                .map_err(|e| Fail::new(format!("waiting for {}: {e}", right.0)))?;
+        }
+        if lstatus.is_some() && rstatus.is_some() {
+            break;
+        }
+        if deadline > 0 && now_ms() >= deadline {
+            let _ = lchild.kill();
+            let _ = rchild.kill();
+            let _ = lchild.wait();
+            let _ = rchild.wait();
+            let _ = pump_t.join();
+            let _ = lerr_t.join();
+            let _ = rout_t.join();
+            let _ = rerr_t.join();
+            return Err(Fail::code(
+                spi::RETRY,
+                format!("{} | {} exceeded the operation deadline", left.0, right.0),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    let ls = lstatus.unwrap();
+    let rs = rstatus.unwrap();
+    let pump_res = pump_t.join();
+    let le = lerr_t.join().unwrap_or_default();
+    let ro = rout_t.join().unwrap_or_default();
+    let re = rerr_t.join().unwrap_or_default();
+    let mut stderr = String::new();
+    if !le.trim().is_empty() {
+        stderr.push_str(le.trim());
+    }
+    if !re.trim().is_empty() {
+        if !stderr.is_empty() {
+            stderr.push('\n');
+        }
+        stderr.push_str(re.trim());
+    }
+    let pump_ok = match pump_res {
+        Ok(Ok(_)) => true,
+        Ok(Err(e)) => {
+            if !stderr.is_empty() {
+                stderr.push('\n');
+            }
+            stderr.push_str(&format!("filtering binlog stream: {e}"));
+            false
+        }
+        Err(_) => false,
+    };
+    Ok(Output {
+        ok: ls.success() && rs.success() && pump_ok,
         stdout: ro,
         stderr,
     })
@@ -679,7 +911,7 @@ pub fn describe() -> Describe {
             synchronous: true,
             readable_replicas: true,
             rewind: false,
-            seed_from_snapshot: false,
+            seed_from_snapshot: true,
             probe: true,
             archive: true,
             restore: true,
@@ -1817,6 +2049,7 @@ impl<H: Host> MariaDb<'_, H> {
         }
         let log_files: Vec<PathBuf> = by_name.into_values().collect();
         let _ = std::fs::remove_file(self.data.join(REPLICA_SIGNAL));
+        self.clean_stale_runtime_files(false);
         self.configure_files(false)?;
 
         let repl_pw = self.repl_password()?;
@@ -1834,15 +2067,30 @@ impl<H: Host> MariaDb<'_, H> {
             let _ = this.run("mariadb", &reset_args, &[], None)?;
 
             if !log_files.is_empty() {
+                let pos_args = vec![
+                    format!("--defaults-file={}", cnf_path.display()),
+                    "--protocol=SOCKET".into(),
+                    "--batch".into(),
+                    "--raw".into(),
+                    "--skip-column-names".into(),
+                    "-e".into(),
+                    "SELECT @@global.gtid_current_pos".into(),
+                ];
+                let pos_out = this.run("mariadb", &pos_args, &[], None)?;
+                let already = if pos_out.ok {
+                    GtidState::parse(pos_out.stdout.trim()).unwrap_or_default()
+                } else {
+                    GtidState::default()
+                };
+
                 eprintln!(
-                    "progress: mariadb-binlog: replaying {} archived log file(s)",
+                    "{}mariadb-binlog: replaying {} archived log file(s)",
+                    spi::PROGRESS,
                     log_files.len()
                 );
-                let mut binlog_args = Vec::new();
+                let mut binlog_args = vec!["--no-defaults".to_owned()];
                 if let Some(to) = &to_stop {
-                    // RFC 3339 UTC (`2026-11-25T10:00:00Z`) -> `2026-11-25 10:00:00`.
-                    let dt = to.trim_end_matches('Z').replace('T', " ");
-                    binlog_args.push(format!("--stop-datetime={dt}"));
+                    binlog_args.push(format!("--stop-datetime={}", mariadb_time(to)));
                 }
                 for f in &log_files {
                     binlog_args.push(f.display().to_string());
@@ -1850,11 +2098,13 @@ impl<H: Host> MariaDb<'_, H> {
                 let apply_args = vec![
                     format!("--defaults-file={}", cnf_path.display()),
                     "--protocol=SOCKET".into(),
+                    "--init-command=SET SESSION time_zone = '+00:00'".into(),
                 ];
                 let tz = [("TZ", "UTC".to_owned())];
-                let piped = this.h.run_pipe(
+                let piped = this.h.run_pipe_filtered(
                     ("mariadb-binlog", &binlog_args, &tz),
                     ("mariadb", &apply_args, &[]),
+                    &already,
                     this.req.deadline,
                 )?;
                 if !piped.ok {
@@ -1897,6 +2147,106 @@ impl<H: Host> MariaDb<'_, H> {
         self.write(RESTORE_ID, &format!("{}\n", r.id), false)?;
         self.record_epoch(self.req.epoch);
         Ok(true)
+    }
+
+    fn seeded_for(&self) -> Option<String> {
+        std::fs::read_to_string(self.data.join(SEEDED_MARKER))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+
+    fn clean_stale_runtime_files(&self, clear_spool: bool) {
+        let _ = std::fs::remove_file(self.data.join("master.info"));
+        let _ = std::fs::remove_file(self.data.join("relay-log.info"));
+        let _ = std::fs::remove_file(self.data.join(RELAY_LOG_INDEX));
+        let _ = std::fs::remove_file(self.data.join(REPL_SOURCE_FINGERPRINT));
+        let _ = std::fs::remove_file(self.data.join(REPL_USER_FINGERPRINT));
+        if clear_spool {
+            let _ = std::fs::remove_dir_all(spool_dir(&self.data));
+        }
+        if let Ok(entries) = std::fs::read_dir(&self.data) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let stale = name.ends_with(".pid")
+                    || name.ends_with(".sock")
+                    || name.ends_with(".sock.lock")
+                    || name.starts_with(&format!("{RELAY_LOG_BASE}."));
+                if stale {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+
+    /// Finalizes a replica data directory seeded from a crash-consistent ZFS
+    /// snapshot of a healthy donor: clears stale runtime/relay files, runs an
+    /// ephemeral local `mariadbd` for InnoDB recovery + `RESET SLAVE ALL`,
+    /// advances `@@global.gtid_slave_pos` to `@@global.gtid_current_pos`,
+    /// writes `CLONED_GTID`, and stamps `SEEDED_MARKER` for this member.
+    fn finalize_seeded_replica(&mut self, primary_id: &PrimaryIdentity) -> R<GtidState> {
+        let _ = std::fs::remove_file(self.data.join(REPLICA_SIGNAL));
+        let _ = std::fs::remove_file(self.data.join(CLONED_GTID));
+        let _ = std::fs::remove_file(self.data.join(RESTORE_ID));
+        self.clean_stale_runtime_files(true);
+        self.configure_files(true)?;
+
+        let recovered = self.run_ephemeral("seed-snap", false, |this, _sock, cnf_path| {
+            let reset_args = vec![
+                format!("--defaults-file={}", cnf_path.display()),
+                "--protocol=SOCKET".into(),
+                "-e".into(),
+                "STOP SLAVE; RESET SLAVE ALL;".into(),
+            ];
+            let _ = this.run("mariadb", &reset_args, &[], None)?;
+
+            let q_args = vec![
+                format!("--defaults-file={}", cnf_path.display()),
+                "--protocol=SOCKET".into(),
+                "--batch".into(),
+                "--raw".into(),
+                "--skip-column-names".into(),
+                "-e".into(),
+                "SELECT @@global.gtid_current_pos".into(),
+            ];
+            let out = this.run("mariadb", &q_args, &[], None)?;
+            if !out.ok {
+                return Err(Fail::new(format!(
+                    "reading recovered gtid_current_pos after snapshot seed: {}",
+                    tail(&out.stderr)
+                )));
+            }
+            let pos_str = out.stdout.trim().to_owned();
+            let state = GtidState::parse(&pos_str)
+                .map_err(|e| Fail::new(format!("recovered gtid_current_pos: {e}")))?;
+            if !pos_str.is_empty() {
+                let set_args = vec![
+                    format!("--defaults-file={}", cnf_path.display()),
+                    "--protocol=SOCKET".into(),
+                    "-e".into(),
+                    format!("SET GLOBAL gtid_slave_pos = {};", sql_literal(&pos_str)),
+                ];
+                let set_out = this.run("mariadb", &set_args, &[], None)?;
+                if !set_out.ok {
+                    return Err(Fail::new(format!(
+                        "setting gtid_slave_pos after snapshot seed: {}",
+                        tail(&set_out.stderr)
+                    )));
+                }
+            }
+            Ok(state)
+        })?;
+
+        let pos = recovered.position_string();
+        if !pos.is_empty() {
+            self.write(CLONED_GTID, &format!("{pos}\n"), false)?;
+        }
+        if !primary_id.cluster_id.is_empty() {
+            self.write(CLUSTER_ID, &format!("{}\n", primary_id.cluster_id), false)?;
+        }
+        self.record_epoch(primary_id.epoch.max(self.req.epoch));
+        self.write(SEEDED_MARKER, &format!("{}\n", self.req.me.member), false)?;
+        Ok(recovered)
     }
 
     fn prepare(&mut self) -> R<Value> {
@@ -2010,6 +2360,13 @@ impl<H: Host> MariaDb<'_, H> {
                 "cloned"
             }
         } else {
+            let needs_seed_fixup = self.req.seeded
+                && self.seeded_for().as_deref() != Some(self.req.me.member.as_str());
+            let seeded_gtids = if needs_seed_fixup {
+                Some(self.finalize_seeded_replica(&primary_id)?)
+            } else {
+                None
+            };
             if let Some(local_cluster) = self.stored_cluster_id()
                 && !primary_id.cluster_id.is_empty()
                 && local_cluster != primary_id.cluster_id
@@ -2022,7 +2379,10 @@ impl<H: Host> MariaDb<'_, H> {
                     ),
                 ));
             }
-            let local_gtids = self.offline_gtids();
+            let local_gtids = match seeded_gtids {
+                Some(s) => s,
+                None => self.offline_gtids(),
+            };
             let errant = local_gtids.errant_against(&primary_id.gtid_binlog_state);
             if !errant.is_empty() {
                 let list = errant
@@ -2056,7 +2416,7 @@ impl<H: Host> MariaDb<'_, H> {
             if !primary_id.cluster_id.is_empty() && self.stored_cluster_id().is_none() {
                 let _ = self.write(CLUSTER_ID, &format!("{}\n", primary_id.cluster_id), false);
             }
-            "none"
+            if needs_seed_fixup { "seeded" } else { "none" }
         };
 
         self.write(REPLICA_SIGNAL, "", false)?;

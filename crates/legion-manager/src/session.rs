@@ -210,6 +210,8 @@ impl Pods for PodsService {
                 | Action::VolumeDrop(_)
                 | Action::ReplicaSend(_)
                 | Action::ReplicaReceive(_)
+                | Action::SeedSend(_)
+                | Action::SeedReceive(_)
                 | Action::ResumeToken(_)
                 | Action::SnapshotGuid(_)
                 | Action::ExportSync(_),

@@ -837,7 +837,7 @@ pub fn describe() -> Describe {
             synchronous: true,
             readable_replicas: true,
             rewind: true,
-            seed_from_snapshot: false,
+            seed_from_snapshot: true,
             probe: true,
             archive: true,
             restore: true,
@@ -1239,6 +1239,35 @@ impl<H: Host> Pg<'_, H> {
             }
             action = "cloned";
         } else {
+            // PostgreSQL is stopped during `prepare`: remove any stale
+            // postmaster.pid (e.g. from a hot ZFS snapshot or prior crash).
+            let _ = std::fs::remove_file(self.data.join("postmaster.pid"));
+            if self.req.seeded {
+                // Clean donor-only runtime state copied by a hot ZFS snapshot:
+                // recovery.signal, donor replication slots for other replicas,
+                // and donor WAL archive spool files.
+                let _ = std::fs::remove_file(self.data.join("recovery.signal"));
+                if let Ok(entries) = std::fs::read_dir(self.data.join("pg_replslot")) {
+                    for e in entries.flatten() {
+                        let path = e.path();
+                        if e.file_type().is_ok_and(|t| t.is_dir()) {
+                            let _ = std::fs::remove_dir_all(&path);
+                        } else {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                    }
+                }
+                if let Ok(entries) = std::fs::read_dir(self.data.join(SPOOL)) {
+                    for e in entries.flatten() {
+                        let path = e.path();
+                        if e.file_type().is_ok_and(|t| t.is_dir()) {
+                            let _ = std::fs::remove_dir_all(&path);
+                        } else {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                    }
+                }
+            }
             // A copy cut short (its process killed, its node down) leaves
             // files but no control file: what is there is no database to
             // rewind, but one to copy again, as `reclone` allows (found by
@@ -1273,7 +1302,9 @@ impl<H: Host> Pg<'_, H> {
             // prev-link"). As a standby it replays the same log, then the
             // primary's. An old primary always has a timeline of its own:
             // the replica promoted over it started a new one.
-            let copy_of_primary = local.state == "in production" && local.timeline == timeline;
+            let copy_of_primary = local.timeline == timeline
+                && (local.state == "in production"
+                    || (self.req.seeded && local.state == "shut down"));
             if !copy_of_primary && (ran_as_primary(&local.state) || local.timeline != timeline) {
                 // pg_rewind needs a target stopped cleanly, which a
                 // standby's signal would refuse.
@@ -1346,7 +1377,7 @@ impl<H: Host> Pg<'_, H> {
                     "rewound"
                 };
             } else {
-                action = "none";
+                action = if self.req.seeded { "seeded" } else { "none" };
             }
         }
         self.configure_files(Some(&p))?;

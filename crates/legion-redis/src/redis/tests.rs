@@ -103,6 +103,7 @@ fn base_req(operation: &str, me: u32, primary: Option<u32>, dir: &Path) -> Reque
         options,
         role: None,
         reclone: false,
+        seeded: false,
         probe: None,
         archive: false,
         restore: None,

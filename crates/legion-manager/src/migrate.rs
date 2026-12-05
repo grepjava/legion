@@ -129,6 +129,7 @@ pub(crate) async fn run(
                     crate::backups::lead(&store, &hub, &activity),
                     crate::archive::lead(&store, &hub),
                     crate::restore::lead(&store, &hub),
+                    crate::seed::lead(&store, &hub, &activity),
                     crate::exports::lead(&store, &hub),
                 );
             } => {}

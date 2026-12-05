@@ -14,8 +14,9 @@ use futures::StreamExt;
 use legion_api::volume::{NOT_RESUMABLE, RECEIVE_BUSY};
 use legion_proto::v1::session_frame::Frame;
 use legion_proto::v1::{
-    ReplicaReceive, ReplicaSend, ResumeToken, SessionFrame, SnapshotGuid, VolumeExport,
-    VolumeImport, VolumeReceive, VolumeSend, VolumeSnapshotAction, VolumeSnapshotResult,
+    ReplicaReceive, ReplicaSend, ResumeToken, SeedReceive, SeedSend, SessionFrame, SnapshotGuid,
+    VolumeExport, VolumeImport, VolumeReceive, VolumeSend, VolumeSnapshotAction,
+    VolumeSnapshotResult,
 };
 use legion_sys::Sys;
 use tokio::sync::{Mutex, mpsc};
@@ -456,7 +457,8 @@ pub(crate) async fn snapshot_guid(
     opts: SnapshotGuid,
     tx: &mpsc::Sender<SessionFrame>,
 ) -> Result<(), Status> {
-    if !(replica_snapshot(&opts.snapshot) || opts.snapshot == FULL) {
+    if !(replica_snapshot(&opts.snapshot) || seed_snapshot(&opts.snapshot) || opts.snapshot == FULL)
+    {
         return Err(Status::invalid_argument(
             "not a replica's or a move's snapshot",
         ));
@@ -502,6 +504,129 @@ pub(crate) async fn replica_receive(
     result.map_err(Status::internal)?;
     let _ = tx.send(frame(Frame::ExitCode(0))).await;
     Ok(())
+}
+
+/// Prefix of temporary ZFS snapshots taken while seeding a database replica.
+pub const SEED: &str = legion_api::replication::SEED_SNAPSHOT_PREFIX;
+
+/// Whether `name` is a database seed snapshot (`legion-seed-<volume>`).
+fn seed_snapshot(name: &str) -> bool {
+    name.strip_prefix(SEED)
+        .is_some_and(|rest| legion_api::validate_name(rest).is_ok())
+}
+
+/// Snapshots a healthy database member's Volume as `opts.snapshot` and sends
+/// it to seed a new replica, or resumes from `opts.resume_token`, or with
+/// `opts.drop` destroys the temporary seed snapshot once seeding completes.
+pub(crate) async fn seed_send(
+    v: &Volumes,
+    namespace: &str,
+    opts: SeedSend,
+    tx: &mpsc::Sender<SessionFrame>,
+) -> Result<(), Status> {
+    if !seed_snapshot(&opts.snapshot) {
+        return Err(Status::invalid_argument("not a seed snapshot"));
+    }
+    let ds = v.dataset(namespace, &opts.volume)?;
+    let (out, lock) = (tx.clone(), v.lock.clone());
+    crate::task::blocking(&v.sys, move |sys| -> Result<(), String> {
+        let snap = format!("{ds}@{}", opts.snapshot);
+        if opts.drop {
+            let _guard = lock.blocking_lock();
+            if sys
+                .zfs_snapshots(&ds)
+                .is_ok_and(|snaps| snaps.iter().any(|s| s == &opts.snapshot))
+            {
+                sys.zfs_destroy(&snap, false).map_err(|e| e.to_string())?;
+            }
+            return Ok(());
+        }
+        let mut out = FrameWriter::new(out);
+        if opts.resume_token.is_empty() {
+            {
+                let _guard = lock.blocking_lock();
+                let _ = sys.zfs_destroy(&snap, false);
+                sys.zfs_snapshot(&snap).map_err(|e| e.to_string())?;
+            }
+            sys.zfs_send(&snap, None, &mut out)
+                .map_err(|e| e.to_string())?;
+        } else {
+            replica_resume(sys, &ds, &opts.snapshot, &opts.resume_token, &mut out)?;
+        }
+        out.flush().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(Status::internal)?;
+    let _ = tx.send(frame(Frame::ExitCode(0))).await;
+    Ok(())
+}
+
+/// Receives a seeded database member's Volume (`zfs receive -s`), strips its
+/// temporary seed snapshot and mounts it ready for the plugin's `prepare`.
+pub(crate) async fn seed_receive(
+    v: &Volumes,
+    namespace: &str,
+    opts: SeedReceive,
+    tx: &mpsc::Sender<SessionFrame>,
+    inbound: &mut Streaming<SessionFrame>,
+) -> Result<(), Status> {
+    if !seed_snapshot(&opts.snapshot) {
+        return Err(Status::invalid_argument("not a seed snapshot"));
+    }
+    let ds = v.dataset(namespace, &opts.volume)?;
+    let _receiving = v.receiving(&ds)?;
+    let (data, rx) = mpsc::channel::<Result<Vec<u8>, String>>(16);
+    let lock = v.lock.clone();
+    let work = crate::task::blocking(&v.sys, move |sys| {
+        let mut input = FrameReader::new(rx);
+        seed_take(sys, &lock, &ds, opts.resume, &mut input)
+    });
+    let (result, ()) = tokio::join!(work, feed(inbound, data, "the donor node"));
+    result.map_err(Status::internal)?;
+    let _ = tx.send(frame(Frame::ExitCode(0))).await;
+    Ok(())
+}
+
+/// Receives a seed snapshot into `ds` (fresh or resuming), destroys any seed
+/// snapshots received with it, and mounts `ds`.
+fn seed_take(
+    sys: &dyn Sys,
+    lock: &Mutex<()>,
+    ds: &str,
+    resume: bool,
+    input: &mut dyn Read,
+) -> Result<(), String> {
+    if !resume {
+        let _guard = lock.blocking_lock();
+        if let Some((parent, _)) = ds.rsplit_once('/') {
+            sys.zfs_create(parent, &[]).map_err(|e| e.to_string())?;
+        }
+        let exists = sys
+            .zfs_list(ds)
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|d| d.name == ds);
+        if exists {
+            if sys
+                .zfs_resume_token(ds)
+                .map_err(|e| e.to_string())?
+                .is_some()
+            {
+                sys.zfs_destroy(ds, true).map_err(|e| e.to_string())?;
+            } else {
+                return Err(format!("this node has data for the volume already ({ds})"));
+            }
+        }
+    }
+    receive_rest(sys, ds, input)?;
+    let _guard = lock.blocking_lock();
+    for s in sys.zfs_snapshots(ds).map_err(|e| e.to_string())? {
+        if seed_snapshot(&s) {
+            sys.zfs_destroy(&format!("{ds}@{s}"), false)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    crate::volumes::mount(sys, ds)
 }
 
 /// Takes the replica's next snapshot and writes it: whole, or since
@@ -1450,5 +1575,55 @@ mod tests {
         take(&to, &lock, other, false, &mut out.as_slice()).unwrap();
         assert_eq!(to.zfs_resume_token(other).unwrap(), None);
         assert_eq!(to.zfs_snapshots(other).unwrap(), [FULL]);
+    }
+
+    #[test]
+    fn seed_snapshot_transfers_resumes_strips_temp_snap_and_refuses_overwrite() {
+        let lock = Mutex::new(());
+        let (from, to) = (FakeSys::new(), FakeSys::new());
+        from.zfs_create(DS, &[]).unwrap();
+        to.zfs_create("tank/legion/volumes/shop", &[]).unwrap();
+        from.write_dataset(DS, &[42u8; 1000]);
+
+        let snap = legion_api::replication::seed_snapshot("data-pg-1");
+        assert!(seed_snapshot(&snap));
+        let target = "tank/legion/volumes/shop/data-pg-1";
+
+        // Full transfer: creates snapshot on donor, streams to target, strips
+        // temporary seed snapshot on target, and mounts the dataset.
+        from.zfs_snapshot(&format!("{DS}@{snap}")).unwrap();
+        let mut out = Vec::new();
+        from.zfs_send(&format!("{DS}@{snap}"), None, &mut out)
+            .unwrap();
+        seed_take(&to, &lock, target, false, &mut out.as_slice()).unwrap();
+        assert_eq!(to.dataset_contents(target).unwrap(), [42u8; 1000]);
+        assert!(
+            to.zfs_snapshots(target).unwrap().is_empty(),
+            "temporary seed snapshot must be stripped on target"
+        );
+
+        // Refuses to overwrite an already-complete dataset on target.
+        let e = seed_take(&to, &lock, target, false, &mut out.as_slice()).unwrap_err();
+        assert!(e.contains("has data for the volume already"), "{e}");
+
+        // Interrupted transfer to another target resumes via zfs_resume_token.
+        let target2 = "tank/legion/volumes/shop/data-pg-2";
+        let snap2 = legion_api::replication::seed_snapshot("data-pg-2");
+        from.zfs_snapshot(&format!("{DS}@{snap2}")).unwrap();
+        from.fail_next("zfs send");
+        let mut partial = Vec::new();
+        from.zfs_send(&format!("{DS}@{snap2}"), None, &mut partial)
+            .unwrap_err();
+        seed_take(&to, &lock, target2, false, &mut partial.as_slice()).unwrap_err();
+        let token = to
+            .zfs_resume_token(target2)
+            .unwrap()
+            .expect("resume token kept");
+        let mut rest = Vec::new();
+        replica_resume(&from, DS, &snap2, &token, &mut rest).unwrap();
+        seed_take(&to, &lock, target2, true, &mut rest.as_slice()).unwrap();
+        assert_eq!(to.dataset_contents(target2).unwrap(), [42u8; 1000]);
+        assert!(to.zfs_snapshots(target2).unwrap().is_empty());
+        assert_eq!(to.zfs_resume_token(target2).unwrap(), None);
     }
 }

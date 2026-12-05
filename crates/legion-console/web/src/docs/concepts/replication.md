@@ -6,7 +6,7 @@ related: concepts/preferred-placement, concepts/volume-replication, concepts/par
 ---
 A stateful Service can have its members replicate a database among themselves: one **primary**, which takes writes, and **replicas**, which stream its log. Losing the primary then loses seconds of writes (asynchronous) or none (synchronous), and replicas can serve reads.
 
-Legion decides which member is primary, and records it in the cluster's state. A **replication plugin** does the database's part: it makes a data directory ready, reports where the member stands, and promotes and re-points members. Legion ships a plugin for PostgreSQL, `postgres`. Anyone can write one for another database, to a published contract (SPI v1).
+Legion decides which member is primary, and records it in the cluster's state. A **replication plugin** does the database's part: it makes a data directory ready, reports where the member stands, and promotes and re-points members. Legion ships four plugins: `postgres` (PostgreSQL), `mysql` (MySQL 8.0 / 8.4), `mariadb` (MariaDB 10.11 / 11.4+), and `redis` (Redis / Valkey). Anyone can write one for another database, to a published contract (SPI v1).
 
 > **Note:** A Volume's ZFS replica is a different thing: a copy of the data taken every so often, unusable until it takes over. For a database, replicating the database itself loses less. See [Volume replication](/docs/concepts/volume-replication). A member's claim may not have both.
 
@@ -22,7 +22,7 @@ spec:
   mode: stateful
   replicas: 3
   replication:
-    plugin: postgres          # or command: [PATH, ARGS...] from the image
+    plugin: postgres          # postgres, mysql, mariadb, redis — or command: [PATH, ARGS...]
     container: postgres       # default: the pod's only container
     options:
       replicationPasswordFile: /run/secrets/pg-replication
@@ -32,6 +32,7 @@ spec:
     synchronous: 1            # replicas that must confirm each commit; 0 is asynchronous
     read: true                # a pg-read address over the replicas
     reclone: deny             # allow: a member that cannot follow is emptied and copied anew
+    # seedFromSnapshot: true  # omitted = auto when plugin advertises seedFromSnapshot; false disables
   pod:
     onPartition: stop         # required with failover: automatic
     # containers, the Secret mounted at /run/secrets/pg-replication, a claim for the data...
@@ -39,7 +40,7 @@ spec:
 
 | Field | What it does |
 |---|---|
-| `plugin` | A plugin from the node's plugin directory (`/usr/local/libexec/legion/replication`), mounted read-only into the container. `postgres` is shipped with Legion. |
+| `plugin` | A plugin from the node's plugin directory (`/usr/local/libexec/legion/replication`), mounted read-only into the container. `postgres`, `mysql`, `mariadb` and `redis` are shipped with Legion. |
 | `command` | Or an executable in the image, with its arguments. |
 | `options` | Passed to the plugin as given. Secrets go in as files the pod mounts, named here. |
 | `failover` | `automatic`: the leader promotes a replica when the primary is lost. `manual`: it fences the primary, reports and waits for you. |
@@ -48,6 +49,7 @@ spec:
 | `synchronous` | How many replicas must confirm each commit. Fewer than `replicas`. |
 | `read` | A second address and name, `<service>-read`, over the ready replicas. |
 | `reclone` | What becomes of a member whose data cannot follow the primary: `deny` waits for you; `allow` empties its data directory and copies the primary anew. |
+| `seedFromSnapshot` | ZFS-native replica seeding: when omitted, Legion automatically seeds new replicas from a crash-consistent ZFS snapshot whenever the plugin advertises `seedFromSnapshot: true` (`postgres`, `mysql`, `mariadb`) and a healthy donor exists. Set `false` to disable, or `true` to hold initial replicas until member 0 is up. |
 
 Admission refuses `replication` outside `mode: stateful`, `failover: automatic` without `onPartition: stop`, a claim that also has a ZFS `replica`, and `synchronous` of `replicas` or more.
 
@@ -58,6 +60,17 @@ Each member is a task `<service>-<ordinal>` with its own Volume, on its own node
 - **Writes**: the Service's own address and name (`<service>.<namespace>`) go to the primary alone, and only while it is ready and its plugin reports it primary and healthy. During a change of primary the address has no endpoint, so connections fail fast rather than reach an old primary.
 - **Reads**: with `read: true`, `<service>-read.<namespace>` goes to the ready replicas, or to the primary while none is ready.
 - **One member**: `<service>-<n>.<service>.<namespace>` reaches member n.
+
+## ZFS snapshot seeding (`seedFromSnapshot`)
+
+When scaling up a `postgres`, `mysql` or `mariadb` Service, replacing a lost replica's Volume, or adding replicas to a restored Service, Legion avoids streaming a full logical dump or basebackup from the primary:
+
+1. The leader picks a healthy donor member — **preferring a healthy streaming replica** so the primary takes zero extra I/O, falling back to the primary when no replica is available.
+2. It takes a temporary crash-consistent ZFS snapshot (`@legion-seed-<volume>`) on the donor's node and streams it directly to an eligible target node via resumable `zfs send | zfs receive -s`.
+3. Once transferred, temporary snapshots are removed on both nodes, the new Volume is registered on the target node, and the replica's `prepare` runs with `seeded: true` so the plugin cleans stale donor identity/PID files, completes crash recovery if needed, and joins via WAL or GTID streaming.
+4. If ZFS snapshot seeding cannot run (non-ZFS storage or repeated transfer errors), Legion automatically falls back to the plugin's native clone (`pg_basebackup`, MySQL `CLONE`, or `mariadb-dump`).
+
+Active seeding progress appears in `legion replication status` and in a live banner on the Service's **Replication** tab.
 
 ## Asynchronous and synchronous
 
@@ -77,7 +90,7 @@ With `failover: manual`, Legion stops after step 2 and waits for you to name a m
 
 ### The old primary comes back
 
-The old primary's task starts again as a replica. Before it starts, its plugin makes the data follow the new primary: the PostgreSQL plugin rewinds it with `pg_rewind`, or copies the primary anew if the history cannot be rewound and `reclone: allow` is set. With `reclone: deny`, a member that cannot follow is marked `diverged` and waits for you.
+The old primary's task starts again as a replica. Before it starts, its plugin makes the data follow the new primary: `postgres` rewinds it with `pg_rewind`, `mysql` and `mariadb` rejoin via GTID auto-position when there are no errant transactions, and `redis` resynchronises via PSYNC2. If the history cannot follow and `reclone: allow` is set, the data directory is replaced; with `reclone: deny`, the member is marked `diverged` and waits for you.
 
 A rewind or a copy can take a while on a large database. Meanwhile the task's status says how far it has come, e.g. `replication: preparing as replica: pg_rewind: 1024000/3400000 kB (30%) copied`, updated every 10 s.
 
@@ -107,6 +120,7 @@ From the command line:
 legion replication status pg -n data
 legion replication switchover pg -n data --to pg-1
 legion replication failover pg -n data --to pg-2 --force
+legion replication restore pg-then --from pg --to 2026-12-05T10:00:00Z -n data
 ```
 
 ## Which member is primary
@@ -115,9 +129,9 @@ Member names give the ordinal, not the role: after a failover, `pg-1` may be the
 
 | Where | What it shows |
 |---|---|
-| The Service's **Replication** tab | The **Primary** card names it, with the epoch. In the members table it is tagged `named primary`; the **Role** column says what each member's database reports. |
+| The Service's **Replication** tab | The **Primary** card names it, with the epoch, database engine and capabilities. In the members table it is tagged `named primary`; the **Role** column says what each member's database reports. |
 | [Topology](/topology) | Each member's pod is tagged `primary` or `replica`, with an arrow from the primary to each replica: solid while streaming, with its lag; dashed while not. |
-| `legion replication status SVC` | Each member's role, health, position and lag, and the primary Legion names. |
+| `legion replication status SVC` | Each member's role, health, position and lag, active ZFS snapshot seeding, archive/restore progress, and the primary Legion names. |
 
 ## The Replication tab
 
@@ -125,29 +139,24 @@ The tab is shown on a Service that has `replication`, or had it.
 
 | Part | What it shows |
 |---|---|
-| **Primary** | The member named primary, and the epoch (it goes up by one with each new primary). |
+| **Primary** | The member named primary, epoch, database engine (`PostgreSQL`, `MySQL`, `MariaDB`, `Redis / Valkey`) and plugin capability tags (`ZFS snapshot seeding`, `synchronous`, `rewind`, `PITR`). |
 | **Phase** | `forming`, `healthy`, `degraded` (a replica missing, unhealthy or behind), `failing-over` or `split` (a member called a replica says it is primary), and why. |
 | **Synchronous** | How many replicas confirm each commit and which, or `async` with the failover mode. |
-| Members | **Member**, **Role** (and `streaming`), **Healthy**, **Position** (term/offset), **Lag** (bytes and seconds), **Heard** (how long ago it reported), **Task**, and `diverged` or the last error. |
-| Archive | With `archive`, where the log is shipped and when it was last shipped and pruned. |
+| Seeding banner | Shown while new replicas are seeded from a donor's ZFS snapshot (member, phase, donor, target node and bytes transferred). |
+| Members | **Member**, **Role** (and `streaming`), **Healthy**, **Position** (term/offset plus engine detail such as GTID set, semi-sync clients, or Redis link status), **Lag**, **Heard**, **Task**, and `diverged` or the last error. |
+| Archive / Restore | With `archive`, where the log is shipped and when it was last shipped and pruned. On a restored Service, where the backup restore and log replay stand. |
 | **Last change** | The last failover or switchover: from, to, how long ago and why. |
 
-A banner says when a change is under way: its kind, for how long, from and to, and why.
+## Shipped plugins
 
-## The PostgreSQL plugin
+| Plugin | Engine | Capabilities | Native seeding fallback |
+|---|---|---|---|
+| `postgres` | PostgreSQL 13+ | `synchronous`, `readableReplicas`, `rewind`, `seedFromSnapshot`, `probe`, `archive`, `restore` | `pg_basebackup -X stream` |
+| `mysql` | MySQL 8.0 / 8.4 | `synchronous` (AFTER_SYNC semi-sync), `readableReplicas`, `seedFromSnapshot`, `probe`, `archive`, `restore` | `CLONE INSTANCE` |
+| `mariadb` | MariaDB 10.11 / 11.4+ | `synchronous` (AFTER_SYNC semi-sync), `readableReplicas`, `seedFromSnapshot`, `probe`, `archive`, `restore` | `mariadb-dump --single-transaction --gtid` |
+| `redis` | Redis 6.2+ / Valkey 7+ | `synchronous` (`min-replicas-to-write` + `WAIT`), `readableReplicas`, `probe` | PSYNC2 / diskless RDB sync |
 
-The `postgres` plugin drives the image's own PostgreSQL tools (13 or later): `initdb` with checksums on the first primary, `pg_basebackup` for a new replica, `pg_rewind` for an old primary, a replication slot per member, and `synchronous_standby_names` for synchronous replicas.
-
-| Option | Default | |
-|---|---|---|
-| `pgdata` | `$PGDATA` | The data directory. |
-| `port` | 5432 | |
-| `superuserPasswordFile` | | For `initdb`. |
-| `replicationUser` | `replicator` | Created on the first primary. |
-| `replicationPasswordFile` | required | A Secret mounted in the pod. |
-| `maxSlotWalKeepSize` | `4GB` | Bounds what a stopped replica's slot holds on the primary. |
-| `walKeepSize` | `512MB` | WAL every member keeps, so an old primary can be rewound. |
-| `initdbArgs` | `[]` | Added to `initdb`. |
+For full per-plugin option tables and SPI v1 details, see `docs/REPLICATION.md` in the repository.
 
 ## Alerts
 
@@ -161,4 +170,4 @@ The `postgres` plugin drives the image's own PostgreSQL tools (13 or later): `in
 ## Related settings
 
 - To have one member back as primary after a failover, label the Service `legion.primary: "0"`. See [Preferred leader and primary](/docs/concepts/preferred-placement).
-- `replication.archive` ships the database's log to a BackupTarget, and `legion replication restore` restores it to a point in time.
+- `replication.archive` ships the database's log (WAL for `postgres`, binary logs for `mysql` and `mariadb`) to a BackupTarget, and `legion replication restore` restores it to a point in time.

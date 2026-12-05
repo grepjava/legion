@@ -55,6 +55,7 @@ pub mod requests;
 mod restore;
 pub mod roles;
 mod security;
+mod seed;
 mod session;
 mod silent;
 mod snapshots;

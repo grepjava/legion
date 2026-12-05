@@ -6161,3 +6161,161 @@ fn a_restored_database_runs_once_its_data_is_in_place_and_replays_first() {
         Some("pg-0")
     );
 }
+
+/// When a plugin advertises `seedFromSnapshot: true` and the primary is
+/// running, scaling up holds back the new replica's empty claim Volume and
+/// Task until `seed.rs` streams the ZFS snapshot and marks the member
+/// `SeedPhase::Seeded`; the Task is then created with `seeded: true`, and once
+/// the replica reports healthy and streaming the seeding entry is pruned.
+#[test]
+fn snapshot_seeding_holds_new_replica_until_seeded_passes_flag_and_prunes_when_healthy() {
+    use legion_api::replication::{SeedPhase, SeedStatus, spi};
+
+    let mut w = World::new();
+    let spec1 = DATABASE.replace("replicas: 3", "replicas: 1");
+    database(&mut w, &spec1);
+    assert_eq!(w.running().len(), 1);
+
+    // Primary reports healthy and advertises seedFromSnapshot: true.
+    w.members_say(1, |_| 100, &[]);
+    for (_, _, rep) in w.memory.members.values_mut() {
+        rep.describe = Some(spi::Describe {
+            spi_versions: vec![spi::VERSION.into()],
+            database: "postgresql".into(),
+            capabilities: spi::Capabilities {
+                seed_from_snapshot: true,
+                ..Default::default()
+            },
+        });
+    }
+    w.settle();
+    assert_eq!(
+        w.replication("pg")
+            .describe
+            .as_ref()
+            .map(|d| d.capabilities.seed_from_snapshot),
+        Some(true)
+    );
+
+    // Scale to 2 replicas: slot 1's Volume and Task are held back for ZFS seeding.
+    let spec2 = DATABASE.replace("replicas: 3", "replicas: 2");
+    w.service("pg", &spec2);
+    w.settle();
+    assert_eq!(w.running().len(), 1, "slot 1 held while awaiting ZFS seed");
+    assert!(
+        !w.volumes.contains_key(&("shop".into(), "data-pg-1".into())),
+        "empty claim volume must not be created while held for snapshot seed"
+    );
+
+    // Simulate seed.rs streaming the ZFS snapshot onto n2 and recording SeedPhase::Seeded.
+    let n0 = w.node_of(0).to_owned();
+    let n2 = if n0 == "n2" { "n3" } else { "n2" };
+    w.volume("data-pg-1", n2);
+    let svc = w
+        .services
+        .iter_mut()
+        .find(|s| s.object.metadata.name == "pg")
+        .unwrap();
+    let mut seeding = BTreeMap::new();
+    seeding.insert(
+        "pg-1".to_owned(),
+        SeedStatus {
+            from: "pg-0".into(),
+            from_node: n0,
+            node: n2.into(),
+            volume: "data-pg-1".into(),
+            phase: SeedPhase::Seeded,
+            bytes: 4096,
+            failures: 0,
+            message: String::new(),
+            at: 1000,
+        },
+    );
+    svc.object.status["seeding"] = serde_json::to_value(&seeding).unwrap();
+
+    w.settle();
+    assert_eq!(w.running().len(), 2, "slot 1 starts once seeded");
+    let t1 = w
+        .tasks
+        .iter()
+        .find(|t| t.spec.slot == Some(1) && active_running(t))
+        .unwrap();
+    assert_eq!(t1.spec.node, n2);
+    assert!(
+        t1.spec.replication.as_ref().unwrap().seeded,
+        "seeded replica task must pass seeded=true to prepare"
+    );
+
+    // Once pg-1 reports healthy & streaming, status.seeding is pruned.
+    w.members_say(1, |_| 100, &[]);
+    w.settle();
+    assert!(
+        w.status("pg").seeding.is_empty(),
+        "seeding status pruned once replica is healthy and streaming"
+    );
+}
+
+/// If ZFS snapshot seeding falls back (`SeedPhase::Fallback`), the planner
+/// releases the slot immediately to create a normal claim Volume and Task
+/// with `seeded: false`. Explicit `seedFromSnapshot: true` holds replica slots
+/// even from initial deploy until the primary runs.
+#[test]
+fn snapshot_seeding_fallback_and_explicit_opt_in_hold_work() {
+    use legion_api::replication::{SeedPhase, SeedStatus};
+
+    let mut w = World::new();
+    let spec = DATABASE.replace(
+        "failoverAfter: 10s }",
+        "failoverAfter: 10s, seedFromSnapshot: true }",
+    );
+    database(&mut w, &spec);
+    // Explicit opt-in holds replica slots 1 and 2 until seeded or fallen back.
+    assert_eq!(w.running().len(), 1);
+    assert_eq!(
+        w.tasks
+            .iter()
+            .find(|t| active_running(t))
+            .unwrap()
+            .spec
+            .slot,
+        Some(0)
+    );
+
+    // Mark pg-1 as Fallback: planner creates claim Volume and normal Task (seeded=false).
+    let svc = w
+        .services
+        .iter_mut()
+        .find(|s| s.object.metadata.name == "pg")
+        .unwrap();
+    let mut seeding = BTreeMap::new();
+    seeding.insert(
+        "pg-1".to_owned(),
+        SeedStatus {
+            from: "pg-0".into(),
+            from_node: "n1".into(),
+            node: "n2".into(),
+            volume: "data-pg-1".into(),
+            phase: SeedPhase::Fallback,
+            bytes: 0,
+            failures: 3,
+            message: "no ZFS pool; falling back to database clone".into(),
+            at: 1000,
+        },
+    );
+    svc.object.status["seeding"] = serde_json::to_value(&seeding).unwrap();
+
+    w.settle();
+    assert!(
+        w.volumes.contains_key(&("shop".into(), "data-pg-1".into())),
+        "fallback releases claim volume creation"
+    );
+    let t1 = w
+        .tasks
+        .iter()
+        .find(|t| t.spec.slot == Some(1) && active_running(t))
+        .expect("fallback creates slot 1 task");
+    assert!(
+        !t1.spec.replication.as_ref().unwrap().seeded,
+        "fallback task must have seeded=false"
+    );
+}

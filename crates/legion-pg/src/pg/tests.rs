@@ -137,6 +137,7 @@ fn request(s: &Setup, me: u32, primary: Option<u32>, role: Option<Role>) -> Stri
         options,
         role,
         reclone: false,
+        seeded: false,
         probe: None,
         archive: false,
         restore: None,
@@ -157,6 +158,7 @@ fn describe_offers_spi_1_with_synchronous_and_readable_replicas() {
     assert_eq!(v["spiVersions"], json!(["1"]));
     assert_eq!(v["capabilities"]["synchronous"], true);
     assert_eq!(v["capabilities"]["readableReplicas"], true);
+    assert_eq!(v["capabilities"]["seedFromSnapshot"], true);
 }
 
 #[test]
@@ -1069,4 +1071,74 @@ fn a_long_copy_says_how_far_it_has_come_line_by_line() {
         Some("pg_basebackup: 100/400 kB (25%), 0/1 tablespace")
     );
     assert!(pending.is_empty());
+}
+
+#[test]
+fn seeded_replica_cleans_donor_state_and_skips_basebackup() {
+    let s = setup();
+    if !usable(&s) {
+        return;
+    }
+    std::fs::write(s.data.join("PG_VERSION"), "17\n").unwrap();
+    std::fs::create_dir_all(s.data.join("global")).unwrap();
+    std::fs::write(s.data.join("global/pg_control"), "").unwrap();
+    std::fs::write(s.data.join("postgresql.conf"), "").unwrap();
+    std::fs::write(s.data.join("postmaster.pid"), "12345\n").unwrap();
+    std::fs::write(s.data.join("recovery.signal"), "").unwrap();
+    std::fs::create_dir_all(s.data.join("pg_replslot/pg_2")).unwrap();
+    std::fs::write(s.data.join("pg_replslot/pg_2/state"), "slot").unwrap();
+    std::fs::create_dir_all(s.data.join(SPOOL)).unwrap();
+    std::fs::write(s.data.join(SPOOL).join("000000010000000000000001"), "wal").unwrap();
+
+    let mut h = Fake::default();
+    let in_prod = CONTROL.replace("shut down", "in production");
+    h.on("pg_controldata", true, &in_prod, "");
+    h.on(
+        "IDENTIFY_SYSTEM",
+        true,
+        "7300000000000000001|1|36/80000000|\n",
+        "",
+    );
+
+    let mut req: Request =
+        serde_json::from_str(&request(&s, 1, Some(0), Some(Role::Replica))).unwrap();
+    req.seeded = true;
+    let out = handle("prepare", &serde_json::to_string(&req).unwrap(), &mut h).unwrap();
+    assert!(out.contains("\"seeded\""), "{out}");
+    assert!(
+        !h.ran("pg_basebackup"),
+        "seeded replica must not run pg_basebackup"
+    );
+    assert!(
+        !h.ran("pg_rewind"),
+        "seeded replica on primary timeline must not run pg_rewind"
+    );
+    assert!(
+        !s.data.join("postmaster.pid").exists(),
+        "stale postmaster.pid removed"
+    );
+    assert!(
+        !s.data.join("recovery.signal").exists(),
+        "donor recovery.signal removed"
+    );
+    assert!(
+        std::fs::read_dir(s.data.join("pg_replslot"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "donor replication slots cleared"
+    );
+    assert!(
+        std::fs::read_dir(s.data.join(SPOOL))
+            .unwrap()
+            .next()
+            .is_none(),
+        "donor WAL spool cleared"
+    );
+    assert!(
+        s.data.join("standby.signal").exists(),
+        "standby.signal written"
+    );
+    let conf = std::fs::read_to_string(s.data.join(CONF)).unwrap();
+    assert!(conf.contains("application_name=pg-1"), "{conf}");
 }

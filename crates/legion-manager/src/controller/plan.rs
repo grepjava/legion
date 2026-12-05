@@ -12,7 +12,7 @@ use std::time::Duration;
 use legion_api::image::ImageStatus;
 use legion_api::node::{Availability, NodeSpec, NodeState, NodeStatus};
 use legion_api::quota::{Quota, Usage};
-use legion_api::replication::{RestorePhase, RestoreStatus};
+use legion_api::replication::{RestorePhase, RestoreStatus, SeedPhase, SeedStatus};
 use legion_api::security::NamespaceSecurity;
 use legion_api::service::FailureAction;
 use legion_api::service::{
@@ -740,8 +740,27 @@ fn service(
     };
     let wanted_set: BTreeSet<&Slot> = wanted.iter().collect();
     let stateful = s.spec.mode == ServiceMode::Stateful;
+    let seeding = seeding_of(s);
+    let seeding_slots: BTreeSet<Slot> = if stateful {
+        wanted
+            .iter()
+            .filter(|slot| {
+                holds_for_seed(
+                    s,
+                    slot,
+                    volumes,
+                    &by_slot,
+                    previous.replication.as_ref(),
+                    &seeding,
+                )
+            })
+            .cloned()
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     if stateful {
-        claims(s, &wanted, volumes, plan);
+        claims(s, &wanted, &seeding_slots, volumes, plan);
     }
     // A replicated database's primary, which a drain, a rolling update or
     // a scale-down hands over to a replica before stopping (DESIGN.md
@@ -987,6 +1006,9 @@ fn service(
     };
 
     for slot in order {
+        if seeding_slots.contains(slot) {
+            continue;
+        }
         let list: &[&Task] = by_slot.get(slot).map_or(&[], Vec::as_slice);
         let (moving, staying): (Vec<&Task>, Vec<&Task>) = list
             .iter()
@@ -1209,7 +1231,8 @@ fn service(
     // The switchover starts once a replica can take over; until then the
     // primary waits, still serving.
     let handover = handover.filter(|_| holding.is_some_and(|(_, ready)| ready));
-    let replication = replication::pass(s, tasks, nodes, memory, now, handover, plan);
+    let replication = replication::pass(s, tasks, nodes, memory, now, handover, &seeding, plan);
+    let seeding_status = prune_seeding(s, &seeding, replication.as_ref());
 
     // Status, from the tasks as they are now.
     let running: Vec<&&Task> = tasks
@@ -1257,6 +1280,7 @@ fn service(
             }
             r
         }),
+        seeding: seeding_status,
     };
     let status = serde_json::to_value(&status).expect("status serialises");
     if s.object.status != status {
@@ -1292,9 +1316,106 @@ fn replication_served(s: &Service, tasks: &[&Task]) -> bool {
 /// wanted ordinal: made when missing, and resized with the claim. They stay
 /// when the service shrinks or goes, as the data in them may be wanted
 /// again.
-fn claims(s: &Service, wanted: &[Slot], volumes: &Volumes, plan: &mut Plan) {
+/// What the leader's seeder last wrote of snapshot seeding (`status.seeding`).
+fn seeding_of(s: &Service) -> BTreeMap<String, SeedStatus> {
+    if s.spec.replication.is_none() {
+        return BTreeMap::new();
+    }
+    s.object
+        .status
+        .get("seeding")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// Whether `slot` should be held back from creating empty claim Volumes and a
+/// Task so `crate::seed` can populate its ZFS Volume(s) from a healthy member.
+fn holds_for_seed(
+    s: &Service,
+    slot: &Slot,
+    volumes: &Volumes,
+    by_slot: &BTreeMap<Slot, Vec<&Task>>,
+    rep: Option<&legion_api::replication::ReplicationStatus>,
+    seeding: &BTreeMap<String, SeedStatus>,
+) -> bool {
+    let Slot::Replica(ord) = *slot else {
+        return false;
+    };
+    if !crate::seed::wants_snapshot_seed(&s.spec, rep) {
+        return false;
+    }
+    let (ns, svc) = s.key();
+    let member = format!("{svc}-{ord}");
+    let primary_name = rep.and_then(|st| st.primary.as_deref()).unwrap_or("");
+    if member == primary_name || (primary_name.is_empty() && ord == 0) {
+        return false;
+    }
+    if seeding
+        .get(&member)
+        .is_some_and(|st| st.phase == SeedPhase::Fallback)
+    {
+        return false;
+    }
+    // If a task is already active in this slot, never hold it back.
+    if by_slot
+        .get(slot)
+        .is_some_and(|list| list.iter().any(|t| t.active()))
+    {
+        return false;
+    }
+    // Hold while at least one claim Volume for this slot does not exist yet.
+    s.spec.pod.claims().any(|(claim, _)| {
+        let vname = claim_volume(claim, svc, ord);
+        !volumes.contains_key(&(ns.to_owned(), vname))
+    })
+}
+
+/// Carries over `status.seeding` from the Service while dropping entries for
+/// scaled-down ordinals or members that have finished joining and report healthy.
+fn prune_seeding(
+    s: &Service,
+    seeding: &BTreeMap<String, SeedStatus>,
+    rep: Option<&legion_api::replication::ReplicationStatus>,
+) -> BTreeMap<String, SeedStatus> {
+    if s.spec.replication.is_none() || s.spec.stopped || seeding.is_empty() {
+        return BTreeMap::new();
+    }
+    let svc = &s.object.metadata.name;
+    let n = s.spec.replicas.unwrap_or(1);
+    seeding
+        .iter()
+        .filter(|(member, st)| {
+            let ord = member
+                .strip_prefix(svc.as_str())
+                .and_then(|r| r.strip_prefix('-'))
+                .and_then(|r| r.parse::<u32>().ok());
+            if !ord.is_some_and(|i| i < n) {
+                return false;
+            }
+            let healthy = rep
+                .and_then(|r| r.members.get(*member))
+                .is_some_and(|m| m.status.healthy);
+            if healthy && matches!(st.phase, SeedPhase::Seeded | SeedPhase::Fallback) {
+                return false;
+            }
+            true
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn claims(
+    s: &Service,
+    wanted: &[Slot],
+    seeding_slots: &BTreeSet<Slot>,
+    volumes: &Volumes,
+    plan: &mut Plan,
+) {
     let (namespace, svc) = s.key();
     for slot in wanted {
+        if seeding_slots.contains(slot) {
+            continue;
+        }
         let Slot::Replica(n) = slot else { continue };
         for (claim, src) in s.spec.pod.claims() {
             let name = claim_volume(claim, svc, *n);

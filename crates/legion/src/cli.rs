@@ -1868,18 +1868,34 @@ async fn replication(
             let o = Object::try_from(o.into_inner())?;
             let status: legion_api::service::ServiceStatus =
                 serde_json::from_value(o.status.clone()).unwrap_or_default();
-            let mut out = match (status.replication, &status.restore) {
-                (Some(st), _) => replication_table(&st),
-                (None, Some(_)) => String::new(),
-                (None, None) => bail!("{} replicates no database", o.key()),
+            let mut out = match (
+                status.replication,
+                &status.restore,
+                status.seeding.is_empty(),
+            ) {
+                (Some(st), _, _) => replication_table(&st),
+                (None, Some(_), _) | (None, None, false) => String::new(),
+                (None, None, true) => bail!("{} replicates no database", o.key()),
             };
+            if !status.seeding.is_empty() {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(&seeding_lines(&status.seeding));
+            }
             if let Some(a) = status.archive {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
                 out.push_str(&archive_line(&a, now_ms()));
             }
             if let Some(r) = &status.restore {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
                 out.push_str(&restore_line(r));
             }
-            return Ok(out);
+            return Ok(out.trim_end().to_owned());
         }
         C::Restore {
             service,
@@ -1991,6 +2007,31 @@ async fn restore(
     ))
 }
 
+/// Where ZFS snapshot seeding of database replicas stands, for people.
+pub(crate) fn seeding_lines(
+    seeding: &std::collections::BTreeMap<String, legion_api::replication::SeedStatus>,
+) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for (member, st) in seeding {
+        let _ = write!(out, "seed {member}: {}", st.phase.as_str());
+        if !st.from.is_empty() {
+            let _ = write!(out, " from {}", st.from);
+        }
+        if !st.node.is_empty() {
+            let _ = write!(out, " onto {}", st.node);
+        }
+        if st.bytes > 0 {
+            let _ = write!(out, " ({})", legion_api::quantity::Bytes(st.bytes));
+        }
+        if !st.message.is_empty() {
+            let _ = write!(out, "; {}", st.message);
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// Where a restore to a point in time stands, for people.
 pub(crate) fn restore_line(r: &legion_api::replication::RestoreStatus) -> String {
     let mut out = format!("restore {}", r.phase.as_str());
@@ -2054,6 +2095,11 @@ pub(crate) fn replication_table(st: &legion_api::replication::ReplicationStatus)
         st.epoch,
         st.phase.as_str()
     );
+    if let Some(d) = &st.describe
+        && !d.database.is_empty()
+    {
+        let _ = write!(out, " [{}]", d.database);
+    }
     if !st.message.is_empty() {
         let _ = write!(out, ": {}", st.message);
     }
@@ -4339,5 +4385,50 @@ mod tests {
         .await;
         assert_eq!(r.unwrap_err().code(), tonic::Code::NotFound);
         assert_eq!(calls.get(), 1, "other errors are not retried");
+    }
+
+    #[test]
+    fn replication_table_and_seeding_lines_format_engine_and_progress() {
+        use legion_api::replication::{Phase, ReplicationStatus, SeedPhase, SeedStatus, spi};
+        let st = ReplicationStatus {
+            epoch: 2,
+            primary: Some("pg-0".into()),
+            phase: Phase::Healthy,
+            describe: Some(spi::Describe {
+                spi_versions: vec!["1".into()],
+                database: "postgresql".into(),
+                capabilities: spi::Capabilities {
+                    seed_from_snapshot: true,
+                    ..Default::default()
+                },
+            }),
+            ..Default::default()
+        };
+        let tbl = replication_table(&st);
+        assert!(
+            tbl.starts_with("primary pg-0 (epoch 2), healthy [postgresql]"),
+            "{tbl}"
+        );
+
+        let mut seeding = std::collections::BTreeMap::new();
+        seeding.insert(
+            "pg-1".to_owned(),
+            SeedStatus {
+                phase: SeedPhase::Seeding,
+                from: "pg-0".into(),
+                from_node: "n1".into(),
+                node: "n2".into(),
+                volume: "data-pg-1".into(),
+                bytes: 64 * 1024 * 1024,
+                failures: 0,
+                message: String::new(),
+                at: 1000,
+            },
+        );
+        let line = seeding_lines(&seeding);
+        assert!(
+            line.contains("seed pg-1: seeding from pg-0 onto n2 (64Mi)"),
+            "{line}"
+        );
     }
 }

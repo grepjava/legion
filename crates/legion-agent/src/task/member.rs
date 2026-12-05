@@ -76,6 +76,8 @@ fn position_said(stdout: &str) -> Option<spi::Position> {
 pub(super) struct State {
     /// The epoch and topology last applied (`configure`).
     pub applied: Option<(u64, spi::Topology)>,
+    /// What `describe` advertised for this task's plugin, queried once.
+    pub described: Option<spi::Describe>,
     /// When it is next asked.
     pub due: Option<tokio::time::Instant>,
 }
@@ -342,11 +344,18 @@ impl<R: Runtime, C: Control> Worker<R, C> {
         let m = pod.members.iter().find(|m| m.name == name && m.running)?;
         let id = m.id.clone();
         let key = format!("{}/{}", self.a.key.namespace, self.a.key.name);
+        if self.member.described.is_none()
+            && let Said::Ok(v) = self.call(&id, &r, "describe").await
+            && let Ok(d) = serde_json::from_value::<spi::Describe>(v)
+        {
+            self.member.described = Some(d);
+        }
         let mut report = MemberReport {
             task: key,
             member: self.me().member,
             applied: self.member.applied.as_ref().map_or(0, |(e, _)| *e),
             at: chrono_ms(),
+            describe: self.member.described.clone(),
             ..Default::default()
         };
         let mut end = None;
@@ -422,6 +431,7 @@ impl<R: Runtime, C: Control> Worker<R, C> {
             error: format!("prepare as {}: {message}", told.role.as_str()),
             code: code.to_owned(),
             at: chrono_ms(),
+            describe: self.member.described.clone(),
         };
         self.ctx
             .members

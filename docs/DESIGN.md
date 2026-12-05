@@ -1929,6 +1929,26 @@ How it was built, where it differs from the outline below:
   fetched log is removed. `status.restore` is the restorer's but for
   `done`, which the controller says. A first member's Volume there
   already is never restored over (`skipped`).
+- **ZFS-native snapshot seeding** (`replication.seedFromSnapshot`, SPI
+  capability `seedFromSnapshot`, 2026-12-05): when the plugin advertises
+  `seedFromSnapshot: true` (`postgres`, `mysql`, `mariadb`) and the data
+  claim uses ZFS Volumes (and `seedFromSnapshot` is not `false`), the
+  planner holds back creating an empty claim Volume and Task for a newly
+  added replica slot while a healthy donor exists (or from initial deploy
+  when `seedFromSnapshot: true` is set explicitly). The leader's seeder
+  (`crates/legion-manager/src/seed.rs`) picks a healthy streaming replica
+  as donor when available (falling back to the primary), picks an eligible
+  target node, takes a temporary `@legion-seed-<vol>` ZFS snapshot,
+  streams it via resumable `zfs send | recv` (`SeedSend` / `SeedReceive`),
+  cleans up temporary snapshots on both nodes, registers the target
+  Volume, and records `SeedPhase::Seeded` in `status.seeding`. The planner
+  then creates the Task with `spec.replication.seeded: true` so the
+  plugin's `prepare` skips full database cloning, clears donor identity
+  and crash-recovers if needed, and catches up over WAL/binlog streaming.
+  Once the replica reports healthy and streaming, `status.seeding` is
+  pruned. If ZFS is unavailable or transfer fails three times, the member
+  falls back automatically (`SeedPhase::Fallback`) to normal database
+  cloning.
 
 **The spec.** The fields go on a stateful Service:
 
@@ -1945,6 +1965,7 @@ replication:
   synchronous: 0            # replicas that must confirm each commit
   read: true                # a <svc>-read endpoint over the replicas
   reclone: deny             # allow: a diverged member is emptied and copied anew
+  seedFromSnapshot: true    # optional: unset = auto when plugin supports it; false = disable
 ```
 
 Admission refuses the following:

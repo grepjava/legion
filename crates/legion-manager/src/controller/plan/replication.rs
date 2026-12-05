@@ -11,7 +11,7 @@ use std::time::Duration;
 use legion_api::replication::spi::{self, Role};
 use legion_api::replication::{
     Change, ChangeKind, LastChange, MemberReport, MemberStatus, Phase, Replication,
-    ReplicationStatus, RestorePhase, RestoreStatus, TaskReplication,
+    ReplicationStatus, RestorePhase, RestoreStatus, SeedPhase, SeedStatus, TaskReplication,
 };
 use legion_api::service::OnPartition;
 use legion_api::task::TaskState;
@@ -55,6 +55,7 @@ fn ordinal(svc: &str, member: &str) -> Option<u32> {
 
 /// Plans a replicated Service's members; returns its `status.replication`
 /// to record, or none for a Service that does not replicate.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn pass(
     s: &Service,
     tasks: &[&Task],
@@ -62,6 +63,7 @@ pub(super) fn pass(
     memory: &mut Memory,
     now: Instant,
     handover: Option<&str>,
+    seeding: &BTreeMap<String, SeedStatus>,
     plan: &mut Plan,
 ) -> Option<ReplicationStatus> {
     let r = s.spec.replication.as_ref()?;
@@ -94,6 +96,9 @@ pub(super) fn pass(
         let name = member(svc, i);
         match (current.get(&i), report(i)) {
             (Some(t), Some(rep)) => {
+                if let Some(d) = &rep.describe {
+                    st.describe = Some(d.clone());
+                }
                 let mut m = MemberStatus {
                     task: t.object.metadata.name.clone(),
                     at: rep.at,
@@ -138,7 +143,25 @@ pub(super) fn pass(
                 }
             }
             (None, _) => {
-                if let Some(m) = st.members.get_mut(&name) {
+                if let Some(ss) = seeding.get(&name).filter(|x| x.phase == SeedPhase::Seeding) {
+                    let msg = if !ss.message.is_empty() {
+                        format!("seeding from {}: {}", ss.from, ss.message)
+                    } else if !ss.from.is_empty() && !ss.node.is_empty() {
+                        format!("seeding from {} onto {}", ss.from, ss.node)
+                    } else {
+                        "seeding from snapshot".to_owned()
+                    };
+                    st.members.insert(
+                        name,
+                        MemberStatus {
+                            task: String::new(),
+                            at: ss.at,
+                            status: spi::Status::default(),
+                            diverged: false,
+                            error: msg,
+                        },
+                    );
+                } else if let Some(m) = st.members.get_mut(&name) {
                     m.status.healthy = false;
                     m.error = "no task running".to_owned();
                 }
@@ -529,6 +552,10 @@ pub(super) fn pass(
                 _ => topology.clone(),
             },
             restore: replaying.clone().filter(|_| primary),
+            seeded: !primary
+                && seeding
+                    .get(&member(svc, *i))
+                    .is_some_and(|x| x.phase == SeedPhase::Seeded),
         };
         if t.spec.replication.as_ref() == Some(&want) || !reads_replication(t, nodes) {
             continue;
@@ -594,6 +621,12 @@ pub(super) fn pass(
             Phase::Degraded,
             if missing.is_empty() {
                 "a replica is behind".to_owned()
+            } else if missing.iter().all(|m| {
+                seeding
+                    .get(m)
+                    .is_some_and(|x| x.phase == SeedPhase::Seeding)
+            }) {
+                format!("seeding from snapshot: {}", missing.join(", "))
             } else {
                 format!("not heard from, or not healthy: {}", missing.join(", "))
             },
@@ -878,6 +911,18 @@ pub(super) fn initial(s: &Service, slot: Option<u32>) -> Option<TaskReplication>
         Some(_) => None,
     };
     let primary = named.is_some() && named == slot;
+    let seeded = !primary
+        && slot.is_some_and(|ord| {
+            let member = format!("{svc}-{ord}");
+            s.object
+                .status
+                .get("seeding")
+                .and_then(|v| {
+                    serde_json::from_value::<BTreeMap<String, SeedStatus>>(v.clone()).ok()
+                })
+                .and_then(|m| m.get(&member).map(|x| x.phase == SeedPhase::Seeded))
+                .unwrap_or(false)
+        });
     Some(TaskReplication {
         config: Replication {
             request: None,
@@ -894,6 +939,7 @@ pub(super) fn initial(s: &Service, slot: Option<u32>) -> Option<TaskReplication>
         // without it, the backup would start as a primary where it was
         // taken.
         restore: replaying(s, r).filter(|_| primary),
+        seeded,
     })
 }
 

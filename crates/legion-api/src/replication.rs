@@ -72,6 +72,12 @@ pub struct Replication {
     /// backups and archived log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<Restore>,
+    /// Seed new replicas from a ZFS snapshot of a healthy existing member
+    /// instead of copying over the database protocol (DESIGN.md §6.9).
+    /// Omitted: enabled automatically when the plugin advertises
+    /// `seedFromSnapshot` and the Service uses ZFS claims. `false` disables it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_from_snapshot: Option<bool>,
 }
 
 /// A restore to a point in time (`replication.restore`). Before the
@@ -447,6 +453,9 @@ pub struct ReplicationStatus {
     pub handled: Option<i64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub refused: String,
+    /// What the plugin's `describe` advertised (`database`, `capabilities`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub describe: Option<spi::Describe>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -589,6 +598,81 @@ pub struct TaskReplication {
     /// `prepare` is told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<spi::Restore>,
+    /// True when this member's data Volume was populated from a ZFS snapshot
+    /// of another member (`seedFromSnapshot`), until it reports healthy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seeded: bool,
+}
+
+/// Prefix of temporary ZFS snapshots taken while seeding a replica Volume.
+pub const SEED_SNAPSHOT_PREFIX: &str = "legion-seed-";
+
+/// Temporary snapshot name taken on a donor Volume while seeding `target_volume`.
+pub fn seed_snapshot(target_volume: &str) -> String {
+    format!("{SEED_SNAPSHOT_PREFIX}{target_volume}")
+}
+
+/// Where ZFS-native snapshot seeding stands for one member (`status.seeding`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeedStatus {
+    /// The donor member whose Volume was snapshotted (e.g. `pg-1` or `pg-0`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    /// The node holding the donor Volume.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from_node: String,
+    /// The node receiving the seeded Volume.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node: String,
+    /// The data Volume being seeded (e.g. `data-pg-2`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub volume: String,
+    /// Current phase of snapshot seeding for this member.
+    #[serde(default)]
+    pub phase: SeedPhase,
+    /// Bytes transferred by the ZFS snapshot stream.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub bytes: u64,
+    /// Consecutive failed seeding attempts.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failures: u32,
+    /// Last error or note.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    /// Unix milliseconds when last updated.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub at: i64,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+fn is_zero_i64(n: &i64) -> bool {
+    *n == 0
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SeedPhase {
+    /// Snapshot transfer is under way or waiting to run.
+    #[default]
+    Seeding,
+    /// Snapshot received and Volume registered; waiting for member to start and report healthy.
+    Seeded,
+    /// Snapshot seeding was not possible or exceeded retries; fell back to native cloning.
+    Fallback,
+}
+
+impl SeedPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SeedPhase::Seeding => "seeding",
+            SeedPhase::Seeded => "seeded",
+            SeedPhase::Fallback => "fallback",
+        }
+    }
 }
 
 impl TaskReplication {
@@ -620,6 +704,7 @@ impl TaskReplication {
             restore: (operation == "prepare")
                 .then(|| self.restore.clone())
                 .flatten(),
+            seeded: operation == "prepare" && self.seeded,
         }
     }
 }
@@ -645,6 +730,9 @@ pub struct MemberReport {
     /// Unix milliseconds of the last `status`.
     #[serde(default)]
     pub at: i64,
+    /// What the plugin's `describe` advertised, reported once per task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub describe: Option<spi::Describe>,
 }
 
 /// The plugin contract, SPI v1 (docs/REPLICATION.md).
@@ -714,6 +802,11 @@ pub mod spi {
         /// directory holds a restored backup; replay the log from `log`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub restore: Option<Restore>,
+        /// `prepare` of a replica only (capability `seedFromSnapshot`): Legion
+        /// populated this member's data Volume from a ZFS snapshot of another
+        /// member; regenerate per-member identity and clean donor state.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub seeded: bool,
     }
 
     /// A restore to a point in time, as `prepare` is told it: the data
@@ -1211,6 +1304,7 @@ mod tests {
             options: Default::default(),
             role: Some(Role::Replica),
             reclone: false,
+            seeded: false,
             probe: None,
             archive: false,
             restore: None,
