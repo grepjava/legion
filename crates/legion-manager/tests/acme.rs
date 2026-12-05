@@ -1,16 +1,19 @@
 //! Route certificates from an ACME authority: a manager against a small
 //! authority of the test's own, which validates HTTP-01 challenges by what
-//! the routes' status hands the ingress proxies.
+//! the routes' status hands the ingress proxies and DNS-01 challenges against
+//! mock Cloudflare, RFC 2136 (TSIG + UDP propagation), and webhook providers.
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::{Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use legion_api::route::{RouteSpec, RouteStatus};
 use legion_api::{Kind, ObjectKey};
@@ -20,10 +23,12 @@ use legion_proto::v1::objects_client::ObjectsClient;
 use legion_proto::v1::{ApplyRequest, DeleteRequest, InitRequest, Object, ObjectRef};
 use legion_store::Store;
 use rcgen::{CertificateParams, Issuer, KeyPair};
+use ring::hmac;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tonic::transport::Channel;
@@ -57,7 +62,7 @@ impl Running {
                 election_timeout_max: 400,
                 ..default_raft_config()
             },
-            // The authority the tests run is on the loopback.
+            // The authority and mock DNS providers the tests run are on loopback.
             acme_loopback: true,
             protocol,
             ..ManagerConfig::new(dir.path(), &addr)
@@ -113,6 +118,22 @@ impl Running {
             .unwrap();
     }
 
+    async fn apply_secret(&self, name: &str, text: &str) {
+        let object = Object {
+            kind: "Secret".into(),
+            name: name.into(),
+            spec_json: json!({ "text": text }).to_string().into_bytes(),
+            ..Default::default()
+        };
+        ObjectsClient::new(self.channel().await)
+            .apply(ApplyRequest {
+                object: Some(object),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+
     fn secret(&self, namespace: &str, name: &str) -> Option<String> {
         let o = self
             .store
@@ -156,12 +177,13 @@ fn served(store: &Store, host: &str, token: &str) -> Option<String> {
 type Answers = Box<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
 
 /// A small ACME authority (RFC 8555): it trusts what it is sent without
-/// checking signatures, checks each HTTP-01 answer with `answers` when
-/// told the challenge is ready, and signs with a CA of its own.
+/// checking signatures, checks each HTTP-01 or DNS-01 answer with `answers`
+/// when told the challenge is ready, and signs with a CA of its own.
 struct Authority {
     base: String,
     issuer: Issuer<'static, KeyPair>,
     ca_pem: String,
+    dns_mode: bool,
     answers: Answers,
     state: Mutex<State>,
 }
@@ -188,6 +210,14 @@ struct FakeOrder {
 
 impl Authority {
     async fn start(answers: Answers) -> Arc<Authority> {
+        Self::start_with_mode(false, answers).await
+    }
+
+    async fn start_dns(answers: Answers) -> Arc<Authority> {
+        Self::start_with_mode(true, answers).await
+    }
+
+    async fn start_with_mode(dns_mode: bool, answers: Answers) -> Arc<Authority> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let ca = legion_pki::Ca::generate().unwrap();
@@ -198,6 +228,7 @@ impl Authority {
             base,
             issuer,
             ca_pem: ca.cert_pem().to_owned(),
+            dns_mode,
             answers,
             state: Mutex::new(State {
                 lifetime: Duration::from_secs(90 * 86_400),
@@ -336,6 +367,24 @@ impl Authority {
                     c.as_object_mut().unwrap().remove("error");
                     (StatusCode::OK, None, c)
                 }
+                ["chall-dns", n, i] => {
+                    let (n, i): (usize, usize) = (n.parse().unwrap(), i.parse().unwrap());
+                    let order = &state.orders[n];
+                    let (host, token) = (order.hosts[i].clone(), order.tokens[i].clone());
+                    let key_auth = format!("{token}.{}", state.thumbprint);
+                    let expected = URL_SAFE_NO_PAD.encode(Sha256::digest(key_auth.as_bytes()));
+                    let base_host = host.strip_prefix("*.").unwrap_or(&host);
+                    let checked = match (self.answers)(base_host, &expected) {
+                        Some(a) if a == expected => Ok(()),
+                        Some(a) => Err(format!("{host} TXT was {a:?}")),
+                        None => Err(format!("{host} had no matching TXT record")),
+                    };
+                    state.orders[n].checked[i] = Some(checked);
+                    let mut c = self.challenge(&state, n, i);
+                    c["status"] = json!("processing");
+                    c.as_object_mut().unwrap().remove("error");
+                    (StatusCode::OK, None, c)
+                }
                 ["finalize", n] => {
                     let n: usize = n.parse().unwrap();
                     let der = URL_SAFE_NO_PAD
@@ -402,9 +451,14 @@ impl Authority {
 
     fn challenge(&self, state: &State, n: usize, i: usize) -> Value {
         let o = &state.orders[n];
+        let (kind, url) = if self.dns_mode {
+            ("dns-01", format!("{}/chall-dns/{n}/{i}", self.base))
+        } else {
+            ("http-01", format!("{}/chall/{n}/{i}", self.base))
+        };
         let mut c = json!({
-            "type": "http-01",
-            "url": format!("{}/chall/{n}/{i}", self.base),
+            "type": kind,
+            "url": url,
             "token": o.tokens[i],
             "status": match &o.checked[i] {
                 None => "pending",
@@ -424,11 +478,21 @@ impl Authority {
     fn authorization(&self, state: &State, n: usize, i: usize) -> Value {
         let o = &state.orders[n];
         let challenge = self.challenge(state, n, i);
-        json!({
-            "identifier": {"type": "dns", "value": o.hosts[i]},
-            "status": challenge["status"],
-            "challenges": [challenge],
-        })
+        let host = &o.hosts[i];
+        if let Some(base) = host.strip_prefix("*.") {
+            json!({
+                "identifier": {"type": "dns", "value": base},
+                "wildcard": true,
+                "status": challenge["status"],
+                "challenges": [challenge],
+            })
+        } else {
+            json!({
+                "identifier": {"type": "dns", "value": host},
+                "status": challenge["status"],
+                "challenges": [challenge],
+            })
+        }
     }
 }
 
@@ -747,4 +811,692 @@ async fn a_route_changed_as_its_certificate_is_written_gets_none() {
         store.lock().unwrap().take();
         m.stop().await;
     }
+}
+
+// ============================================================================
+// DNS-01 integration tests (Webhook, Cloudflare, RFC 2136 + TSIG + UDP, cleanup)
+// ============================================================================
+
+type TxtRecords = Arc<Mutex<BTreeMap<String, Vec<String>>>>;
+
+fn has_txt(records: &TxtRecords, base_host: &str, expected: &str) -> Option<String> {
+    let fqdn = format!("_acme-challenge.{base_host}");
+    let map = records.lock().unwrap();
+    let vals = map.get(&fqdn)?;
+    if vals.iter().any(|v| v == expected) {
+        Some(expected.to_owned())
+    } else {
+        vals.first().cloned()
+    }
+}
+
+#[derive(Default)]
+struct WebhookLog {
+    records: TxtRecords,
+    events: Arc<Mutex<Vec<(String, String, String)>>>,
+}
+
+async fn start_mock_webhook(
+    expected_header: &'static str,
+    expected_val: &'static str,
+) -> (String, WebhookLog) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/dns", listener.local_addr().unwrap());
+    let log = WebhookLog::default();
+    let records = log.records.clone();
+    let events = log.events.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((s, _)) = listener.accept().await else {
+                break;
+            };
+            let records = records.clone();
+            let events = events.clone();
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                    let records = records.clone();
+                    let events = events.clone();
+                    async move {
+                        let got = req
+                            .headers()
+                            .get(expected_header)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if got != expected_val {
+                            return Ok::<_, Infallible>(
+                                Response::builder()
+                                    .status(StatusCode::UNAUTHORIZED)
+                                    .body(Full::new(Bytes::from("bad auth")))
+                                    .unwrap(),
+                            );
+                        }
+                        let body = req.into_body().collect().await.unwrap().to_bytes();
+                        let v: Value = serde_json::from_slice(&body).unwrap();
+                        let action = v["action"].as_str().unwrap().to_owned();
+                        let fqdn = v["fqdn"].as_str().unwrap().to_owned();
+                        let value = v["value"].as_str().unwrap().to_owned();
+                        events
+                            .lock()
+                            .unwrap()
+                            .push((action.clone(), fqdn.clone(), value.clone()));
+                        let mut map = records.lock().unwrap();
+                        match action.as_str() {
+                            "present" => map.entry(fqdn).or_default().push(value),
+                            "cleanup" => {
+                                if let Some(list) = map.get_mut(&fqdn) {
+                                    if let Some(pos) = list.iter().position(|x| x == &value) {
+                                        list.remove(pos);
+                                    }
+                                    if list.is_empty() {
+                                        map.remove(&fqdn);
+                                    }
+                                }
+                            }
+                            other => panic!("unexpected webhook action {other:?}"),
+                        }
+                        Ok(Response::builder()
+                            .status(StatusCode::OK)
+                            .body(Full::new(Bytes::from("{\"ok\":true}")))
+                            .unwrap())
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(s), svc)
+                    .await;
+            });
+        }
+    });
+    (url, log)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dns01_wildcard_and_apex_via_webhook_present_validate_and_cleanup() {
+    let (hook_url, hook) = start_mock_webhook("x-dns-key", "tok-super-secret").await;
+    let check_records = hook.records.clone();
+    let authority = Authority::start_dns(Box::new(move |base_host, expected| {
+        has_txt(&check_records, base_host, expected)
+    }))
+    .await;
+    let m = Running::start().await;
+    m.apply_secret("dns-hook-key", "super-secret").await;
+    let dir = authority.directory();
+
+    let dns_cfg = json!({
+        "propagationTimeoutSeconds": 0,
+        "webhook": {
+            "endpoint": hook_url,
+            "authSecret": "dns-hook-key",
+            "authHeader": "x-dns-key",
+            "authPrefix": "tok-",
+        }
+    });
+    // Two routes sharing one Secret: apex + wildcard.
+    m.apply_route(
+        "apex",
+        json!({
+            "host": "example.org",
+            "path": "/",
+            "service": "web",
+            "tls": {
+                "secret": "wild-cert",
+                "acme": {"directory": dir, "email": "ops@example.org", "dns": dns_cfg},
+            },
+        }),
+    )
+    .await;
+    m.apply_route(
+        "wild",
+        json!({
+            "host": "*.example.org",
+            "path": "/",
+            "service": "web",
+            "tls": {
+                "secret": "wild-cert",
+                "acme": {"directory": dir, "email": "ops@example.org", "dns": dns_cfg},
+            },
+        }),
+    )
+    .await;
+
+    until("wildcard + apex certificate issued", || {
+        m.secret("default", "wild-cert").is_some_and(|pem| {
+            let names = legion_pki::dns_names(&pem).unwrap();
+            names == ["*.example.org", "example.org"]
+        })
+    })
+    .await;
+    // Cleanup runs right after validation; wait briefly for any in-flight cleanup.
+    until("all TXT records cleaned up", || {
+        hook.records.lock().unwrap().is_empty()
+    })
+    .await;
+
+    let events = hook.events.lock().unwrap().clone();
+    let presents = events.iter().filter(|(a, _, _)| a == "present").count();
+    let cleanups = events.iter().filter(|(a, _, _)| a == "cleanup").count();
+    assert!(
+        presents >= 2,
+        "expected at least 2 present events, got {events:?}"
+    );
+    assert_eq!(
+        presents, cleanups,
+        "every present must have a cleanup: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|(_, fqdn, _)| fqdn == "_acme-challenge.example.org")
+    );
+
+    m.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dns01_wildcard_via_cloudflare_auto_zone_and_cleanup() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}/client/v4", listener.local_addr().unwrap());
+    let records: TxtRecords = Default::default();
+    let by_id: Arc<Mutex<BTreeMap<String, (String, String)>>> = Default::default();
+    let zone_queries: Arc<Mutex<Vec<String>>> = Default::default();
+    let next_id = Arc::new(AtomicUsize::new(1));
+
+    {
+        let records = records.clone();
+        let by_id = by_id.clone();
+        let zone_queries = zone_queries.clone();
+        let next_id = next_id.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = listener.accept().await else {
+                    break;
+                };
+                let records = records.clone();
+                let by_id = by_id.clone();
+                let zone_queries = zone_queries.clone();
+                let next_id = next_id.clone();
+                tokio::spawn(async move {
+                    let svc =
+                        hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                            let records = records.clone();
+                            let by_id = by_id.clone();
+                            let zone_queries = zone_queries.clone();
+                            let next_id = next_id.clone();
+                            async move {
+                                let auth = req
+                                    .headers()
+                                    .get("authorization")
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or("");
+                                if auth != "Bearer cf-test-token" {
+                                    return Ok::<_, Infallible>(
+                                        Response::builder()
+                                            .status(StatusCode::UNAUTHORIZED)
+                                            .body(Full::new(Bytes::from("{\"success\":false}")))
+                                            .unwrap(),
+                                    );
+                                }
+                                let method = req.method().clone();
+                                let path = req.uri().path().to_owned();
+                                let query = req.uri().query().unwrap_or("").to_owned();
+                                let body = req.into_body().collect().await.unwrap().to_bytes();
+
+                                if method == Method::GET && path == "/client/v4/zones" {
+                                    let name = query
+                                        .split('&')
+                                        .find_map(|kv| kv.strip_prefix("name="))
+                                        .unwrap_or("")
+                                        .to_owned();
+                                    zone_queries.lock().unwrap().push(name.clone());
+                                    let resp = if name == "example.org" {
+                                        json!({"success": true, "result": [{"id": "zone-42"}]})
+                                    } else {
+                                        json!({"success": true, "result": []})
+                                    };
+                                    return Ok(Response::builder()
+                                        .status(StatusCode::OK)
+                                        .body(Full::new(Bytes::from(resp.to_string())))
+                                        .unwrap());
+                                }
+                                if method == Method::POST
+                                    && path == "/client/v4/zones/zone-42/dns_records"
+                                {
+                                    let v: Value = serde_json::from_slice(&body).unwrap();
+                                    assert_eq!(v["type"], "TXT");
+                                    let fqdn = v["name"].as_str().unwrap().to_owned();
+                                    let content = v["content"].as_str().unwrap().to_owned();
+                                    let id =
+                                        format!("rec-{}", next_id.fetch_add(1, Ordering::SeqCst));
+                                    records
+                                        .lock()
+                                        .unwrap()
+                                        .entry(fqdn.clone())
+                                        .or_default()
+                                        .push(content.clone());
+                                    by_id.lock().unwrap().insert(id.clone(), (fqdn, content));
+                                    let resp = json!({"success": true, "result": {"id": id}});
+                                    return Ok(Response::builder()
+                                        .status(StatusCode::OK)
+                                        .body(Full::new(Bytes::from(resp.to_string())))
+                                        .unwrap());
+                                }
+                                if method == Method::DELETE
+                                    && let Some(id) =
+                                        path.strip_prefix("/client/v4/zones/zone-42/dns_records/")
+                                {
+                                    if let Some((fqdn, content)) = by_id.lock().unwrap().remove(id)
+                                    {
+                                        let mut map = records.lock().unwrap();
+                                        if let Some(list) = map.get_mut(&fqdn) {
+                                            if let Some(pos) =
+                                                list.iter().position(|x| x == &content)
+                                            {
+                                                list.remove(pos);
+                                            }
+                                            if list.is_empty() {
+                                                map.remove(&fqdn);
+                                            }
+                                        }
+                                    }
+                                    return Ok(Response::builder()
+                                        .status(StatusCode::OK)
+                                        .body(Full::new(Bytes::from("{\"success\":true}")))
+                                        .unwrap());
+                                }
+                                panic!("unexpected Cloudflare request {method} {path}?{query}");
+                            }
+                        });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(s), svc)
+                        .await;
+                });
+            }
+        });
+    }
+
+    let check_records = records.clone();
+    let authority = Authority::start_dns(Box::new(move |base_host, expected| {
+        has_txt(&check_records, base_host, expected)
+    }))
+    .await;
+    let m = Running::start().await;
+    m.apply_secret("cf-token", "cf-test-token\n").await;
+
+    m.apply_route(
+        "wild-app",
+        json!({
+            "host": "*.app.example.org",
+            "path": "/",
+            "service": "web",
+            "tls": {
+                "secret": "cf-cert",
+                "acme": {
+                    "directory": authority.directory(),
+                    "email": "ops@example.org",
+                    "dns": {
+                        "propagationTimeoutSeconds": 0,
+                        "cloudflare": {
+                            "apiTokenSecret": "cf-token",
+                            "apiBase": api_base,
+                        }
+                    }
+                }
+            }
+        }),
+    )
+    .await;
+
+    until("Cloudflare wildcard certificate issued", || {
+        m.secret("default", "cf-cert")
+            .is_some_and(|pem| legion_pki::dns_names(&pem).unwrap() == ["*.app.example.org"])
+    })
+    .await;
+    until("Cloudflare TXT record deleted", || {
+        records.lock().unwrap().is_empty() && by_id.lock().unwrap().is_empty()
+    })
+    .await;
+
+    let queried = zone_queries.lock().unwrap().clone();
+    assert_eq!(
+        queried,
+        vec!["app.example.org".to_owned(), "example.org".to_owned()],
+        "zone discovery should walk parent labels"
+    );
+    m.stop().await;
+}
+
+/// Decodes a DNS wire name (no compression pointers expected in queries/updates).
+fn decode_wire_name(buf: &[u8], mut offset: usize) -> (String, usize) {
+    let mut labels = Vec::new();
+    loop {
+        let len = buf[offset] as usize;
+        offset += 1;
+        if len == 0 {
+            break;
+        }
+        labels.push(
+            std::str::from_utf8(&buf[offset..offset + len])
+                .unwrap()
+                .to_ascii_lowercase(),
+        );
+        offset += len;
+    }
+    (labels.join("."), offset)
+}
+
+/// Verifies an RFC 2136 UPDATE packet with an RFC 8945 TSIG HMAC-SHA256 RR,
+/// returning `(txid, is_add, fqdn, txt_value)` on valid MAC.
+fn parse_and_verify_rfc2136(
+    packet: &[u8],
+    tsig_key: &[u8],
+) -> Result<(u16, bool, String, String), u8> {
+    if packet.len() < 12 {
+        return Err(1); // FORMERR
+    }
+    let txid = u16::from_be_bytes([packet[0], packet[1]]);
+    let opcode = (packet[2] >> 3) & 0x0f;
+    let zocount = u16::from_be_bytes([packet[4], packet[5]]);
+    let prcount = u16::from_be_bytes([packet[6], packet[7]]);
+    let upcount = u16::from_be_bytes([packet[8], packet[9]]);
+    let adcount = u16::from_be_bytes([packet[10], packet[11]]);
+    if opcode != 5 || zocount != 1 || prcount != 0 || upcount != 1 || adcount != 1 {
+        return Err(1);
+    }
+
+    // Zone section: <zone> SOA IN
+    let (_zone, mut off) = decode_wire_name(packet, 12);
+    off += 4; // TYPE + CLASS
+
+    // Update section: <fqdn> TXT <IN|NONE> <ttl> <rdlen> <len><txt>
+    let (fqdn, next) = decode_wire_name(packet, off);
+    off = next;
+    let rtype = u16::from_be_bytes([packet[off], packet[off + 1]]);
+    let rclass = u16::from_be_bytes([packet[off + 2], packet[off + 3]]);
+    let rdlen = u16::from_be_bytes([packet[off + 8], packet[off + 9]]) as usize;
+    off += 10;
+    if rtype != 16 || rdlen < 1 {
+        return Err(1);
+    }
+    let txt_len = packet[off] as usize;
+    let txt = std::str::from_utf8(&packet[off + 1..off + 1 + txt_len])
+        .unwrap()
+        .to_owned();
+    off += rdlen;
+
+    let is_add = match rclass {
+        1 => true,    // IN
+        254 => false, // NONE
+        _ => return Err(1),
+    };
+
+    // Additional section: TSIG RR starting at `tsig_start`.
+    let tsig_start = off;
+    let (key_name, next) = decode_wire_name(packet, off);
+    let key_name_wire = &packet[tsig_start..next];
+    off = next;
+    let tsig_type = u16::from_be_bytes([packet[off], packet[off + 1]]);
+    let tsig_class = u16::from_be_bytes([packet[off + 2], packet[off + 3]]);
+    let tsig_ttl = &packet[off + 4..off + 8];
+    let _tsig_rdlen = u16::from_be_bytes([packet[off + 8], packet[off + 9]]);
+    off += 10;
+    if tsig_type != 250 || tsig_class != 255 || key_name != "acme-key.example.org" {
+        return Err(9); // NOTAUTH
+    }
+    let alg_start = off;
+    let (_alg_name, next) = decode_wire_name(packet, off);
+    let alg_wire = &packet[alg_start..next];
+    off = next;
+    let time_and_fudge = &packet[off..off + 8];
+    off += 8;
+    let mac_len = u16::from_be_bytes([packet[off], packet[off + 1]]) as usize;
+    off += 2;
+    let mac = &packet[off..off + mac_len];
+    off += mac_len;
+    off += 2; // Original ID
+    let error_and_other = &packet[off..off + 4];
+
+    // Reconstruct RFC 8945 §3.4.2 signing input: unsigned message (ADCOUNT=0) + TSIG variables.
+    let mut unsigned = packet[..tsig_start].to_vec();
+    unsigned[10] = 0;
+    unsigned[11] = 0;
+    unsigned.extend_from_slice(key_name_wire);
+    unsigned.extend_from_slice(&255u16.to_be_bytes());
+    unsigned.extend_from_slice(tsig_ttl);
+    unsigned.extend_from_slice(alg_wire);
+    unsigned.extend_from_slice(time_and_fudge);
+    unsigned.extend_from_slice(error_and_other);
+
+    let key = hmac::Key::new(hmac::HMAC_SHA256, tsig_key);
+    hmac::verify(&key, &unsigned, mac).map_err(|_| 9u8)?;
+    Ok((txid, is_add, fqdn, txt))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dns01_wildcard_via_rfc2136_tsig_and_udp_propagation() {
+    let tsig_key_bytes = b"0123456789abcdef0123456789abcdef".to_vec();
+    let tsig_key_b64 = STANDARD.encode(&tsig_key_bytes);
+
+    let records: TxtRecords = Default::default();
+    let adds = Arc::new(AtomicUsize::new(0));
+    let deletes = Arc::new(AtomicUsize::new(0));
+    let udp_queries = Arc::new(AtomicUsize::new(0));
+
+    // Mock RFC 2136 TCP server with real TSIG HMAC-SHA256 verification.
+    let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tcp_addr = tcp_listener.local_addr().unwrap().to_string();
+    {
+        let records = records.clone();
+        let adds = adds.clone();
+        let deletes = deletes.clone();
+        let key = tsig_key_bytes.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = tcp_listener.accept().await else {
+                    break;
+                };
+                let records = records.clone();
+                let adds = adds.clone();
+                let deletes = deletes.clone();
+                let key = key.clone();
+                tokio::spawn(async move {
+                    let mut len_buf = [0u8; 2];
+                    if stream.read_exact(&mut len_buf).await.is_err() {
+                        return;
+                    }
+                    let len = u16::from_be_bytes(len_buf) as usize;
+                    let mut pkt = vec![0u8; len];
+                    if stream.read_exact(&mut pkt).await.is_err() {
+                        return;
+                    }
+                    let (txid, rcode) = match parse_and_verify_rfc2136(&pkt, &key) {
+                        Ok((txid, is_add, fqdn, val)) => {
+                            let mut map = records.lock().unwrap();
+                            if is_add {
+                                adds.fetch_add(1, Ordering::SeqCst);
+                                map.entry(fqdn).or_default().push(val);
+                            } else {
+                                deletes.fetch_add(1, Ordering::SeqCst);
+                                if let Some(list) = map.get_mut(&fqdn) {
+                                    if let Some(pos) = list.iter().position(|x| x == &val) {
+                                        list.remove(pos);
+                                    }
+                                    if list.is_empty() {
+                                        map.remove(&fqdn);
+                                    }
+                                }
+                            }
+                            (txid, 0u8)
+                        }
+                        Err(rc) => (u16::from_be_bytes([pkt[0], pkt[1]]), rc),
+                    };
+                    let mut resp = [0u8; 12];
+                    resp[0..2].copy_from_slice(&txid.to_be_bytes());
+                    resp[2] = 0xa8; // QR=1, Opcode=5 (UPDATE)
+                    resp[3] = rcode;
+                    let _ = stream.write_all(&12u16.to_be_bytes()).await;
+                    let _ = stream.write_all(&resp).await;
+                });
+            }
+        });
+    }
+
+    // Mock UDP DNS server answering TXT queries for propagation polling.
+    let udp = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let udp_addr = udp.local_addr().unwrap().to_string();
+    {
+        let udp = udp.clone();
+        let records = records.clone();
+        let udp_queries = udp_queries.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 1500];
+            loop {
+                let Ok((n, peer)) = udp.recv_from(&mut buf).await else {
+                    break;
+                };
+                if n < 12 {
+                    continue;
+                }
+                let (qname, qend) = decode_wire_name(&buf[..n], 12);
+                let qtype = u16::from_be_bytes([buf[qend], buf[qend + 1]]);
+                udp_queries.fetch_add(1, Ordering::SeqCst);
+                let vals = if qtype == 16 {
+                    records
+                        .lock()
+                        .unwrap()
+                        .get(&qname)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let mut resp = Vec::with_capacity(256);
+                resp.extend_from_slice(&buf[0..2]); // ID
+                resp.extend_from_slice(&0x8400u16.to_be_bytes()); // QR=1, AA=1, NOERROR
+                resp.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+                resp.extend_from_slice(&(vals.len() as u16).to_be_bytes()); // ANCOUNT
+                resp.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
+                resp.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+                resp.extend_from_slice(&buf[12..qend + 4]); // Echo Question
+                for val in vals {
+                    resp.extend_from_slice(&[0xc0, 0x0c]); // Compressed QNAME pointer
+                    resp.extend_from_slice(&16u16.to_be_bytes()); // TXT
+                    resp.extend_from_slice(&1u16.to_be_bytes()); // IN
+                    resp.extend_from_slice(&60u32.to_be_bytes()); // TTL
+                    resp.extend_from_slice(&((val.len() + 1) as u16).to_be_bytes());
+                    resp.push(val.len() as u8);
+                    resp.extend_from_slice(val.as_bytes());
+                }
+                let _ = udp.send_to(&resp, peer).await;
+            }
+        });
+    }
+
+    let check_records = records.clone();
+    let authority = Authority::start_dns(Box::new(move |base_host, expected| {
+        has_txt(&check_records, base_host, expected)
+    }))
+    .await;
+    let m = Running::start().await;
+    m.apply_secret("tsig-key", &tsig_key_b64).await;
+
+    m.apply_route(
+        "dns-wild",
+        json!({
+            "host": "*.corp.example.org",
+            "path": "/",
+            "service": "web",
+            "tls": {
+                "secret": "rfc-cert",
+                "acme": {
+                    "directory": authority.directory(),
+                    "email": "ops@example.org",
+                    "dns": {
+                        "propagationTimeoutSeconds": 10,
+                        "propagationNameserver": udp_addr,
+                        "rfc2136": {
+                            "server": tcp_addr,
+                            "zone": "example.org",
+                            "tsigKeyName": "acme-key.example.org",
+                            "tsigSecret": "tsig-key",
+                            "tsigAlgorithm": "hmac-sha256",
+                        }
+                    }
+                }
+            }
+        }),
+    )
+    .await;
+
+    until("RFC 2136 wildcard certificate issued", || {
+        m.secret("default", "rfc-cert")
+            .is_some_and(|pem| legion_pki::dns_names(&pem).unwrap() == ["*.corp.example.org"])
+    })
+    .await;
+    until("RFC 2136 TXT record cleaned up", || {
+        records.lock().unwrap().is_empty()
+    })
+    .await;
+
+    assert!(adds.load(Ordering::SeqCst) >= 1, "expected RFC 2136 ADD");
+    assert!(
+        deletes.load(Ordering::SeqCst) >= 1,
+        "expected RFC 2136 DELETE"
+    );
+    assert!(
+        udp_queries.load(Ordering::SeqCst) >= 1,
+        "expected UDP DNS propagation poll"
+    );
+    m.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dns01_cleans_up_txt_records_when_validation_fails() {
+    let (hook_url, hook) = start_mock_webhook("authorization", "Bearer hook-secret").await;
+    // Authority always rejects DNS-01 validation.
+    let authority = Authority::start_dns(Box::new(|_, _| None)).await;
+    let m = Running::start().await;
+    m.apply_secret("hook-secret", "hook-secret").await;
+
+    m.apply_route(
+        "fail-wild",
+        json!({
+            "host": "*.fail.example.org",
+            "path": "/",
+            "service": "web",
+            "tls": {
+                "secret": "fail-cert",
+                "acme": {
+                    "directory": authority.directory(),
+                    "email": "ops@example.org",
+                    "dns": {
+                        "propagationTimeoutSeconds": 0,
+                        "webhook": {
+                            "endpoint": hook_url,
+                            "authSecret": "hook-secret",
+                        }
+                    }
+                }
+            }
+        }),
+    )
+    .await;
+
+    until("DNS-01 validation failure recorded", || {
+        m.status("fail-wild").acme.is_some_and(|a| a.failures == 1)
+    })
+    .await;
+
+    // Even though ACME validation failed, cleanup must have run.
+    assert!(
+        hook.records.lock().unwrap().is_empty(),
+        "stale TXT record was not cleaned up"
+    );
+    let events = hook.events.lock().unwrap().clone();
+    assert_eq!(events.len(), 2, "expected present + cleanup: {events:?}");
+    assert_eq!(events[0].0, "present");
+    assert_eq!(events[1].0, "cleanup");
+    assert_eq!(events[0].1, "_acme-challenge.fail.example.org");
+    assert_eq!(events[0].2, events[1].2);
+    assert!(m.secret("default", "fail-cert").is_none());
+
+    m.stop().await;
 }

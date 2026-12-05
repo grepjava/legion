@@ -2,10 +2,13 @@
 //! each request sent to a ready task of the service its route names, by
 //! the task's address and port. Routes match the `Host` header and the
 //! longest path prefix, an exact host before a wildcard; tasks take turns.
-//! The backend sees the client in `X-Forwarded-For`. Upgrades (WebSocket)
-//! pass through. Clients speak HTTP/1.1 or HTTP/2 (over TLS by ALPN, in
-//! the clear by its preface); backends HTTP/1.1, over connections kept
-//! open for the next request.
+//! The backend sees the client in `X-Forwarded-For`. Upgrades (HTTP/1.1
+//! WebSocket and RFC 8441 WebSocket over HTTP/2) pass through. Clients speak
+//! HTTP/1.1 or HTTP/2 (over TLS by ALPN, in the clear by its preface);
+//! backends speak HTTP/1.1 by default or HTTP/2 cleartext (`h2c` / `grpc`),
+//! over connections kept open for the next request. Safe and idempotent
+//! requests retry on another ready task when a backend refuses or resets the
+//! connection before sending response headers.
 //!
 //! HTTPS serves the hosts of routes with `tls`, each with the certificate
 //! in its Secret, chosen by SNI; the Secrets are read again when routes
@@ -20,17 +23,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, combinators::BoxBody};
-use hyper::body::Incoming;
-use hyper::header::{HOST, HeaderValue};
-use hyper::{Request, Response, StatusCode};
+use http_body_util::{BodyExt, Full, Limited, combinators::BoxBody};
+use hyper::body::{Body as _, Incoming};
+use hyper::header::{HOST, HeaderMap, HeaderName, HeaderValue};
+use hyper::{Method, Request, Response, StatusCode, Version};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
 use legion_api::dispatch::{Endpoints, Routes};
+use legion_api::route::BackendProtocol;
 use legion_api::service::Protocol;
+use ring::rand::{SecureRandom, SystemRandom};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
@@ -50,6 +57,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a connection to a backend is kept open for another request.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Largest request body buffered for idempotent retries when `retries > 0`.
+const MAX_RETRY_BODY: u64 = 64 * 1024;
+
 /// Where an ACME authority asks for a challenge's key authorization.
 const CHALLENGE_PATH: &str = "/.well-known/acme-challenge/";
 
@@ -61,8 +71,25 @@ struct Proxy {
     endpoints: watch::Receiver<Endpoints>,
     turn: AtomicUsize,
     https: bool,
-    /// To the backends, keeping connections open between requests.
-    client: Client<HttpConnector, Incoming>,
+    /// HTTP/1.1 to the backends, keeping connections open between requests.
+    client: Client<HttpConnector, Body>,
+    /// HTTP/2 cleartext (`h2c` / `grpc`) to the backends, multiplexed.
+    h2_client: Client<HttpConnector, Body>,
+    rng: SystemRandom,
+}
+
+/// A matched route and its candidate backend addresses in round-robin order.
+struct ResolvedRoute {
+    protocol: BackendProtocol,
+    retries: Option<u32>,
+    addrs: Vec<SocketAddr>,
+    start: usize,
+}
+
+impl ResolvedRoute {
+    fn addr(&self, attempt: usize) -> SocketAddr {
+        self.addrs[(self.start + attempt) % self.addrs.len()]
+    }
 }
 
 /// Serves HTTP on `listener` until the task is dropped.
@@ -95,18 +122,27 @@ async fn run(
     endpoints: watch::Receiver<Endpoints>,
     tls: Option<TlsAcceptor>,
 ) {
-    let mut connector = HttpConnector::new();
-    connector.set_connect_timeout(Some(CONNECT_TIMEOUT));
-    connector.set_nodelay(true);
+    let make_connector = || {
+        let mut connector = HttpConnector::new();
+        connector.set_connect_timeout(Some(CONNECT_TIMEOUT));
+        connector.set_nodelay(true);
+        connector
+    };
     let client = Client::builder(TokioExecutor::new())
         .pool_idle_timeout(IDLE_TIMEOUT)
-        .build(connector);
+        .build(make_connector());
+    let h2_client = Client::builder(TokioExecutor::new())
+        .http2_only(true)
+        .pool_idle_timeout(IDLE_TIMEOUT)
+        .build(make_connector());
     let proxy = Arc::new(Proxy {
         routes,
         endpoints,
         turn: AtomicUsize::new(0),
         https: tls.is_some(),
         client,
+        h2_client,
+        rng: SystemRandom::new(),
     });
     loop {
         let (stream, client) = match listener.accept().await {
@@ -142,7 +178,8 @@ where
         let proxy = proxy.clone();
         async move { Ok::<_, Infallible>(proxy.handle(req, client).await) }
     });
-    let builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+    let mut builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+    builder.http2().enable_connect_protocol();
     let conn = builder.serve_connection_with_upgrades(TokioIo::new(io), service);
     if let Err(e) = conn.await {
         tracing::debug!(%client, "ingress connection: {e}");
@@ -250,13 +287,27 @@ pub async fn follow_certificates<F, Fut>(
 }
 
 fn reply(status: StatusCode, message: &str) -> Response<Body> {
-    let mut r = Response::new(
-        Full::new(Bytes::from(format!("{message}\n")))
-            .map_err(|never| match never {})
-            .boxed(),
-    );
+    let mut r = Response::new(full_body(Bytes::from(format!("{message}\n"))));
     *r.status_mut() = status;
     r
+}
+
+fn full_body(bytes: Bytes) -> Body {
+    Full::new(bytes).map_err(|never| match never {}).boxed()
+}
+
+fn format_error(backend: SocketAddr, e: &hyper_util::client::legacy::Error) -> Response<Body> {
+    if timed_out(e) {
+        return reply(
+            StatusCode::GATEWAY_TIMEOUT,
+            &format!("{backend}: timed out"),
+        );
+    }
+    let why = std::iter::successors(Some(e as &dyn std::error::Error), |e| e.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ");
+    reply(StatusCode::BAD_GATEWAY, &format!("{backend}: {why}"))
 }
 
 impl Proxy {
@@ -269,8 +320,8 @@ impl Proxy {
             .find_map(|r| r.challenges.get(token).cloned())
     }
 
-    /// The backend for a request: a ready task's address and port.
-    fn backend(&self, host: &str, path: &str) -> Result<SocketAddr, (StatusCode, String)> {
+    /// Resolves the route and all ready backend addresses for `(host, path)`.
+    fn resolve(&self, host: &str, path: &str) -> Result<ResolvedRoute, (StatusCode, String)> {
         let routes = self.routes.borrow();
         let route = routes
             .iter()
@@ -309,9 +360,53 @@ impl Proxy {
                 format!("no ready task of {}", route.spec.service),
             ));
         }
-        let n = self.turn.fetch_add(1, Ordering::Relaxed) % service.ready.len();
-        let ip: Ipv4Addr = service.ready[n];
-        Ok(SocketAddr::from((ip, port.target)))
+        let start = self.turn.fetch_add(1, Ordering::Relaxed) % service.ready.len();
+        let addrs = service
+            .ready
+            .iter()
+            .map(|&ip: &Ipv4Addr| SocketAddr::from((ip, port.target)))
+            .collect();
+        Ok(ResolvedRoute {
+            protocol: route.spec.protocol,
+            retries: route.spec.retries,
+            addrs,
+            start,
+        })
+    }
+
+    fn apply_forwarded_headers(
+        &self,
+        headers: &mut HeaderMap,
+        client: SocketAddr,
+        host: &str,
+        authority: Option<&str>,
+    ) {
+        // Earlier proxies' addresses, on as many header lines as they came.
+        let forwarded: Vec<&str> = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        let forwarded = match forwarded.is_empty() {
+            true => client.ip().to_string(),
+            false => format!("{}, {}", forwarded.join(", "), client.ip()),
+        };
+        if let Ok(v) = HeaderValue::from_str(&forwarded) {
+            headers.insert("x-forwarded-for", v);
+        }
+        if let Ok(v) = HeaderValue::from_str(host) {
+            headers.insert("x-forwarded-host", v);
+        }
+        let proto = if self.https { "https" } else { "http" };
+        headers.insert("x-forwarded-proto", HeaderValue::from_static(proto));
+        // An HTTP/2 request names its host in its URI alone; an HTTP/1.1
+        // backend reads it from `Host`.
+        if !headers.contains_key(HOST)
+            && let Some(authority) = authority
+            && let Ok(v) = HeaderValue::from_str(authority)
+        {
+            headers.insert(HOST, v);
+        }
     }
 
     async fn handle(&self, mut req: Request<Incoming>, client: SocketAddr) -> Response<Body> {
@@ -330,93 +425,386 @@ impl Proxy {
         if let Some(token) = req.uri().path().strip_prefix(CHALLENGE_PATH)
             && let Some(answer) = self.challenge(&host, token)
         {
-            let mut r = Response::new(
-                Full::new(Bytes::from(answer))
-                    .map_err(|n| match n {})
-                    .boxed(),
-            );
+            let mut r = Response::new(full_body(Bytes::from(answer)));
             r.headers_mut().insert(
                 hyper::header::CONTENT_TYPE,
                 HeaderValue::from_static("application/octet-stream"),
             );
             return r;
         }
-        let backend = match self.backend(&host, req.uri().path()) {
+        let resolved = match self.resolve(&host, req.uri().path()) {
             Ok(b) => b,
             Err((status, why)) => return reply(status, &why),
         };
 
-        // Only HTTP/1.1 upgrades: HTTP/2 has none (nor a 101 to answer).
-        let wants_upgrade = req.version() == hyper::Version::HTTP_11
-            && req.headers().contains_key(hyper::header::UPGRADE);
-        let headers = req.headers_mut();
-        hop_by_hop(headers, wants_upgrade);
-        // Earlier proxies' addresses, on as many header lines as they came.
-        let forwarded: Vec<&str> = headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .collect();
-        let forwarded = match forwarded.is_empty() {
-            true => client.ip().to_string(),
-            false => format!("{}, {}", forwarded.join(", "), client.ip()),
-        };
-        if let Ok(v) = HeaderValue::from_str(&forwarded) {
-            headers.insert("x-forwarded-for", v);
-        }
-        if let Ok(v) = HeaderValue::from_str(&host) {
-            headers.insert("x-forwarded-host", v);
-        }
-        let proto = if self.https { "https" } else { "http" };
-        headers.insert("x-forwarded-proto", HeaderValue::from_static(proto));
-        // An HTTP/2 request names its host in its URI alone; the backend
-        // speaks HTTP/1.1 and reads it from `Host`.
-        if !headers.contains_key(HOST)
-            && let Some(authority) = req.uri().authority()
-            && let Ok(v) = HeaderValue::from_str(authority.as_str())
+        // RFC 8441 Extended CONNECT (e.g. WebSocket over HTTP/2).
+        if req.method() == Method::CONNECT
+            && let Some(ext_proto) = req.extensions().get::<hyper::ext::Protocol>().cloned()
         {
-            req.headers_mut().insert(HOST, v);
+            return self
+                .handle_h2_connect(req, client, &host, &resolved, ext_proto)
+                .await;
         }
-        *req.version_mut() = hyper::Version::HTTP_11;
-        let pq = req.uri().path_and_query().map_or("/", |pq| pq.as_str());
-        *req.uri_mut() = match format!("http://{backend}{pq}").parse() {
-            Ok(uri) => uri,
-            Err(e) => return reply(StatusCode::BAD_REQUEST, &format!("{pq}: {e}")),
-        };
 
-        let upgrade = wants_upgrade.then(|| hyper::upgrade::on(&mut req));
-        let mut resp = match self.client.request(req).await {
-            Ok(r) => r,
-            Err(e) if timed_out(&e) => {
-                return reply(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    &format!("{backend}: timed out"),
+        // Only HTTP/1.1 upgrades: HTTP/2 uses Extended CONNECT (handled above).
+        let wants_upgrade = req.version() == Version::HTTP_11
+            && req.headers().contains_key(hyper::header::UPGRADE)
+            && resolved.protocol == BackendProtocol::Http1;
+
+        let authority = req.uri().authority().map(|a| a.as_str().to_owned());
+        let pq = req
+            .uri()
+            .path_and_query()
+            .map_or("/", |pq| pq.as_str())
+            .to_owned();
+
+        match resolved.protocol {
+            BackendProtocol::Http1 => {
+                hop_by_hop(req.headers_mut(), wants_upgrade);
+                self.apply_forwarded_headers(
+                    req.headers_mut(),
+                    client,
+                    &host,
+                    authority.as_deref(),
                 );
             }
-            Err(e) => {
-                let why = std::iter::successors(Some(&e as &dyn std::error::Error), |e| e.source())
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(": ");
-                return reply(StatusCode::BAD_GATEWAY, &format!("{backend}: {why}"));
+            BackendProtocol::H2c => {
+                hop_by_hop_h2(req.headers_mut());
+                self.apply_forwarded_headers(
+                    req.headers_mut(),
+                    client,
+                    &host,
+                    authority.as_deref(),
+                );
+                // hyper's HTTP/2 client sets `:authority` from the request URI;
+                // keeping a different `Host` header can confuse strict h2 servers,
+                // while `X-Forwarded-Host` carries the original host name.
+                req.headers_mut().remove(HOST);
             }
-        };
-        if resp.status() == StatusCode::SWITCHING_PROTOCOLS
-            && let Some(client_side) = upgrade
-        {
-            let backend_side = hyper::upgrade::on(&mut resp);
-            tokio::spawn(async move {
-                let (Ok(c), Ok(b)) = (client_side.await, backend_side.await) else {
-                    return;
-                };
-                let (mut c, mut b) = (TokioIo::new(c), TokioIo::new(b));
-                let _ = tokio::io::copy_bidirectional(&mut c, &mut b).await;
-            });
-        } else {
-            hop_by_hop(resp.headers_mut(), false);
         }
-        resp.map(BodyExt::boxed)
+
+        if wants_upgrade {
+            let backend = resolved.addr(0);
+            *req.version_mut() = Version::HTTP_11;
+            *req.uri_mut() = match format!("http://{backend}{pq}").parse() {
+                Ok(uri) => uri,
+                Err(e) => return reply(StatusCode::BAD_REQUEST, &format!("{pq}: {e}")),
+            };
+            let upgrade = hyper::upgrade::on(&mut req);
+            let out_req = req.map(BodyExt::boxed);
+            let mut resp = match self.client.request(out_req).await {
+                Ok(r) => r,
+                Err(e) => return format_error(backend, &e),
+            };
+            if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
+                let backend_side = hyper::upgrade::on(&mut resp);
+                tokio::spawn(async move {
+                    let (Ok(c), Ok(b)) = (upgrade.await, backend_side.await) else {
+                        return;
+                    };
+                    let (mut c, mut b) = (TokioIo::new(c), TokioIo::new(b));
+                    let _ = tokio::io::copy_bidirectional(&mut c, &mut b).await;
+                });
+            } else {
+                hop_by_hop(resp.headers_mut(), false);
+            }
+            return resp.map(BodyExt::boxed);
+        }
+
+        let max_retries = retry_budget(req.method(), resolved.retries, resolved.addrs.len());
+        let (parts, incoming) = req.into_parts();
+        let hint = incoming.size_hint();
+        let buffered_body = if max_retries > 0 && hint.exact() == Some(0) {
+            Some(Bytes::new())
+        } else if max_retries > 0
+            && resolved.retries.is_some()
+            && hint.upper().is_some_and(|u| u <= MAX_RETRY_BODY)
+        {
+            match Limited::new(incoming, MAX_RETRY_BODY as usize)
+                .collect()
+                .await
+            {
+                Ok(collected) => Some(collected.to_bytes()),
+                Err(e) => return reply(StatusCode::BAD_REQUEST, &format!("request body: {e}")),
+            }
+        } else {
+            // Single attempt with streaming body (no buffering).
+            let backend = resolved.addr(0);
+            let mut out = Request::from_parts(parts, incoming.boxed());
+            if let Err(e) = set_backend_target(&mut out, backend, &pq, resolved.protocol) {
+                return reply(StatusCode::BAD_REQUEST, &e);
+            }
+            return self.send_once(out, backend, resolved.protocol).await;
+        };
+
+        let body_bytes = buffered_body.expect("checked above");
+        let attempts = (max_retries as usize) + 1;
+        for attempt in 0..attempts {
+            let backend = resolved.addr(attempt);
+            let mut builder = Request::builder().method(parts.method.clone());
+            if let Some(headers) = builder.headers_mut() {
+                *headers = parts.headers.clone();
+            }
+            let mut out = match builder.body(full_body(body_bytes.clone())) {
+                Ok(r) => r,
+                Err(e) => return reply(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            };
+            if let Err(e) = set_backend_target(&mut out, backend, &pq, resolved.protocol) {
+                return reply(StatusCode::BAD_REQUEST, &e);
+            }
+            let res = match resolved.protocol {
+                BackendProtocol::Http1 => self.client.request(out).await,
+                BackendProtocol::H2c => self.h2_client.request(out).await,
+            };
+            match res {
+                Ok(mut resp) => {
+                    clean_response_headers(resp.headers_mut(), resolved.protocol);
+                    return resp.map(BodyExt::boxed);
+                }
+                Err(e) if attempt + 1 < attempts && is_retryable_error(&e) => {
+                    tracing::debug!(
+                        %backend,
+                        attempt = attempt + 1,
+                        "ingress retrying request on next backend: {e}"
+                    );
+                    continue;
+                }
+                Err(e) => return format_error(backend, &e),
+            }
+        }
+        reply(StatusCode::BAD_GATEWAY, "no backend answered")
     }
+
+    async fn send_once(
+        &self,
+        req: Request<Body>,
+        backend: SocketAddr,
+        protocol: BackendProtocol,
+    ) -> Response<Body> {
+        let res = match protocol {
+            BackendProtocol::Http1 => self.client.request(req).await,
+            BackendProtocol::H2c => self.h2_client.request(req).await,
+        };
+        match res {
+            Ok(mut resp) => {
+                clean_response_headers(resp.headers_mut(), protocol);
+                resp.map(BodyExt::boxed)
+            }
+            Err(e) => format_error(backend, &e),
+        }
+    }
+
+    /// Handles RFC 8441 Extended CONNECT (`:protocol = websocket` etc.):
+    /// - Against an HTTP/1.1 backend: translates `:protocol = websocket` into
+    ///   an HTTP/1.1 WebSocket upgrade (`101 Switching Protocols` → HTTP/2 `200 OK`).
+    /// - Against an `h2c` backend: forwards the Extended CONNECT directly.
+    async fn handle_h2_connect(
+        &self,
+        mut req: Request<Incoming>,
+        client: SocketAddr,
+        host: &str,
+        resolved: &ResolvedRoute,
+        ext_proto: hyper::ext::Protocol,
+    ) -> Response<Body> {
+        let backend = resolved.addr(0);
+        let authority = req.uri().authority().map(|a| a.as_str().to_owned());
+        let pq = req
+            .uri()
+            .path_and_query()
+            .map_or("/", |pq| pq.as_str())
+            .to_owned();
+
+        match resolved.protocol {
+            BackendProtocol::Http1 => {
+                if !ext_proto.as_str().eq_ignore_ascii_case("websocket") {
+                    return reply(
+                        StatusCode::NOT_IMPLEMENTED,
+                        &format!(
+                            "HTTP/2 Extended CONNECT protocol {:?} requires an h2c backend",
+                            ext_proto.as_str()
+                        ),
+                    );
+                }
+                let client_side = hyper::upgrade::on(&mut req);
+                let mut headers = req.headers().clone();
+                hop_by_hop(&mut headers, true);
+                self.apply_forwarded_headers(&mut headers, client, host, authority.as_deref());
+                headers.insert(
+                    hyper::header::CONNECTION,
+                    HeaderValue::from_static("upgrade"),
+                );
+                headers.insert(
+                    hyper::header::UPGRADE,
+                    HeaderValue::from_static("websocket"),
+                );
+                if !headers.contains_key("sec-websocket-version") {
+                    headers.insert("sec-websocket-version", HeaderValue::from_static("13"));
+                }
+                let mut key_bytes = [0u8; 16];
+                if self.rng.fill(&mut key_bytes).is_err() {
+                    return reply(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "failed to generate WebSocket key",
+                    );
+                }
+                let key = STANDARD.encode(key_bytes);
+                if let Ok(v) = HeaderValue::from_str(&key) {
+                    headers.insert("sec-websocket-key", v);
+                }
+                let uri: hyper::Uri = match format!("http://{backend}{pq}").parse() {
+                    Ok(u) => u,
+                    Err(e) => return reply(StatusCode::BAD_REQUEST, &format!("{pq}: {e}")),
+                };
+                let mut builder = Request::builder()
+                    .method(Method::GET)
+                    .version(Version::HTTP_11)
+                    .uri(uri);
+                if let Some(h) = builder.headers_mut() {
+                    *h = headers;
+                }
+                let out_req = match builder.body(full_body(Bytes::new())) {
+                    Ok(r) => r,
+                    Err(e) => return reply(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+                };
+                let mut resp = match self.client.request(out_req).await {
+                    Ok(r) => r,
+                    Err(e) => return format_error(backend, &e),
+                };
+                if resp.status() != StatusCode::SWITCHING_PROTOCOLS {
+                    hop_by_hop(resp.headers_mut(), false);
+                    return resp.map(BodyExt::boxed);
+                }
+                let backend_side = hyper::upgrade::on(&mut resp);
+                tokio::spawn(async move {
+                    let (Ok(c), Ok(b)) = (client_side.await, backend_side.await) else {
+                        return;
+                    };
+                    let (mut c, mut b) = (TokioIo::new(c), TokioIo::new(b));
+                    let _ = tokio::io::copy_bidirectional(&mut c, &mut b).await;
+                });
+                let mut h2_resp = Response::new(full_body(Bytes::new()));
+                *h2_resp.status_mut() = StatusCode::OK;
+                let mut resp_headers = resp.headers().clone();
+                hop_by_hop(&mut resp_headers, false);
+                resp_headers.remove(HeaderName::from_static("sec-websocket-accept"));
+                *h2_resp.headers_mut() = resp_headers;
+                h2_resp
+            }
+            BackendProtocol::H2c => {
+                let client_side = hyper::upgrade::on(&mut req);
+                let mut headers = req.headers().clone();
+                hop_by_hop_h2(&mut headers);
+                self.apply_forwarded_headers(&mut headers, client, host, authority.as_deref());
+                headers.remove(HOST);
+                let uri: hyper::Uri = match format!("http://{backend}{pq}").parse() {
+                    Ok(u) => u,
+                    Err(e) => return reply(StatusCode::BAD_REQUEST, &format!("{pq}: {e}")),
+                };
+                let mut builder = Request::builder()
+                    .method(Method::CONNECT)
+                    .version(Version::HTTP_2)
+                    .uri(uri)
+                    .extension(ext_proto);
+                if let Some(h) = builder.headers_mut() {
+                    *h = headers;
+                }
+                let out_req = match builder.body(full_body(Bytes::new())) {
+                    Ok(r) => r,
+                    Err(e) => return reply(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+                };
+                let mut resp = match self.h2_client.request(out_req).await {
+                    Ok(r) => r,
+                    Err(e) => return format_error(backend, &e),
+                };
+                if resp.status().is_success() {
+                    let backend_side = hyper::upgrade::on(&mut resp);
+                    tokio::spawn(async move {
+                        let (Ok(c), Ok(b)) = (client_side.await, backend_side.await) else {
+                            return;
+                        };
+                        let (mut c, mut b) = (TokioIo::new(c), TokioIo::new(b));
+                        let _ = tokio::io::copy_bidirectional(&mut c, &mut b).await;
+                    });
+                }
+                hop_by_hop_h2(resp.headers_mut());
+                resp.map(BodyExt::boxed)
+            }
+        }
+    }
+}
+
+fn set_backend_target(
+    req: &mut Request<Body>,
+    backend: SocketAddr,
+    pq: &str,
+    protocol: BackendProtocol,
+) -> Result<(), String> {
+    *req.version_mut() = match protocol {
+        BackendProtocol::Http1 => Version::HTTP_11,
+        BackendProtocol::H2c => Version::HTTP_2,
+    };
+    *req.uri_mut() = format!("http://{backend}{pq}")
+        .parse()
+        .map_err(|e| format!("{pq}: {e}"))?;
+    Ok(())
+}
+
+fn clean_response_headers(headers: &mut HeaderMap, protocol: BackendProtocol) {
+    match protocol {
+        BackendProtocol::Http1 => hop_by_hop(headers, false),
+        BackendProtocol::H2c => hop_by_hop_h2(headers),
+    }
+}
+
+/// How many retries on distinct backends a request may attempt.
+fn retry_budget(method: &Method, configured: Option<u32>, backend_count: usize) -> u32 {
+    if backend_count <= 1 {
+        return 0;
+    }
+    let max_other = (backend_count - 1) as u32;
+    match configured {
+        Some(0) => 0,
+        Some(n)
+            if matches!(
+                *method,
+                Method::GET | Method::HEAD | Method::OPTIONS | Method::PUT | Method::DELETE
+            ) =>
+        {
+            n.min(max_other)
+        }
+        Some(_) => 0,
+        None if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) => 1.min(max_other),
+        None => 0,
+    }
+}
+
+/// Whether a backend failure happened before response headers and is safe to
+/// retry on another ready task.
+fn is_retryable_error(e: &hyper_util::client::legacy::Error) -> bool {
+    if e.is_connect() {
+        return true;
+    }
+    std::iter::successors(Some(e as &(dyn std::error::Error + 'static)), |e| {
+        e.source()
+    })
+    .any(|e| {
+        if let Some(he) = e.downcast_ref::<hyper::Error>()
+            && (he.is_closed() || he.is_incomplete_message() || he.is_canceled())
+        {
+            return true;
+        }
+        e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+            matches!(
+                io.kind(),
+                std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::TimedOut
+            )
+        })
+    })
 }
 
 /// Whether a backend did not accept the connection in time.
@@ -432,7 +820,7 @@ fn timed_out(e: &(dyn std::error::Error + 'static)) -> bool {
 /// the backend otherwise, and could have it drop the `X-Forwarded-*` the
 /// proxy adds; the backend's would reach the client. An upgrade keeps what
 /// it needs.
-fn hop_by_hop(headers: &mut hyper::HeaderMap, upgrade: bool) {
+fn hop_by_hop(headers: &mut HeaderMap, upgrade: bool) {
     use hyper::header::{CONNECTION, TE, TRAILER, TRANSFER_ENCODING, UPGRADE};
     let named: Vec<String> = headers
         .get_all(CONNECTION)
@@ -459,6 +847,39 @@ fn hop_by_hop(headers: &mut hyper::HeaderMap, upgrade: bool) {
         headers.remove(UPGRADE);
     } else {
         headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
+    }
+}
+
+/// Drops HTTP/1.1 hop-by-hop headers forbidden in HTTP/2 (RFC 9113 §8.2.2)
+/// while keeping `TE: trailers` (required by gRPC) and `Trailer`.
+fn hop_by_hop_h2(headers: &mut HeaderMap) {
+    use hyper::header::{CONNECTION, TE, TRANSFER_ENCODING, UPGRADE};
+    let named: Vec<String> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|n| n.trim().to_ascii_lowercase())
+        .filter(|n| !n.is_empty() && n != "host" && n != "te")
+        .collect();
+    for name in &named {
+        headers.remove(name.as_str());
+    }
+    for name in ["keep-alive", "proxy-connection"] {
+        headers.remove(name);
+    }
+    let keep_trailers = headers
+        .get_all(TE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|t| t.trim().eq_ignore_ascii_case("trailers"));
+    headers.remove(TE);
+    if keep_trailers {
+        headers.insert(TE, HeaderValue::from_static("trailers"));
+    }
+    for name in [CONNECTION, TRANSFER_ENCODING, UPGRADE] {
+        headers.remove(name);
     }
 }
 
@@ -526,6 +947,8 @@ mod tests {
                 path: path.into(),
                 service: service.into(),
                 port: None,
+                protocol: BackendProtocol::Http1,
+                retries: None,
                 tls: None,
             },
             challenges: Default::default(),
@@ -788,7 +1211,7 @@ mod tests {
         let resp = sender.send_request(req).await.unwrap();
         assert_eq!(
             (resp.status(), resp.version()),
-            (StatusCode::OK, hyper::Version::HTTP_2)
+            (StatusCode::OK, Version::HTTP_2)
         );
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(
@@ -803,26 +1226,39 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
-            let (s, _) = listener.accept().await.unwrap();
-            let svc = hyper::service::service_fn(|mut req: Request<Incoming>| async move {
+            loop {
+                let (s, _) = listener.accept().await.unwrap();
                 tokio::spawn(async move {
-                    let up = hyper::upgrade::on(&mut req).await.unwrap();
-                    let mut io = TokioIo::new(up);
-                    let (mut r, mut w) = tokio::io::split(&mut io);
-                    let _ = tokio::io::copy(&mut r, &mut w).await;
+                    let svc = hyper::service::service_fn(|mut req: Request<Incoming>| async move {
+                        let ws_proto = req.headers().get("sec-websocket-protocol").cloned();
+                        let up_hdr = req
+                            .headers()
+                            .get("upgrade")
+                            .cloned()
+                            .unwrap_or_else(|| HeaderValue::from_static("echo"));
+                        tokio::spawn(async move {
+                            let up = hyper::upgrade::on(&mut req).await.unwrap();
+                            let mut io = TokioIo::new(up);
+                            let (mut r, mut w) = tokio::io::split(&mut io);
+                            let _ = tokio::io::copy(&mut r, &mut w).await;
+                        });
+                        let mut builder = Response::builder()
+                            .status(StatusCode::SWITCHING_PROTOCOLS)
+                            .header("upgrade", up_hdr)
+                            .header("connection", "upgrade")
+                            .header("sec-websocket-accept", "dummy-accept");
+                        if let Some(p) = ws_proto {
+                            builder = builder.header("sec-websocket-protocol", p);
+                        }
+                        let resp = builder.body(Full::new(Bytes::new())).unwrap();
+                        Ok::<_, Infallible>(resp)
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(s), svc)
+                        .with_upgrades()
+                        .await;
                 });
-                let resp = Response::builder()
-                    .status(StatusCode::SWITCHING_PROTOCOLS)
-                    .header("upgrade", "echo")
-                    .header("connection", "upgrade")
-                    .body(Full::new(Bytes::new()))
-                    .unwrap();
-                Ok::<_, Infallible>(resp)
-            });
-            let _ = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(s), svc)
-                .with_upgrades()
-                .await;
+            }
         });
         port
     }
@@ -856,6 +1292,285 @@ mod tests {
         let mut got = [0u8; 4];
         io.read_exact(&mut got).await.unwrap();
         assert_eq!(&got, b"ping");
+    }
+
+    #[tokio::test]
+    async fn h2c_and_grpc_trailers_pass_through() {
+        // An HTTP/2 cleartext backend mimicking gRPC: asserts HTTP/2, checks
+        // `te: trailers`, echoes the request body and sends `grpc-status` in
+        // HTTP/2 trailers.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (s, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let svc = hyper::service::service_fn(|req: Request<Incoming>| async move {
+                        assert_eq!(req.version(), Version::HTTP_2);
+                        let te = req
+                            .headers()
+                            .get("te")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("-")
+                            .to_owned();
+                        let xfh = req
+                            .headers()
+                            .get("x-forwarded-host")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("-")
+                            .to_owned();
+                        let req_bytes = req.into_body().collect().await.unwrap().to_bytes();
+                        let payload = Bytes::from(format!(
+                            "h2c te={te} xfh={xfh} body={}",
+                            String::from_utf8_lossy(&req_bytes)
+                        ));
+                        let mut trailers = HeaderMap::new();
+                        trailers.insert("grpc-status", HeaderValue::from_static("0"));
+                        trailers.insert("grpc-message", HeaderValue::from_static("ok"));
+                        let body =
+                            Full::new(payload).with_trailers(async move { Some(Ok(trailers)) });
+                        let resp = Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "application/grpc")
+                            .body(body)
+                            .unwrap();
+                        Ok::<_, Infallible>(resp)
+                    });
+                    let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                        .serve_connection(TokioIo::new(s), svc)
+                        .await;
+                });
+            }
+        });
+
+        let mut grpc_route = route("grpc", "grpc.example.org", "/", "grpc-svc");
+        grpc_route.spec.protocol = BackendProtocol::H2c;
+        let (_routes_tx, routes) = watch::channel(vec![grpc_route]);
+        let (_endpoints_tx, endpoints) =
+            watch::channel(vec![service("grpc-svc", port, vec![Ipv4Addr::LOCALHOST])]);
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = proxy_listener.local_addr().unwrap();
+        tokio::spawn(serve(proxy_listener, routes, endpoints));
+
+        let stream = TcpStream::connect(proxy).await.unwrap();
+        let (mut sender, conn) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+                .await
+                .unwrap();
+        tokio::spawn(conn);
+        let req = Request::post("http://grpc.example.org/pkg.Svc/Call")
+            .header("content-type", "application/grpc")
+            .header("te", "trailers")
+            .body(Full::new(Bytes::from_static(b"hello-grpc")))
+            .unwrap();
+        let resp = sender.send_request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.version(), Version::HTTP_2);
+        assert_eq!(
+            resp.headers().get("content-type").unwrap(),
+            "application/grpc"
+        );
+        let collected = resp.into_body().collect().await.unwrap();
+        let trailers = collected.trailers().expect("gRPC trailers preserved");
+        assert_eq!(trailers.get("grpc-status").unwrap(), "0");
+        assert_eq!(trailers.get("grpc-message").unwrap(), "ok");
+        assert_eq!(
+            String::from_utf8_lossy(&collected.to_bytes()),
+            "h2c te=trailers xfh=grpc.example.org body=hello-grpc"
+        );
+    }
+
+    #[tokio::test]
+    async fn websocket_over_http2_to_http1_backend() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let port = echo_backend().await;
+        let (_routes_tx, routes) = watch::channel(vec![route("ws", "ws.example.org", "/", "ws")]);
+        let (_endpoints_tx, endpoints) =
+            watch::channel(vec![service("ws", port, vec![Ipv4Addr::LOCALHOST])]);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = listener.local_addr().unwrap();
+        tokio::spawn(serve(listener, routes, endpoints));
+
+        let stream = TcpStream::connect(proxy).await.unwrap();
+        let (mut sender, conn) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+                .await
+                .unwrap();
+        tokio::spawn(conn);
+        // Wait briefly for the server's SETTINGS_ENABLE_CONNECT_PROTOCOL frame.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let req = Request::builder()
+            .method(Method::CONNECT)
+            .uri("http://ws.example.org/chat")
+            .extension(hyper::ext::Protocol::from_static("websocket"))
+            .header("sec-websocket-protocol", "chat")
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let resp = sender.send_request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get("sec-websocket-protocol").unwrap(),
+            "chat"
+        );
+        assert!(!resp.headers().contains_key("sec-websocket-accept"));
+        let mut io = TokioIo::new(hyper::upgrade::on(resp).await.unwrap());
+        io.write_all(b"h2-ws").await.unwrap();
+        let mut got = [0u8; 5];
+        io.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"h2-ws");
+    }
+
+    #[tokio::test]
+    async fn websocket_over_http2_to_h2c_backend() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let svc = hyper::service::service_fn(|mut req: Request<Incoming>| async move {
+                assert_eq!(req.method(), Method::CONNECT);
+                assert_eq!(
+                    req.extensions()
+                        .get::<hyper::ext::Protocol>()
+                        .map(|p| p.as_str()),
+                    Some("websocket")
+                );
+                tokio::spawn(async move {
+                    let up = hyper::upgrade::on(&mut req).await.unwrap();
+                    let mut io = TokioIo::new(up);
+                    let (mut r, mut w) = tokio::io::split(&mut io);
+                    let _ = tokio::io::copy(&mut r, &mut w).await;
+                });
+                Ok::<_, Infallible>(Response::new(Full::new(Bytes::new())))
+            });
+            let mut b = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
+            b.enable_connect_protocol();
+            let _ = b.serve_connection(TokioIo::new(s), svc).await;
+        });
+
+        let mut ws_route = route("ws2", "ws2.example.org", "/", "ws2");
+        ws_route.spec.protocol = BackendProtocol::H2c;
+        let (_routes_tx, routes) = watch::channel(vec![ws_route]);
+        let (_endpoints_tx, endpoints) =
+            watch::channel(vec![service("ws2", port, vec![Ipv4Addr::LOCALHOST])]);
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = proxy_listener.local_addr().unwrap();
+        tokio::spawn(serve(proxy_listener, routes, endpoints));
+
+        let stream = TcpStream::connect(proxy).await.unwrap();
+        let (mut sender, conn) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+                .await
+                .unwrap();
+        tokio::spawn(conn);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let req = Request::builder()
+            .method(Method::CONNECT)
+            .uri("http://ws2.example.org/stream")
+            .extension(hyper::ext::Protocol::from_static("websocket"))
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let resp = sender.send_request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut io = TokioIo::new(hyper::upgrade::on(resp).await.unwrap());
+        io.write_all(b"h2-end2end").await.unwrap();
+        let mut got = [0u8; 10];
+        io.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"h2-end2end");
+    }
+
+    #[tokio::test]
+    async fn retries_safe_and_idempotent_requests_on_dead_backend() {
+        // Bind a good backend on 127.0.0.1 and use a second loopback IP
+        // (127.0.0.2 on the same port, where nothing listens) as the failing
+        // backend. Wait: on macOS/FreeBSD/Windows 127.0.0.2 might not be
+        // configured or might bind differently, so instead accept & immediately
+        // drop connections on the first backend, and answer 200 on the second!
+        // Since ServiceEndpoints shares one target port across IPs, use a
+        // backend that resets the first connection on 127.0.0.1 and answers
+        // on the next — we can give the service two entries of 127.0.0.1!
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicU32::new(0));
+        let hits_srv = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let (s, _) = listener.accept().await.unwrap();
+                let n = hits_srv.fetch_add(1, Ordering::SeqCst);
+                // Every even connection drops immediately before sending headers
+                // (simulating a task stopping mid-rollout); odd connections serve.
+                if n.is_multiple_of(2) {
+                    drop(s);
+                    continue;
+                }
+                tokio::spawn(async move {
+                    let svc = hyper::service::service_fn(|req: Request<Incoming>| async move {
+                        let method = req.method().clone();
+                        let body = req.into_body().collect().await.unwrap().to_bytes();
+                        Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(format!(
+                            "ok {method} {}",
+                            String::from_utf8_lossy(&body)
+                        )))))
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .keep_alive(false)
+                        .serve_connection(TokioIo::new(s), svc)
+                        .await;
+                });
+            }
+        });
+
+        let mut no_retry = route("nr", "noretry.example.org", "/", "flaky");
+        no_retry.spec.retries = Some(0);
+        let mut with_retry = route("wr", "retry.example.org", "/", "flaky");
+        with_retry.spec.retries = Some(2);
+        let (_routes_tx, routes) = watch::channel(vec![
+            route("def", "default.example.org", "/", "flaky"),
+            no_retry,
+            with_retry,
+        ]);
+        let (_endpoints_tx, endpoints) = watch::channel(vec![service(
+            "flaky",
+            port,
+            vec![Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST],
+        )]);
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = proxy_listener.local_addr().unwrap();
+        tokio::spawn(serve(proxy_listener, routes, endpoints));
+
+        // 1. Default route: GET hits dropped conn #0, retries on conn #1 -> 200 OK!
+        let (status, body) = get(proxy, "default.example.org", "/").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "ok GET");
+
+        // 2. Explicit retries: 0 -> hits dropped conn #2, does NOT retry -> 502!
+        let (status, _) = get(proxy, "noretry.example.org", "/").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        // Consume conn #3 so next test starts on an even (dropping) conn.
+        let _ = get(proxy, "noretry.example.org", "/").await;
+
+        // 3. Explicit retries: 2 -> PUT with body buffers & retries onto healthy conn!
+        let stream = TcpStream::connect(proxy).await.unwrap();
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let req = Request::put("/item")
+            .header(HOST, "retry.example.org")
+            .body(Full::new(Bytes::from_static(b"payload-42")))
+            .unwrap();
+        let resp = sender.send_request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(String::from_utf8_lossy(&body), "ok PUT payload-42");
+
+        // 4. POST is never retried even when retries: 2 -> hits dropped conn -> 502!
+        let req = Request::post("/submit")
+            .header(HOST, "retry.example.org")
+            .body(Full::new(Bytes::from_static(b"once")))
+            .unwrap();
+        let resp = sender.send_request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
     }
 
     /// A self-signed certificate for `names`, with its key, in PEM.
@@ -911,7 +1626,7 @@ mod tests {
                 .body(Full::new(Bytes::new()))
                 .unwrap();
             let resp = sender.send_request(req).await.map_err(|e| e.to_string())?;
-            assert_eq!(resp.version(), hyper::Version::HTTP_2);
+            assert_eq!(resp.version(), Version::HTTP_2);
             let body = resp.into_body().collect().await.unwrap().to_bytes();
             return Ok(String::from_utf8_lossy(&body).trim().to_owned());
         }

@@ -56,6 +56,8 @@ pub struct Options {
     /// Registries (`host[:port]`) reached over plain HTTP: by the managers
     /// resolving tags, and by the node pulling.
     pub insecure_registries: Vec<String>,
+    /// Allow ACME DNS-01 solvers to reach private (RFC 1918 / ULA) addresses.
+    pub acme_allow_private_dns: bool,
     /// How long the manager keeps audit events, and how many.
     pub audit: legion_manager::AuditRetention,
 }
@@ -110,6 +112,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
         vip,
         store_key: Some(store_key),
         insecure_registries: opts.insecure_registries.clone(),
+        acme_allow_private_dns: opts.acme_allow_private_dns,
         audit: opts.audit,
         console: opts.console.clone(),
         witness,

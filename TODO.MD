@@ -16,7 +16,7 @@ In order of priority:
 5. [Ready-to-deploy applications](#5-ready-to-deploy-applications): built
 6. [Console polish](#6-console-polish): built
 7. [Console gaps found writing its documentation](#7-console-gaps-found-writing-its-documentation): built
-8. [Ingress upgrades: ACME DNS-01, HTTP/2 & gRPC backends, and retries](#8-ingress-upgrades-acme-dns-01-http2--grpc-backends-and-retries): planned
+8. [Ingress upgrades: ACME DNS-01, HTTP/2 & gRPC backends, and retries](#8-ingress-upgrades-acme-dns-01-http2--grpc-backends-and-retries): built
 9. [ZFS-native database replication (`seedFromSnapshot`) and PITR verification](#9-zfs-native-database-replication-seedfromsnapshot-and-pitr-verification): planned
 10. [Persistent ZFS Volumes for bhyve VM pods](#10-persistent-zfs-volumes-for-bhyve-vm-pods): planned
 11. [Control-plane and PF scaling](#11-control-plane-and-pf-scaling): planned
@@ -324,6 +324,13 @@ rollout fails the request instead of retrying another ready task.
 DNS-01 against Pebble/mock DNS, a gRPC service answers end-to-end
 through Legion's ingress, and an idempotent request survives a backend
 task stopping mid-rollout (covered by unit and lab tests).
+
+**Built** (5 December 2026), settled in DESIGN.md §5.8:
+- *HTTP/2 & gRPC backends*: `RouteSpec.protocol` (`http1` default, `h2c` with alias `grpc`; omitted from JSON when default so older agents still decode it). The ingress agent routes `h2c` backends over pooled HTTP/2 cleartext connections, preserving `TE: trailers` and HTTP/2 trailers (`grpc-status`, `grpc-message`).
+- *WebSocket over HTTP/2 (RFC 8441)*: ingress server advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL`; `:protocol = websocket` is translated to an HTTP/1.1 `Upgrade: websocket` handshake (`101` → HTTP/2 `200`) for `http1` backends and forwarded as Extended CONNECT for `h2c` backends.
+- *Idempotent backend retries*: `RouteSpec.retries` (`0..=5`; unset retries safe empty-body `GET`/`HEAD`/`OPTIONS` once on another ready task; `0` disables retries; `1..=5` also retries `PUT`/`DELETE` with bodies up to 64 KiB on pre-header connect/reset failures; never retries `POST`, upgrades, or received HTTP responses).
+- *ACME DNS-01 challenges*: `tls.acme.dns` unlocks wildcard `*.` hosts and private routes via three built-in providers reading credentials from namespace Secrets — Cloudflare API v4 (with automatic parent-label zone discovery), RFC 2136 Dynamic DNS UPDATE over TCP with RFC 8945 TSIG (HMAC-SHA256/384/512), and a generic HTTPS JSON webhook — plus pure-Rust UDP DNS TXT propagation polling (`propagationTimeoutSeconds`, `propagationNameserver`), guaranteed TXT cleanup on both success and failure, and SSRF protection (`--acme-allow-private-dns` manager flag for private internal DNS servers/webhooks).
+- *Tests*: `legion-api` route admission tests, `legion-agent` ingress tests (`h2c_and_grpc_trailers_pass_through`, `websocket_over_http2_to_http1_backend`, `websocket_over_http2_to_h2c_backend`, `retries_safe_and_idempotent_requests_on_dead_backend`), `legion-manager` unit tests (`acme_dns`), and end-to-end `legion-manager` ACME integration tests (`dns01_wildcard_and_apex_via_webhook_present_validate_and_cleanup`, `dns01_wildcard_via_cloudflare_auto_zone_and_cleanup`, `dns01_wildcard_via_rfc2136_tsig_and_udp_propagation`, `dns01_cleans_up_txt_records_when_validation_fails`).
 
 ## 9. ZFS-native database replication (`seedFromSnapshot`) and PITR verification
 

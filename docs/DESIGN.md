@@ -1230,8 +1230,10 @@ node and routes change without reloads.
 - **`Route`** (namespaced): `host` (lower case; `*.example.org` takes any
   one label in front), `path` (a prefix of whole segments, `/` by
   default; `/shop` takes `/shop/cart`, not `/shopping`), `service` (of the
-  route's namespace) and `port` (the service's port, needed when it has
-  more than one TCP port).
+  route's namespace), `port` (the service's port, needed when it has more
+  than one TCP port), `protocol` (`http1` by default, or `h2c` with alias
+  `grpc` for HTTP/2 in the clear to backends; omitted from JSON when
+  default so older agents still decode it) and `retries` (0 to 5).
 - **Every node that enables it** (`legion daemon --ingress-listen
   0.0.0.0:80`) runs the proxy. The dispatcher streams every route to the
   agents (`Routes`), beside the endpoints they already follow. A request
@@ -1241,11 +1243,22 @@ node and routes change without reloads.
   port, which the node reaches directly (nodes may reach every pod, 5.6).
   So, unlike the routing mesh, there is no NAT: the backend sees the
   node, and the client in `X-Forwarded-For` (with `X-Forwarded-Host` and
-  `-Proto`). Upgrades such as WebSocket pass through. Clients speak
-  HTTP/1.1 or HTTP/2 (over TLS by ALPN, in the clear by its preface);
-  backends get HTTP/1.1, over connections the proxy keeps open for the
-  next request (idle for up to a minute). No route: 404; no ready task:
-  503; a task that does not answer: 502 (504 after 5 s).
+  `-Proto`). Clients speak HTTP/1.1 or HTTP/2 (over TLS by ALPN, in the
+  clear by its preface). Backends get HTTP/1.1 by default or HTTP/2 in
+  the clear (`protocol: h2c` / `grpc`, preserving `TE: trailers` and
+  HTTP/2 trailers such as `grpc-status` and `grpc-message`), over pooled
+  connections (idle for up to a minute). HTTP/1.1 upgrades such as
+  WebSocket pass through, and the server advertises RFC 8441 Extended
+  CONNECT (`SETTINGS_ENABLE_CONNECT_PROTOCOL`) for WebSocket over HTTP/2:
+  against an `http1` backend the proxy translates `:protocol = websocket`
+  to an HTTP/1.1 `Upgrade: websocket` handshake (`101` -> HTTP/2 `200`),
+  and against an `h2c` backend it forwards Extended CONNECT directly. On a
+  pre-header connect or reset failure, the proxy retries another ready
+  task: when `retries` is unset, safe empty-body `GET`/`HEAD`/`OPTIONS`
+  requests get one retry; `retries: 0` disables retries; `1..=5` also
+  retries `PUT`/`DELETE` with bodies up to 64 KiB; `POST`, upgrades and
+  received HTTP responses are never retried. No route: 404; no ready
+  task: 503; a task that does not answer: 502 (504 after 5 s).
 - **HTTPS** (`--ingress-tls-listen 0.0.0.0:443`): a route with `tls: {
   secret }` names a Secret of its namespace holding the certificate chain
   and its private key in PEM. Nodes read such a Secret through the
@@ -1285,13 +1298,22 @@ node and routes change without reloads.
   why the last order failed and when the next is: after 10 minutes, then
   twice as long each time up to a day, which stays within Let's Encrypt's
   limits on failed validations. Each directory and email has an account,
-  made on first use and kept in a Secret of `legion-system`. A `*.` host
-  needs a DNS challenge and is refused; the authority's directory must be
-  HTTPS (plain HTTP only on loopback, for tests). Proxies get routes
-  without the `acme` settings, which proxies of 0.1.6 would refuse.
-- **Not yet:** HTTP/2 to backends (so no gRPC backends), WebSocket over
-  HTTP/2, retries on another task, DNS challenges (so no wildcard
-  certificates from ACME).
+  made on first use and kept in a Secret of `legion-system`. For wildcard hosts (`*.example.org`) or private routes
+  not reachable on port 80, `tls.acme.dns` switches validation to DNS-01
+  using one of three built-in providers whose credentials live in Secrets
+  of the route's namespace: Cloudflare API v4 (`cloudflare`, with
+  automatic parent-label zone discovery), RFC 2136 Dynamic DNS UPDATE
+  over TCP with RFC 8945 TSIG HMAC-SHA256/384/512 (`rfc2136`), or a
+  generic HTTPS JSON webhook (`webhook`). The leader presents
+  `_acme-challenge.<domain>` TXT records, polls DNS over UDP until
+  propagation is seen (`propagationTimeoutSeconds`, default 60 s, `0` to
+  skip, optional `propagationNameserver`), notifies the authority, and
+  always cleans up the TXT records on both success and failure. The
+  authority's directory and DNS-01 endpoints must be HTTPS and resolve to
+  public addresses (plain HTTP on loopback only in tests; managers
+  started with `--acme-allow-private-dns` may reach private RFC 1918/ULA
+  DNS servers and webhooks). Proxies get routes without the `acme`
+  settings, which proxies of 0.1.6 would refuse.
 
 ---
 

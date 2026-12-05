@@ -7,6 +7,39 @@ use serde::{Deserialize, Serialize};
 
 use crate::admit::{Invalid, Spec, check_name};
 
+/// How the ingress proxy speaks to the backend service's tasks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackendProtocol {
+    /// HTTP/1.1 over persistent keep-alive connections, with HTTP/1.1 Upgrade
+    /// pass-through (and RFC 8441 HTTP/2 WebSocket translation).
+    #[default]
+    Http1,
+    /// HTTP/2 cleartext (prior knowledge), preserving trailing headers for
+    /// gRPC backends and supporting RFC 8441 Extended CONNECT.
+    #[serde(alias = "grpc")]
+    H2c,
+}
+
+fn is_default_protocol(p: &BackendProtocol) -> bool {
+    *p == BackendProtocol::Http1
+}
+
+/// Maximum retries a Route may ask the ingress proxy to attempt on other tasks.
+pub const MAX_RETRIES: u32 = 5;
+
+/// Maximum DNS-01 propagation wait timeout, in seconds.
+pub const MAX_DNS_PROPAGATION_SECONDS: u64 = 300;
+
+/// Default DNS-01 propagation wait timeout, in seconds.
+pub const DEFAULT_DNS_PROPAGATION_SECONDS: u64 = 60;
+
+/// Default Cloudflare API v4 base URL.
+pub const CLOUDFLARE_API_BASE: &str = "https://api.cloudflare.com/client/v4";
+
+/// Default TSIG algorithm for RFC 2136 DNS updates.
+pub const DEFAULT_TSIG_ALGORITHM: &str = "hmac-sha256";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouteSpec {
@@ -22,6 +55,17 @@ pub struct RouteSpec {
     /// The service's port, needed when it has more than one TCP port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// How the proxy talks to the backend tasks (`http1` by default, or
+    /// `h2c` / `grpc` for HTTP/2 cleartext and gRPC backends).
+    #[serde(default, skip_serializing_if = "is_default_protocol")]
+    pub protocol: BackendProtocol,
+    /// Maximum retries on other ready tasks when a backend refuses or resets
+    /// the connection before sending response headers. Unset: 1 retry for
+    /// safe methods (`GET`, `HEAD`, `OPTIONS`) with no body. `0` disables
+    /// retries; `1..=5` retries idempotent methods (`GET`, `HEAD`, `OPTIONS`,
+    /// `PUT`, `DELETE`, with bodies up to 64 KiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retries: Option<u32>,
     /// HTTPS for the host, with the certificate in a Secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<RouteTls>,
@@ -34,7 +78,7 @@ pub struct RouteTls {
     /// chain for the host and its private key. Every node may read it.
     pub secret: String,
     /// Have the leader keep the Secret holding a certificate from an ACME
-    /// authority, validated over HTTP on port 80 (HTTP-01).
+    /// authority, validated over HTTP-01 (default) or DNS-01 (`dns`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acme: Option<RouteAcme>,
 }
@@ -52,6 +96,85 @@ pub struct RouteAcme {
     /// warnings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    /// Answer DNS-01 challenges instead of HTTP-01 (required for `*.`
+    /// wildcard hosts, and usable for routes not reachable on port 80).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns: Option<RouteAcmeDns>,
+}
+
+/// DNS-01 challenge solver configuration (exactly one provider must be set).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteAcmeDns {
+    /// Cloudflare DNS API (`Zone:DNS:Edit` API token in a Secret).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudflare: Option<AcmeDnsCloudflare>,
+    /// Dynamic DNS updates over RFC 2136 with TSIG authentication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfc2136: Option<AcmeDnsRfc2136>,
+    /// Generic HTTP(S) webhook solver (`present` / `cleanup` JSON POST).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<AcmeDnsWebhook>,
+    /// Maximum seconds to wait for `_acme-challenge` TXT propagation before
+    /// notifying the ACME authority (default 60, max 300; `0` skips polling).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub propagation_timeout_seconds: Option<u64>,
+    /// Optional DNS server (`host` or `host:port`) queried for TXT propagation
+    /// checks instead of the default resolver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub propagation_nameserver: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcmeDnsCloudflare {
+    /// Secret in the route's namespace holding the Cloudflare API token.
+    pub api_token_secret: String,
+    /// Optional Cloudflare Zone ID; discovered automatically when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone_id: Option<String>,
+    /// Optional API base URL (defaults to Cloudflare's public v4 API).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_base: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcmeDnsRfc2136 {
+    /// Authoritative DNS server (`host` or `host:port`; port defaults to 53).
+    pub server: String,
+    /// Zone name to update (e.g. `example.org`).
+    pub zone: String,
+    /// TSIG key name (e.g. `legion-acme.`).
+    pub tsig_key_name: String,
+    /// TSIG HMAC algorithm (`hmac-sha256`, `hmac-sha384`, or `hmac-sha512`).
+    #[serde(default = "default_tsig_algorithm")]
+    pub tsig_algorithm: String,
+    /// Secret in the route's namespace holding the base64-encoded TSIG key.
+    pub tsig_secret: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcmeDnsWebhook {
+    /// HTTPS URL (or loopback HTTP in tests) receiving `present` / `cleanup`
+    /// JSON POST requests.
+    pub endpoint: String,
+    /// Optional Secret in the route's namespace holding the bearer token or
+    /// header credential sent to `endpoint`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_secret: Option<String>,
+    /// Header name carrying `auth_secret` (defaults to `Authorization`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_header: Option<String>,
+    /// Optional prefix prepended to `auth_secret` (defaults to `Bearer ` when
+    /// `auth_header` is unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_prefix: Option<String>,
+}
+
+fn default_tsig_algorithm() -> String {
+    DEFAULT_TSIG_ALGORITHM.into()
 }
 
 fn lets_encrypt() -> String {
@@ -135,14 +258,22 @@ impl Spec for RouteSpec {
         if self.port == Some(0) {
             return Err(Invalid::new("port", "a port above 0"));
         }
-        if let Some(tls) = &self.tls {
+        if let Some(retries) = self.retries
+            && retries > MAX_RETRIES
+        {
+            return Err(Invalid::new(
+                "retries",
+                format!("at most {MAX_RETRIES} retries"),
+            ));
+        }
+        if let Some(tls) = &mut self.tls {
             check_name("tls.secret", &tls.secret)?;
-            if let Some(acme) = &tls.acme {
-                if self.host.starts_with("*.") {
+            if let Some(acme) = &mut tls.acme {
+                if self.host.starts_with("*.") && acme.dns.is_none() {
                     return Err(Invalid::new(
                         "tls.acme",
-                        "a `*.` host needs a DNS challenge, which Legion does not answer; \
-                         give the certificate in the Secret",
+                        "a `*.` host needs a DNS-01 challenge (`tls.acme.dns`), or give the \
+                         certificate in the Secret",
                     ));
                 }
                 if !directory_allowed(&acme.directory) {
@@ -159,15 +290,177 @@ impl Spec for RouteSpec {
                 {
                     return Err(Invalid::new("tls.acme.email", "an email address"));
                 }
+                if let Some(dns) = &mut acme.dns {
+                    admit_dns(dns)?;
+                }
             }
         }
         Ok(())
     }
 }
 
-/// An ACME directory is fetched over HTTPS; plain HTTP only from the
-/// manager's own loopback, which managers reach only when testing.
-fn directory_allowed(url: &str) -> bool {
+fn admit_dns(dns: &mut RouteAcmeDns) -> Result<(), Invalid> {
+    let providers = usize::from(dns.cloudflare.is_some())
+        + usize::from(dns.rfc2136.is_some())
+        + usize::from(dns.webhook.is_some());
+    if providers != 1 {
+        return Err(Invalid::new(
+            "tls.acme.dns",
+            "set exactly one DNS-01 provider: `cloudflare`, `rfc2136`, or `webhook`",
+        ));
+    }
+    if let Some(secs) = dns.propagation_timeout_seconds
+        && secs > MAX_DNS_PROPAGATION_SECONDS
+    {
+        return Err(Invalid::new(
+            "tls.acme.dns.propagationTimeoutSeconds",
+            format!("at most {MAX_DNS_PROPAGATION_SECONDS} seconds"),
+        ));
+    }
+    if let Some(ns) = &dns.propagation_nameserver {
+        check_host_port("tls.acme.dns.propagationNameserver", ns)?;
+    }
+    if let Some(cf) = &dns.cloudflare {
+        check_name(
+            "tls.acme.dns.cloudflare.apiTokenSecret",
+            &cf.api_token_secret,
+        )?;
+        if let Some(zone_id) = &cf.zone_id
+            && (zone_id.is_empty()
+                || zone_id.len() > 64
+                || !zone_id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            return Err(Invalid::new(
+                "tls.acme.dns.cloudflare.zoneId",
+                "an alphanumeric Cloudflare zone ID",
+            ));
+        }
+        if let Some(base) = &cf.api_base
+            && !directory_allowed(base)
+        {
+            return Err(Invalid::new(
+                "tls.acme.dns.cloudflare.apiBase",
+                "an https:// URL (http:// only to this host's loopback)",
+            ));
+        }
+    }
+    if let Some(r) = &mut dns.rfc2136 {
+        check_host_port("tls.acme.dns.rfc2136.server", &r.server)?;
+        check_dns_name("tls.acme.dns.rfc2136.zone", &r.zone)?;
+        check_dns_name("tls.acme.dns.rfc2136.tsigKeyName", &r.tsig_key_name)?;
+        r.tsig_algorithm = r.tsig_algorithm.to_ascii_lowercase();
+        if !matches!(
+            r.tsig_algorithm.as_str(),
+            "hmac-sha256" | "hmac-sha384" | "hmac-sha512"
+        ) {
+            return Err(Invalid::new(
+                "tls.acme.dns.rfc2136.tsigAlgorithm",
+                "one of `hmac-sha256`, `hmac-sha384`, or `hmac-sha512`",
+            ));
+        }
+        check_name("tls.acme.dns.rfc2136.tsigSecret", &r.tsig_secret)?;
+    }
+    if let Some(w) = &dns.webhook {
+        if !directory_allowed(&w.endpoint) {
+            return Err(Invalid::new(
+                "tls.acme.dns.webhook.endpoint",
+                "an https:// URL (http:// only to this host's loopback)",
+            ));
+        }
+        if let Some(secret) = &w.auth_secret {
+            check_name("tls.acme.dns.webhook.authSecret", secret)?;
+        }
+        if let Some(header) = &w.auth_header
+            && (header.is_empty()
+                || !header
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        {
+            return Err(Invalid::new(
+                "tls.acme.dns.webhook.authHeader",
+                "a valid HTTP header name",
+            ));
+        }
+        if let Some(prefix) = &w.auth_prefix
+            && prefix.bytes().any(|b| b == b'\r' || b == b'\n')
+        {
+            return Err(Invalid::new(
+                "tls.acme.dns.webhook.authPrefix",
+                "must not contain newlines",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_dns_name(field: &str, raw: &str) -> Result<(), Invalid> {
+    let trimmed = raw.strip_suffix('.').unwrap_or(raw);
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return Err(Invalid::new(field, "a non-empty DNS name"));
+    }
+    for label in trimmed.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(Invalid::new(
+                field,
+                format!("{raw:?} is not a valid DNS name"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_host_port(field: &str, raw: &str) -> Result<(), Invalid> {
+    if raw.is_empty() || raw.bytes().any(|b| !b.is_ascii_graphic()) {
+        return Err(Invalid::new(field, "a host or host:port"));
+    }
+    if let Some(rest) = raw.strip_prefix('[') {
+        let Some((ip, tail)) = rest.split_once(']') else {
+            return Err(Invalid::new(field, "unclosed IPv6 bracket"));
+        };
+        if ip.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(Invalid::new(field, "an IPv6 address inside brackets"));
+        }
+        if !tail.is_empty() {
+            let port = tail
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .filter(|&p| p > 0);
+            if port.is_none() {
+                return Err(Invalid::new(field, "a port between 1 and 65535"));
+            }
+        }
+        return Ok(());
+    }
+    // Bare IPv6 without port.
+    if raw.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Ok(());
+    }
+    let host = match raw.rsplit_once(':') {
+        Some((h, port)) => {
+            if port.parse::<u16>().ok().filter(|&p| p > 0).is_none() {
+                return Err(Invalid::new(field, "a port between 1 and 65535"));
+            }
+            h
+        }
+        None => raw,
+    };
+    if host.is_empty() {
+        return Err(Invalid::new(field, "a host or host:port"));
+    }
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return Ok(());
+    }
+    check_dns_name(field, host)
+}
+
+/// An ACME directory (or DNS-01 HTTPS API) is fetched over HTTPS; plain HTTP
+/// only from the manager's own loopback, which managers reach only when testing.
+pub fn directory_allowed(url: &str) -> bool {
     if url
         .strip_prefix("https://")
         .is_some_and(|rest| !rest.is_empty())
@@ -259,6 +552,8 @@ mod tests {
             path: path.into(),
             service: "web".into(),
             port: None,
+            protocol: BackendProtocol::Http1,
+            retries: None,
             tls: None,
         };
         r.admit().unwrap();
@@ -335,10 +630,53 @@ mod tests {
                 path: path.into(),
                 service: "web".into(),
                 port: None,
+                protocol: BackendProtocol::Http1,
+                retries: None,
                 tls: None,
             };
             assert!(r.admit().is_err(), "{host} {path}");
         }
+    }
+
+    #[test]
+    fn protocol_and_retries() {
+        // Default protocol and retries are omitted when serialized (older agent compat).
+        let r = route("shop.example.org", "/");
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(
+            !json.contains("protocol") && !json.contains("retries"),
+            "{json}"
+        );
+
+        let mut grpc: RouteSpec = serde_json::from_value(serde_json::json!({
+            "host": "api.example.org",
+            "service": "api",
+            "protocol": "grpc",
+            "retries": 2,
+        }))
+        .unwrap();
+        grpc.admit().unwrap();
+        assert_eq!(grpc.protocol, BackendProtocol::H2c);
+        assert_eq!(grpc.retries, Some(2));
+
+        let mut h2c: RouteSpec = serde_json::from_value(serde_json::json!({
+            "host": "api.example.org",
+            "service": "api",
+            "protocol": "h2c",
+            "retries": 0,
+        }))
+        .unwrap();
+        h2c.admit().unwrap();
+        assert_eq!(h2c.protocol, BackendProtocol::H2c);
+        assert_eq!(h2c.retries, Some(0));
+
+        let mut too_many: RouteSpec = serde_json::from_value(serde_json::json!({
+            "host": "api.example.org",
+            "service": "api",
+            "retries": 6,
+        }))
+        .unwrap();
+        assert!(too_many.admit().is_err());
     }
 
     #[test]
@@ -366,8 +704,56 @@ mod tests {
             r#"{"directory": "http://localhost/dir"}"#,
         )
         .unwrap();
+        // Wildcard with DNS-01 providers: cloudflare, rfc2136, webhook.
+        with(
+            "*.example.org",
+            r#"{"dns": {"cloudflare": {"apiTokenSecret": "cf-token"}}}"#,
+        )
+        .unwrap();
+        with(
+            "*.example.org",
+            r#"{"dns": {"rfc2136": {"server": "198.51.100.10:53", "zone": "example.org", "tsigKeyName": "acme-key.", "tsigSecret": "tsig-key"}}}"#,
+        )
+        .unwrap();
+        with(
+            "*.example.org",
+            r#"{"dns": {"webhook": {"endpoint": "https://dns.example.org/acme", "authSecret": "hook-tok"}, "propagationTimeoutSeconds": 30}}"#,
+        )
+        .unwrap();
+        // Non-wildcard with DNS-01 (private route) is also allowed.
+        with(
+            "internal.example.org",
+            r#"{"dns": {"webhook": {"endpoint": "http://127.0.0.1:8080/hook"}, "propagationTimeoutSeconds": 0}}"#,
+        )
+        .unwrap();
+
         for (host, acme) in [
             ("*.example.org", "{}"),
+            ("*.example.org", r#"{"dns": {}}"#),
+            (
+                "*.example.org",
+                r#"{"dns": {"cloudflare": {"apiTokenSecret": "cf"}, "webhook": {"endpoint": "https://dns.example.org/h"}}}"#,
+            ),
+            (
+                "*.example.org",
+                r#"{"dns": {"webhook": {"endpoint": "http://dns.example.org/h"}}}"#,
+            ),
+            (
+                "*.example.org",
+                r#"{"dns": {"cloudflare": {"apiTokenSecret": "cf", "apiBase": "http://cf.example.org/"}}}"#,
+            ),
+            (
+                "*.example.org",
+                r#"{"dns": {"rfc2136": {"server": "198.51.100.10:0", "zone": "example.org", "tsigKeyName": "k", "tsigSecret": "s"}}}"#,
+            ),
+            (
+                "*.example.org",
+                r#"{"dns": {"rfc2136": {"server": "198.51.100.10:53", "zone": "example.org", "tsigKeyName": "k", "tsigAlgorithm": "hmac-md5", "tsigSecret": "s"}}}"#,
+            ),
+            (
+                "*.example.org",
+                r#"{"dns": {"webhook": {"endpoint": "https://dns.example.org/h"}, "propagationTimeoutSeconds": 301}}"#,
+            ),
             (
                 "shop.example.org",
                 r#"{"directory": "http://acme.example.org/dir"}"#,

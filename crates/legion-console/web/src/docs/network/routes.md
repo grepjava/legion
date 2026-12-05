@@ -15,10 +15,12 @@ A Route has these fields:
 | `path` | A path prefix of whole segments, `/` by default. `/shop` matches `/shop` and `/shop/cart`, not `/shopping`. |
 | `service` | A Service of the Route's namespace. |
 | `port` | The Service's port. Needed when the Service has more than one TCP port. |
+| `protocol` | How the proxy talks to the backend: `http1` (default) or `h2c` (alias `grpc`, HTTP/2 in the clear with trailers preserved for gRPC). |
+| `retries` | How many other ready tasks to try when a backend refuses or resets a connection before sending headers (up to `5`). Unset retries safe empty-body `GET`/`HEAD`/`OPTIONS` once; `0` disables retries; `1..=5` also retries `PUT`/`DELETE` with bodies up to 64 KiB. `POST` is never retried. |
 | `tls.secret` | A Secret of the namespace holding the certificate chain and private key in PEM, for HTTPS. |
-| `tls.acme` | Have the leader get and renew the certificate from an ACME authority (Let's Encrypt by default), validated over HTTP on port 80. |
+| `tls.acme` | Have the leader get and renew the certificate from an ACME authority (Let's Encrypt by default), validated over HTTP-01 on port 80, or over DNS-01 when `tls.acme.dns` is set (required for `*.` wildcards and private routes). |
 
-A request goes to the Route that matches its host with the longest path. An exact host wins over a wildcard. The proxy then sends it to the Service's ready tasks in turn. The backend sees the client in `X-Forwarded-For`.
+A request goes to the Route that matches its host with the longest path. An exact host wins over a wildcard. The proxy then sends it to the Service's ready tasks in turn. The backend sees the client in `X-Forwarded-For`. WebSockets work over both HTTP/1.1 and HTTP/2 (RFC 8441).
 
 ## Opening it
 
@@ -106,7 +108,18 @@ To have the leader get the certificate from Let's Encrypt, add `acme`:
       email: ops@example.org
 ```
 
-Applying a Route with `acme` accepts the authority's terms. The host's name must lead to a node serving port 80. A `*.` host cannot get a certificate this way.
+Applying a Route with `acme` accepts the authority's terms. With HTTP-01 (the default), the host's name must lead to a node serving port 80. For a wildcard host (`*.example.org`) or a private host not reachable on port 80, add `acme.dns` with one provider (`cloudflare`, `rfc2136`, or `webhook`) referencing a Secret of the Route's namespace:
+
+```yaml
+  host: "*.example.org"
+  tls:
+    secret: wildcard-cert
+    acme:
+      email: ops@example.org
+      dns:
+        cloudflare:
+          apiTokenSecret: cf-dns-token
+```
 
 ### How to change a Route
 

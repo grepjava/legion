@@ -43,17 +43,28 @@ const LAST_RETRY: Duration = Duration::from_secs(86_400);
 const CERTIFICATE: &str = "-----BEGIN CERTIFICATE-----";
 /// How long an order may take, validation and issuing included.
 const ORDER_TIMEOUT: Duration = Duration::from_secs(180);
+/// Longer timeout for DNS-01 orders, which wait for TXT propagation.
+const DNS_ORDER_TIMEOUT: Duration = Duration::from_secs(240);
 /// How long the authority may take to validate, then to issue.
 const POLL: RetryPolicy = RetryPolicy::new().timeout(Duration::from_secs(60));
 
 /// Keeps the routes' ACME certificates whenever this manager leads, until
 /// `closing` turns true. With `loopback`, authorities on this host's
 /// loopback are reached too, over plain HTTP: for tests.
-pub async fn run(store: Store, id: NodeId, loopback: bool, closing: watch::Receiver<bool>) {
-    crate::controller::while_leading(&store, id, closing, "ACME", || lead(&store, loopback)).await
+pub async fn run(
+    store: Store,
+    id: NodeId,
+    loopback: bool,
+    allow_private_dns: bool,
+    closing: watch::Receiver<bool>,
+) {
+    crate::controller::while_leading(&store, id, closing, "ACME", || {
+        lead(&store, loopback, allow_private_dns)
+    })
+    .await
 }
 
-async fn lead(store: &Store, loopback: bool) {
+async fn lead(store: &Store, loopback: bool, allow_private_dns: bool) {
     let mut accounts = Accounts {
         loopback,
         known: BTreeMap::new(),
@@ -67,7 +78,7 @@ async fn lead(store: &Store, loopback: bool) {
                 continue;
             }
         };
-        let next = pass(store, &mut accounts, SystemTime::now()).await;
+        let next = pass(store, &mut accounts, allow_private_dns, SystemTime::now()).await;
         let mut watcher = match store.watch(from, Some(Kind::Route)) {
             Ok(w) => w,
             Err(_) => continue,
@@ -116,7 +127,12 @@ enum Due {
 }
 
 /// One pass over the routes; returns how long until the next is due.
-async fn pass(store: &Store, accounts: &mut Accounts, now: SystemTime) -> Duration {
+async fn pass(
+    store: &Store,
+    accounts: &mut Accounts,
+    allow_private_dns: bool,
+    now: SystemTime,
+) -> Duration {
     let (wanted, stale) = match wanted(store) {
         Ok(w) => w,
         Err(e) => {
@@ -161,9 +177,15 @@ async fn pass(store: &Store, accounts: &mut Accounts, now: SystemTime) -> Durati
                 ..Default::default()
             },
             Due::Now => {
-                let ordered = tokio::time::timeout(ORDER_TIMEOUT, order(store, accounts, &w))
-                    .await
-                    .unwrap_or_else(|_| Err("the order took too long".into()));
+                let timeout = if w.acme.dns.is_some() {
+                    DNS_ORDER_TIMEOUT
+                } else {
+                    ORDER_TIMEOUT
+                };
+                let ordered =
+                    tokio::time::timeout(timeout, order(store, accounts, &w, allow_private_dns))
+                        .await
+                        .unwrap_or_else(|_| Err("the order took too long".into()));
                 // The routes calling for it as they are before it is checked
                 // again: the write holds only while they stay so.
                 let guard = guard(store, &w);
@@ -321,12 +343,17 @@ fn wanted_of(routes: Vec<Object>) -> (Vec<Wanted>, Vec<ObjectKey>) {
             namespace,
             secret,
             hosts: BTreeSet::new(),
-            acme,
+            acme: acme.clone(),
             routes: Vec::new(),
             generations: BTreeMap::new(),
             status: status.clone(),
             manual: manual.get(&by).cloned(),
         });
+        // If routes sharing one Secret include a DNS-01 config (e.g. apex +
+        // wildcard), use DNS-01 for the whole order regardless of route order.
+        if w.acme.dns.is_none() && acme.dns.is_some() {
+            w.acme = acme;
+        }
         // The routes' statuses agree once written; until then, as one
         // added since has none, the most failed holds: its backoff stands.
         if status.failures > w.status.failures {
@@ -426,7 +453,12 @@ fn due_of(data: Option<Vec<u8>>, w: &Wanted, now: SystemTime) -> Due {
 
 /// Orders a certificate for `w`'s hosts: its chain, then its new key, in
 /// PEM.
-async fn order(store: &Store, accounts: &mut Accounts, w: &Wanted) -> Result<String, String> {
+async fn order(
+    store: &Store,
+    accounts: &mut Accounts,
+    w: &Wanted,
+    allow_private_dns: bool,
+) -> Result<String, String> {
     let account = accounts.get(store, &w.acme).await?;
     let identifiers: Vec<Identifier> = w.hosts.iter().cloned().map(Identifier::Dns).collect();
     let mut order = account
@@ -434,47 +466,105 @@ async fn order(store: &Store, accounts: &mut Accounts, w: &Wanted) -> Result<Str
         .await
         .map_err(|e| format!("ordering: {e}"))?;
 
-    // The challenges are answered once every proxy may know them.
-    let mut challenges = BTreeMap::new();
-    let mut authorizations = order.authorizations();
-    while let Some(a) = authorizations.next().await {
-        let mut a = a.map_err(|e| format!("reading an authorization: {e}"))?;
-        match a.status {
-            AuthorizationStatus::Pending => {}
-            AuthorizationStatus::Valid => continue,
-            other => return Err(format!("{} is {other:?}", a.identifier())),
-        }
-        let name = a.identifier().to_string();
-        let challenge = a
-            .challenge(ChallengeType::Http01)
-            .ok_or_else(|| format!("the authority offers no HTTP-01 challenge for {name}"))?;
-        challenges.insert(
-            challenge.token.clone(),
-            challenge.key_authorization().as_str().to_owned(),
-        );
-    }
-    set_status(store, &w.routes, |s| s.challenges = challenges.clone()).await?;
-
-    let mut authorizations = order.authorizations();
-    while let Some(a) = authorizations.next().await {
-        let mut a = a.map_err(|e| format!("reading an authorization: {e}"))?;
-        if a.status != AuthorizationStatus::Pending {
-            continue;
-        }
-        if let Some(mut challenge) = a.challenge(ChallengeType::Http01) {
-            challenge
-                .set_ready()
+    if let Some(dns) = &w.acme.dns {
+        let dns_ctx = crate::acme_dns::DnsContext {
+            store,
+            namespace: &w.namespace,
+            loopback: accounts.loopback,
+            allow_private_dns,
+        };
+        let mut presented = Vec::new();
+        let validation: Result<OrderStatus, String> = async {
+            let mut authorizations = order.authorizations();
+            while let Some(a) = authorizations.next().await {
+                let mut a = a.map_err(|e| format!("reading an authorization: {e}"))?;
+                match a.status {
+                    AuthorizationStatus::Pending => {}
+                    AuthorizationStatus::Valid => continue,
+                    other => return Err(format!("{} is {other:?}", a.identifier())),
+                }
+                let name = a.identifier().to_string();
+                let challenge = a.challenge(ChallengeType::Dns01).ok_or_else(|| {
+                    format!("the authority offers no DNS-01 challenge for {name}")
+                })?;
+                let value = challenge.key_authorization().dns_value();
+                let rec = crate::acme_dns::present(&dns_ctx, dns, &name, &value).await?;
+                presented.push(rec);
+            }
+            crate::acme_dns::wait_propagation(&dns_ctx, dns, &presented).await?;
+            let mut authorizations = order.authorizations();
+            while let Some(a) = authorizations.next().await {
+                let mut a = a.map_err(|e| format!("reading an authorization: {e}"))?;
+                if a.status != AuthorizationStatus::Pending {
+                    continue;
+                }
+                if let Some(mut challenge) = a.challenge(ChallengeType::Dns01) {
+                    challenge
+                        .set_ready()
+                        .await
+                        .map_err(|e| format!("answering a DNS-01 challenge: {e}"))?;
+                }
+            }
+            order
+                .poll_ready(&POLL)
                 .await
-                .map_err(|e| format!("answering a challenge: {e}"))?;
+                .map_err(|e| format!("waiting for validation: {e}"))
+        }
+        .await;
+        // Always clean up presented TXT records, whether validation passed or failed.
+        for rec in &presented {
+            if let Err(e) = crate::acme_dns::cleanup(&dns_ctx, dns, rec).await {
+                tracing::warn!(fqdn = %rec.fqdn, "DNS-01 cleanup failed: {e}");
+            }
+        }
+        let status = validation?;
+        if status != OrderStatus::Ready {
+            return Err(why_not(&mut order, status).await);
+        }
+    } else {
+        // The challenges are answered once every proxy may know them.
+        let mut challenges = BTreeMap::new();
+        let mut authorizations = order.authorizations();
+        while let Some(a) = authorizations.next().await {
+            let mut a = a.map_err(|e| format!("reading an authorization: {e}"))?;
+            match a.status {
+                AuthorizationStatus::Pending => {}
+                AuthorizationStatus::Valid => continue,
+                other => return Err(format!("{} is {other:?}", a.identifier())),
+            }
+            let name = a.identifier().to_string();
+            let challenge = a
+                .challenge(ChallengeType::Http01)
+                .ok_or_else(|| format!("the authority offers no HTTP-01 challenge for {name}"))?;
+            challenges.insert(
+                challenge.token.clone(),
+                challenge.key_authorization().as_str().to_owned(),
+            );
+        }
+        set_status(store, &w.routes, |s| s.challenges = challenges.clone()).await?;
+
+        let mut authorizations = order.authorizations();
+        while let Some(a) = authorizations.next().await {
+            let mut a = a.map_err(|e| format!("reading an authorization: {e}"))?;
+            if a.status != AuthorizationStatus::Pending {
+                continue;
+            }
+            if let Some(mut challenge) = a.challenge(ChallengeType::Http01) {
+                challenge
+                    .set_ready()
+                    .await
+                    .map_err(|e| format!("answering a challenge: {e}"))?;
+            }
+        }
+        let status = order
+            .poll_ready(&POLL)
+            .await
+            .map_err(|e| format!("waiting for validation: {e}"))?;
+        if status != OrderStatus::Ready {
+            return Err(why_not(&mut order, status).await);
         }
     }
-    let status = order
-        .poll_ready(&POLL)
-        .await
-        .map_err(|e| format!("waiting for validation: {e}"))?;
-    if status != OrderStatus::Ready {
-        return Err(why_not(&mut order, status).await);
-    }
+
     let key_pem = order
         .finalize()
         .await
@@ -617,7 +707,7 @@ type HyperClient = hyper_util::client::legacy::Client<
 
 /// Whether the manager may call an authority at `ip`: an address of the
 /// internet, not of this host, its networks or Legion's.
-fn public(ip: IpAddr) -> bool {
+pub(crate) fn public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();
@@ -1000,6 +1090,7 @@ mod tests {
         let acme = |directory: &str, email: Option<&str>| RouteAcme {
             directory: directory.into(),
             email: email.map(Into::into),
+            dns: None,
         };
         let a = account_name(&acme("https://a/dir", None));
         assert!(a.starts_with("acme-account-") && a.len() == 29, "{a}");

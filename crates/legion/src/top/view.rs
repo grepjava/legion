@@ -2727,6 +2727,8 @@ fn network_rows(model: &Model) -> Vec<TableRow> {
             path: "/".into(),
             service: String::new(),
             port: None,
+            protocol: Default::default(),
+            retries: None,
             tls: None,
         });
         let port = sp.port.map(|p| format!(":{p}")).unwrap_or_default();

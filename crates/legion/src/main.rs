@@ -105,6 +105,10 @@ enum Command {
         /// path can read and change what is pulled. Set it on every node.
         #[arg(long = "insecure-registry", value_parser = registry_host)]
         insecure_registries: Vec<String>,
+        /// Managers: allow ACME DNS-01 solvers (RFC 2136, webhooks) to reach
+        /// private (RFC 1918 / ULA) addresses such as an internal BIND server.
+        #[arg(long)]
+        acme_allow_private_dns: bool,
         /// Managers: how many days audit events are kept.
         #[arg(long, default_value_t = 30)]
         audit_retention_days: u64,
@@ -1450,6 +1454,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
             builder,
             builder_args,
             insecure_registries,
+            acme_allow_private_dns,
             audit_retention_days,
             audit_max_events,
         } => {
@@ -1507,6 +1512,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
                 iscsi_portal,
                 builder: builder_command(builder, builder_args),
                 insecure_registries,
+                acme_allow_private_dns,
                 audit: legion_manager::AuditRetention {
                     age: std::time::Duration::from_secs(audit_retention_days * 24 * 3600),
                     events: audit_max_events,

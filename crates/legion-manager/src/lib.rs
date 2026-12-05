@@ -8,6 +8,7 @@
 //! managers, the Raft transport only managers. Without it (tests only) everything is plaintext.
 
 pub mod acme;
+pub(crate) mod acme_dns;
 pub mod actions;
 mod activity;
 mod alerts;
@@ -108,6 +109,9 @@ pub struct ManagerConfig {
     /// Whether routes may name an ACME directory over plain HTTP on this
     /// host's loopback: only tests run an authority there.
     pub acme_loopback: bool,
+    /// Whether ACME DNS-01 solvers (RFC 2136 / webhook / custom Cloudflare base)
+    /// may contact private (RFC 1918 / ULA) addresses, e.g. an internal BIND server.
+    pub acme_allow_private_dns: bool,
     /// Whether registries on this host's loopback are asked over plain
     /// HTTP when tags are resolved: only tests run one there.
     pub registry_loopback: bool,
@@ -142,6 +146,7 @@ impl ManagerConfig {
             vip: None,
             store_key: None,
             acme_loopback: false,
+            acme_allow_private_dns: false,
             registry_loopback: false,
             insecure_registries: Vec::new(),
             protocol: legion_api::protocol::Protocol::current(),
@@ -220,6 +225,7 @@ pub struct Manager {
     heartbeat: std::time::Duration,
     controllers: bool,
     acme_loopback: bool,
+    acme_allow_private_dns: bool,
     registry_loopback: bool,
     insecure_registries: Vec<String>,
     witness: bool,
@@ -300,6 +306,7 @@ impl Manager {
             heartbeat: config.heartbeat,
             controllers: config.controllers,
             acme_loopback: config.acme_loopback,
+            acme_allow_private_dns: config.acme_allow_private_dns,
             registry_loopback: config.registry_loopback,
             insecure_registries: config.insecure_registries,
             witness: config.witness,
@@ -416,9 +423,14 @@ impl Manager {
             })
         });
         let acme = self.controllers.then(|| {
-            let (store, loopback, c) = (self.store.clone(), self.acme_loopback, closing.clone());
+            let (store, loopback, private_dns, c) = (
+                self.store.clone(),
+                self.acme_loopback,
+                self.acme_allow_private_dns,
+                closing.clone(),
+            );
             supervised("acme", Some(closing.clone()), move || {
-                acme::run(store.clone(), id, loopback, c.clone())
+                acme::run(store.clone(), id, loopback, private_dns, c.clone())
             })
         });
         let issuer = match (&self.credentials, &self.authority) {
