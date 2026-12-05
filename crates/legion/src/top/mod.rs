@@ -1160,6 +1160,32 @@ async fn act(
         } => legion_manager::actions::run_now(&mut objects, namespace, cron_job)
             .await
             .map_err(|s| anyhow::anyhow!("{}", s.message())),
+        Request::SyncGitRepo { namespace, name } => {
+            legion_manager::actions::sync_git_repo(&mut objects, namespace, name)
+                .await
+                .map_err(|s| anyhow::anyhow!("{}", s.message()))
+        }
+        Request::SuspendGitRepo {
+            namespace,
+            name,
+            suspend,
+        } => {
+            let what = if suspend { "suspended" } else { "resumed" };
+            objects
+                .set_spec(
+                    object_ref(Kind::GitRepo, namespace, name),
+                    "suspend",
+                    suspend.into(),
+                )
+                .await
+                .map(|(key, changed)| {
+                    said(
+                        changed,
+                        format!("{key} {what}"),
+                        format!("{key} already {what}"),
+                    )
+                })
+        }
         Request::Stop {
             namespace,
             service,

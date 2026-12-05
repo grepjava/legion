@@ -19,7 +19,7 @@ In order of priority:
 8. [Ingress upgrades: ACME DNS-01, HTTP/2 & gRPC backends, and retries](#8-ingress-upgrades-acme-dns-01-http2--grpc-backends-and-retries): built
 9. [ZFS-native database replication (`seedFromSnapshot`) and PITR verification](#9-zfs-native-database-replication-seedfromsnapshot-and-pitr-verification): built
 10. [Persistent ZFS Volumes for bhyve VM pods](#10-persistent-zfs-volumes-for-bhyve-vm-pods): built
-11. [Built-in GitOps reconciliation (`GitRepo`)](#11-built-in-gitops-reconciliation-gitrepo): proposed (Tier 1)
+11. [Built-in GitOps reconciliation (`GitRepo`)](#11-built-in-gitops-reconciliation-gitrepo): built
 12. [Weighted/canary `Route`s, path rewrites and rate limiting](#12-weightedcanary-routes-path-rewrites-and-rate-limiting): proposed (Tier 1)
 13. [Built-in cluster OCI registry](#13-built-in-cluster-oci-registry): proposed (Tier 1)
 14. [Workload identities (auto-rotated pod certificates and tokens)](#14-workload-identities-auto-rotated-pod-certificates-and-tokens): proposed (Tier 1)
@@ -457,6 +457,12 @@ Kubernetes).
 Configs and Routes automatically on the lab cluster, manual out-of-band
 edits show as drifted and self-heal on sync, and deleting a manifest
 prunes the object cleanly when `prune: true`.
+
+**Built** (5 December 2026), settled in `DESIGN.md` §3.3:
+- *API, admission, events & alerts (`crates/legion-api`)*: added namespaced `Kind::GitRepo` (`git_repo.rs`) with `GitRepoSpec` (`url`, `ref`, `path`, `intervalSeconds`, `authSecret`, `hostKey`, `webhookSecret`, `prune`, `suspend`, `syncRequestedAt`), `GitRepoStatus` (`phase`, `commit`, `lastSyncMs`, `managed`, `diff`, `history`, `message`), strict URL/path/pinned-`hostKey` admission, `Kind::GitRepo` events (`event.rs`), and `AlertKind::GitRepoSyncFailed` (`alert.rs`).
+- *Leader-side reconciler & webhooks (`crates/legion-manager`)*: added `gitops.rs` (`CliGitFetcher` with `ls-remote` fast path, shallow clone + dumb-HTTP/commit-SHA fallback, `GIT_ASKPASS` and pinned-`known_hosts` SSH auth, symlink confinement, 200-file / 4 MiB manifest cap), strict namespace and allowed-kind containment, cross-repo ownership guard (`legion.gitops`), in-memory drift detection & self-healing, `Secret` redaction from `status.diff`, safe reverse-order pruning, audit trail, namespace-delete ordering (`GitRepo` first), manual sync (`actions::sync_git_repo`, `POST /api/gitrepo-sync`), and verified push webhooks (`POST /api/gitops/webhook/{namespace}/{name}` supporting GitHub `X-Hub-Signature-256`, Gitea `X-Gitea-Signature`, and GitLab `X-Gitlab-Token`).
+- *CLI, `legion top` TUI & Web Console*: added `legion get gitrepo` (`gr`), `legion gitrepo sync [--wait]|suspend|resume|status [--diff]`, `legion top` Workloads integration (`s` sync, `u` suspend/resume, `e` events), and Web Console `GitRepo` views (`GitRepoStatus.svelte` managed inventory, unified diff, sync history, `Sync now` / `Suspend` / `Resume` actions, starter YAML snippet, Command Palette, and built-in Codex doc `apps/git-repos.md`).
+- *Tests*: unit and integration coverage across `legion-api`, `legion-manager` (webhook HMAC/token verification, `/api/gitrepo-sync` and `/api/gitops/webhook` RBAC & signatures in `tests/console.rs`, namespace/kind containment, drift heal, pruning, ownership conflict, and live `CliGitFetcher` HTTP bare-repo sync/update/prune), `legion` CLI/TUI (`tests/cli.rs` + `top::tests`), `legion-console` web (`vitest` 79/79, `svelte-check`, `messages --check`), and live FreeBSD 15.1 lab qualification (`tests/gitops.rs::a_git_repo_reconciles_heals_drift_and_prunes` + workspace `clippy` on `lab1`, 0 leftovers / 0 foreign).
 
 ## 12. Weighted/canary `Route`s, path rewrites and rate limiting
 

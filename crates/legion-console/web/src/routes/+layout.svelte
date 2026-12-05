@@ -537,6 +537,7 @@
     Job: 'apps',
     CronJob: 'apps',
     Task: 'apps',
+    GitRepo: 'apps',
     Build: 'storage',
     BackupTarget: 'storage',
     Route: 'network',

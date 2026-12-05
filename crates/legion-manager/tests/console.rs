@@ -2138,3 +2138,181 @@ async fn the_console_signs_in_with_an_identity_provider() {
     let _ = f.stop.send(());
     f.task.await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gitops_sync_and_webhook_endpoints_enforce_auth_and_signatures() {
+    let f = start().await;
+    let mut objects = ObjectsClient::new(f.admin.clone());
+    for (kind, ns, name, spec) in [
+        ("Namespace", "", "shop", serde_json::json!({})),
+        (
+            "RoleBinding",
+            "shop",
+            "alice",
+            serde_json::json!({ "user": "alice", "role": "view" }),
+        ),
+        (
+            "RoleBinding",
+            "shop",
+            "bob",
+            serde_json::json!({ "user": "bob", "role": "edit" }),
+        ),
+        (
+            "Secret",
+            "shop",
+            "hook-secret",
+            serde_json::json!({ "text": "whsec-super-secret" }),
+        ),
+        (
+            "GitRepo",
+            "shop",
+            "app",
+            serde_json::json!({
+                "url": "https://example.invalid/shop/app.git",
+                "ref": "main",
+                "suspend": true,
+                "webhookSecret": "hook-secret",
+            }),
+        ),
+    ] {
+        objects.apply(object(kind, ns, name, spec)).await.unwrap();
+    }
+
+    let console = f.console_addr.to_string();
+    let origin = format!("https://{console}");
+    let (alice, alice_csrf) = sign_in(&f, "alice").await;
+    let (bob, bob_csrf) = sign_in(&f, "bob").await;
+
+    // Viewer cannot request a sync via /api/gitrepo-sync.
+    let denied = request(
+        &f.ca,
+        &console,
+        true,
+        "POST",
+        "/api/gitrepo-sync",
+        Some(&alice),
+        Some(&origin),
+        Some(serde_json::json!({ "namespace": "shop", "name": "app" })),
+        &[("x-legion-csrf", &alice_csrf)],
+    )
+    .await;
+    assert_eq!(denied.status, 403, "{}", denied.text);
+
+    // Editor can trigger /api/gitrepo-sync and it bumps spec.syncRequestedAt.
+    let synced = request(
+        &f.ca,
+        &console,
+        true,
+        "POST",
+        "/api/gitrepo-sync",
+        Some(&bob),
+        Some(&origin),
+        Some(serde_json::json!({ "namespace": "shop", "name": "app" })),
+        &[("x-legion-csrf", &bob_csrf)],
+    )
+    .await;
+    assert_eq!(synced.status, 200, "{}", synced.text);
+    let after_manual = objects
+        .get(legion_proto::v1::ObjectRef {
+            kind: "GitRepo".into(),
+            namespace: "shop".into(),
+            name: "app".into(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let after_manual: legion_api::Object = after_manual.try_into().unwrap();
+    let req1 = after_manual.spec["syncRequestedAt"]
+        .as_str()
+        .expect("syncRequestedAt set")
+        .to_owned();
+
+    // Unauthenticated webhook without a valid signature is rejected (401).
+    let payload = serde_json::json!({ "ref": "refs/heads/main" });
+    let bad = request(
+        &f.ca,
+        &console,
+        false,
+        "POST",
+        "/api/gitops/webhook/shop/app",
+        None,
+        None,
+        Some(payload.clone()),
+        &[("x-gitlab-token", "wrong-token")],
+    )
+    .await;
+    assert_eq!(bad.status, 401, "{}", bad.text);
+
+    // Valid GitLab token is accepted (202) without browser session or CSRF.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let gl = request(
+        &f.ca,
+        &console,
+        false,
+        "POST",
+        "/api/gitops/webhook/shop/app",
+        None,
+        None,
+        Some(payload.clone()),
+        &[("x-gitlab-token", "whsec-super-secret")],
+    )
+    .await;
+    assert_eq!(gl.status, 202, "{}", gl.text);
+
+    // Valid GitHub X-Hub-Signature-256 HMAC-SHA256 is accepted (202) and bumps syncRequestedAt.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let body_str = payload.to_string();
+    let mac = ring::hmac::sign(
+        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, b"whsec-super-secret"),
+        body_str.as_bytes(),
+    );
+    let hex_sig: String = mac.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    let sig_header = format!("sha256={hex_sig}");
+    let gh = request(
+        &f.ca,
+        &console,
+        false,
+        "POST",
+        "/api/gitops/webhook/shop/app",
+        None,
+        None,
+        Some(payload),
+        &[("x-hub-signature-256", &sig_header)],
+    )
+    .await;
+    assert_eq!(gh.status, 202, "{}", gh.text);
+
+    let after_hook = objects
+        .get(legion_proto::v1::ObjectRef {
+            kind: "GitRepo".into(),
+            namespace: "shop".into(),
+            name: "app".into(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let after_hook: legion_api::Object = after_hook.try_into().unwrap();
+    let req2 = after_hook.spec["syncRequestedAt"]
+        .as_str()
+        .expect("syncRequestedAt bumped")
+        .to_owned();
+    assert_ne!(req1, req2, "webhook must advance syncRequestedAt");
+
+    // Unknown GitRepo returns 404.
+    let missing = request(
+        &f.ca,
+        &console,
+        false,
+        "POST",
+        "/api/gitops/webhook/shop/does-not-exist",
+        None,
+        None,
+        Some(serde_json::json!({})),
+        &[("x-gitlab-token", "whsec-super-secret")],
+    )
+    .await;
+    assert_eq!(missing.status, 404, "{}", missing.text);
+
+    let _ = f.stop.send(());
+    f.task.await.unwrap();
+}

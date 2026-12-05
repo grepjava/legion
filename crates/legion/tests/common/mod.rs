@@ -688,16 +688,19 @@ pub fn kill_receiving(ds: &str, what: &str) -> String {
 pub const PF_TIDY: &str = "# Each part on its own, as the agent does: `-F all` on an anchor
 # fails on FreeBSD 15 partway, leaving its tables and the anchor.
 for a in legion/svc legion/policy; do
-    for w in Tables nat rules; do pfctl -q -a $a -F $w >/dev/null 2>&1; done
+    for w in nat rules Tables; do pfctl -q -a $a -F $w >/dev/null 2>&1; done
 done
 # A rule flushed while a state of its holds on keeps its anchor and
 # tables until the state expires, minutes for a closing TCP one:
-# kill the states of pods and VIPs, then give pf a moment to free
-# what they held, for up to 30 s.
+# kill the states of pods and VIPs, then flush again and give pf a
+# moment to free what they held, for up to 30 s.
 pfctl -ss -vv 2>/dev/null |
     awk '/^[a-z]/ { m = ($0 ~ /10\\.20[01]\\.|fd00:10:20[01]:/) } m && $1 == \"id:\" { print $2 }' |
     while read -r id; do pfctl -q -k id -k \"$id\" >/dev/null 2>&1; done
 i=0; while pfctl -s Anchors -a legion 2>/dev/null | grep -qE 'legion/(svc|policy)' && [ $i -lt 30 ]; do
+    for a in legion/svc legion/policy; do
+        for w in nat rules Tables; do pfctl -q -a $a -F $w >/dev/null 2>&1; done
+    done
     sleep 1; i=$((i + 1))
 done
 ";

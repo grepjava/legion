@@ -95,13 +95,15 @@
     }
   }
 
-  function insertSnippet(which: 'service' | 'volume' | 'build') {
+  function insertSnippet(which: 'service' | 'volume' | 'build' | 'gitrepo') {
     // One the user may write in, when the top bar has none.
     const ns = session.namespace || writableNamespace('') || 'default';
     if (which === 'service') {
       yaml = `apiVersion: legion/v1\nkind: Service\nmetadata:\n  name: web\n  namespace: ${ns}\nspec:\n  replicas: 2\n  pod:\n    containers:\n      - name: web\n        image: ghcr.io/daemonless/nginx:latest\n        ports:\n          - name: http\n            containerPort: 80\n`;
     } else if (which === 'volume') {
       yaml = `apiVersion: legion/v1\nkind: Volume\nmetadata:\n  name: pgdata\n  namespace: ${ns}\nspec:\n  driver: zfs\n  size: 10Gi\n`;
+    } else if (which === 'gitrepo') {
+      yaml = `apiVersion: legion/v1\nkind: GitRepo\nmetadata:\n  name: app-gitops\n  namespace: ${ns}\nspec:\n  url: https://github.com/your-org/your-repo.git\n  ref: main\n  path: deploy\n  intervalSeconds: 60\n  prune: true\n`;
     } else {
       yaml = `apiVersion: legion/v1\nkind: Build\nmetadata:\n  name: custom-jail-1\n  namespace: ${ns}\nspec:\n  image: ghcr.io/your-org/jail-app:v1\n  source:\n    containerfile: |\n      FROM ghcr.io/freebsd/freebsd-runtime:15.1\n      CMD ["/bin/sh", "-c", "sleep 3600"]\n`;
     }
@@ -133,6 +135,9 @@
       >
       <button type="button" class="sm" disabled={!!why} title={why ?? ''} onclick={() => insertSnippet('build')}
         >{t('GHCR Build')}</button
+      >
+      <button type="button" class="sm" disabled={!!why} title={why ?? ''} onclick={() => insertSnippet('gitrepo')}
+        >{t('GitRepo')}</button
       >
     </div>
   {/if}

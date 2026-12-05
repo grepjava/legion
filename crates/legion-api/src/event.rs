@@ -30,7 +30,7 @@ pub struct Event {
 
 /// The kinds events are worked out for. A CronJob's are its runs: a Job
 /// started, or a run skipped and why (its page had no Events before).
-pub const KINDS: [Kind; 7] = [
+pub const KINDS: [Kind; 8] = [
     Kind::Task,
     Kind::Service,
     Kind::Job,
@@ -38,6 +38,7 @@ pub const KINDS: [Kind; 7] = [
     Kind::Node,
     Kind::Volume,
     Kind::Build,
+    Kind::GitRepo,
 ];
 
 /// What of an object events are worked out from, small enough to keep for
@@ -61,6 +62,8 @@ pub struct Summary {
     pub owner: String,
     /// How a volume came to carry on from its replica, empty until it did.
     pub promoted: String,
+    /// A GitRepo's last synced commit SHA.
+    pub commit: String,
 }
 
 fn text(v: &serde_json::Value) -> String {
@@ -95,6 +98,11 @@ impl Summary {
                 s.generation = o.metadata.generation;
             }
             Kind::Build => s.state = text(&status["phase"]),
+            Kind::GitRepo => {
+                s.state = text(&status["phase"]);
+                s.generation = o.metadata.generation;
+                s.commit = text(&status["commit"]);
+            }
             Kind::Node => {
                 s.state = text(&status["state"]);
                 s.availability = text(&spec["availability"]);
@@ -196,6 +204,22 @@ pub fn changes(
         }
         Kind::Job | Kind::Build => {
             if a.state != b.state && !a.state.is_empty() {
+                out.push((reason(&a.state), a.message.clone()));
+            }
+        }
+        Kind::GitRepo => {
+            if a.generation > b.generation {
+                out.push(("Changed".into(), format!("generation {}", a.generation)));
+            }
+            if a.commit != b.commit && !a.commit.is_empty() {
+                out.push((
+                    "Synced".into(),
+                    format!("commit {}", crate::git_repo::short_commit(&a.commit)),
+                ));
+            }
+            if (a.state != b.state && !a.state.is_empty())
+                || (a.message != b.message && !a.message.is_empty())
+            {
                 out.push((reason(&a.state), a.message.clone()));
             }
         }

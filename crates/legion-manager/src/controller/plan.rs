@@ -1395,10 +1395,7 @@ fn prune_seeding(
             let healthy = rep
                 .and_then(|r| r.members.get(*member))
                 .is_some_and(|m| m.status.healthy);
-            if healthy && matches!(st.phase, SeedPhase::Seeded | SeedPhase::Fallback) {
-                return false;
-            }
-            true
+            !(healthy && matches!(st.phase, SeedPhase::Seeded | SeedPhase::Fallback))
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()

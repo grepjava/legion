@@ -66,7 +66,7 @@ impl Tab {
     pub(super) fn kinds(self) -> &'static [Kind] {
         match self {
             Tab::Nodes => &[Kind::Node],
-            Tab::Workloads => &[Kind::Service, Kind::Job, Kind::CronJob, Kind::Build],
+            Tab::Workloads => &[Kind::Service, Kind::Job, Kind::CronJob, Kind::Build, Kind::GitRepo],
             Tab::Tasks => &[Kind::Task],
             Tab::Storage => &[Kind::Volume],
             Tab::Network => &[Kind::Route, Kind::NetworkPolicy],
@@ -232,6 +232,17 @@ pub enum Request {
         namespace: String,
         cron_job: String,
     },
+    /// Trigger an immediate reconciliation of a GitRepo (`legion gitrepo sync`).
+    SyncGitRepo {
+        namespace: String,
+        name: String,
+    },
+    /// Suspend or resume a GitRepo (`legion gitrepo suspend|resume`).
+    SuspendGitRepo {
+        namespace: String,
+        name: String,
+        suspend: bool,
+    },
     /// An object's events, followed in the pane (`legion events -w`).
     Events {
         kind: Kind,
@@ -318,6 +329,8 @@ impl Request {
                 | Request::Rollback { .. }
                 | Request::Restart { .. }
                 | Request::RunNow { .. }
+                | Request::SyncGitRepo { .. }
+                | Request::SuspendGitRepo { .. }
                 | Request::Suspend { .. }
                 | Request::Stop { .. }
                 | Request::Pause { .. }
@@ -368,6 +381,13 @@ pub(super) fn actions(kind: Kind) -> &'static [(char, &'static str)] {
         ],
         Kind::Build => &[
             ('l', "Log"),
+            ('e', "Events"),
+            ('E', "Edit"),
+            ('D', "Delete"),
+        ],
+        Kind::GitRepo => &[
+            ('s', "Sync now"),
+            ('u', "Suspend or resume"),
             ('e', "Events"),
             ('E', "Edit"),
             ('D', "Delete"),
@@ -1534,7 +1554,13 @@ impl View {
             },
             (
                 'e',
-                Kind::Task | Kind::Service | Kind::Job | Kind::Node | Kind::Volume | Kind::Build,
+                Kind::Task
+                    | Kind::Service
+                    | Kind::Job
+                    | Kind::Node
+                    | Kind::Volume
+                    | Kind::Build
+                    | Kind::GitRepo,
             ) => Request::Events {
                 kind,
                 namespace,
@@ -1543,6 +1569,12 @@ impl View {
             ('u', Kind::CronJob) => Request::Suspend {
                 namespace,
                 cron_job: name,
+                suspend: !o.spec["suspend"].as_bool().unwrap_or(false),
+            },
+            ('s', Kind::GitRepo) => Request::SyncGitRepo { namespace, name },
+            ('u', Kind::GitRepo) => Request::SuspendGitRepo {
+                namespace,
+                name,
                 suspend: !o.spec["suspend"].as_bool().unwrap_or(false),
             },
             ('m', Kind::Volume) => {
@@ -2593,6 +2625,51 @@ fn workload_rows(model: &Model, view: &View) -> Vec<TableRow> {
                 Some(key(b)),
             )
             .metrics(0.0, 0, word),
+        );
+    }
+    for gr in model.of(Kind::GitRepo) {
+        let phase = if gr.spec["suspend"].as_bool() == Some(true) {
+            "suspended".to_owned()
+        } else {
+            gr.status["phase"]
+                .as_str()
+                .filter(|p| !p.is_empty())
+                .unwrap_or("pending")
+                .to_owned()
+        };
+        let state = match phase.as_str() {
+            "synced" => fg(OK),
+            "failed" => fg(BAD),
+            "drifted" | "syncing" | "suspended" => fg(WARN),
+            _ => Style::default(),
+        };
+        let managed = gr.status["managed"]
+            .as_array()
+            .map_or(0, Vec::len);
+        let commit = legion_api::git_repo::short_commit(
+            gr.status["commit"].as_str().unwrap_or_default(),
+        );
+        let url = gr.spec["url"].as_str().unwrap_or_default();
+        let detail = if commit.is_empty() {
+            url.to_owned()
+        } else {
+            format!("{url} @ {commit}")
+        };
+        out.push(
+            TableRow::new(
+                vec![
+                    dimmed(gr.metadata.namespace.clone()),
+                    text(gr.metadata.name.clone()),
+                    text("git repo"),
+                    dimmed(format!("{managed} obj")),
+                    colored(phase.clone(), state),
+                    text(""),
+                    text(""),
+                    dimmed(detail),
+                ],
+                Some(key(gr)),
+            )
+            .metrics(0.0, 0, phase),
         );
     }
     out

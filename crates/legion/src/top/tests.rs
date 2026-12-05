@@ -2467,3 +2467,71 @@ fn fit_widths_caps_wide_text_columns_on_narrow_terminals() {
     // Wide text columns shrank gracefully.
     assert!(widths[7] < 64, "{widths:?}");
 }
+
+
+#[test]
+fn git_repos_are_listed_and_support_sync_suspend_and_events() {
+    let mut m = cluster();
+    m.changed(
+        true,
+        object(
+            Kind::GitRepo,
+            "shop",
+            "prod-apps",
+            25,
+            serde_json::json!({
+                "url": "https://github.com/example/shop.git",
+                "ref": "main",
+                "prune": true
+            }),
+            serde_json::json!({
+                "phase": "synced",
+                "commit": "abcdef1234567890abcdef1234567890abcdef12",
+                "managed": [
+                    { "kind": "Service", "name": "web", "state": "unchanged" }
+                ]
+            }),
+        ),
+        0,
+    );
+    let mut v = listing();
+    typed(&mut v, &m, "2");
+    let s = screen_sized(&m, &v, 140, 30);
+    let row = line(&s, "prod-apps");
+    assert!(
+        row.contains("git repo") && row.contains("synced") && row.contains("abcdef12"),
+        "{row}"
+    );
+    // Navigate to the GitRepo row and verify sync, suspend, events keys.
+    let rows = view::rows(&m, &v);
+    let idx = rows
+        .iter()
+        .position(|r| r.key.as_ref().is_some_and(|k| k.0 == Kind::GitRepo))
+        .expect("GitRepo row present");
+    for _ in 0..idx {
+        typed(&mut v, &m, "j");
+    }
+    assert_eq!(
+        typed(&mut v, &m, "s"),
+        Some(Request::SyncGitRepo {
+            namespace: "shop".into(),
+            name: "prod-apps".into(),
+        })
+    );
+    assert_eq!(
+        typed(&mut v, &m, "u"),
+        Some(Request::SuspendGitRepo {
+            namespace: "shop".into(),
+            name: "prod-apps".into(),
+            suspend: true,
+        })
+    );
+    assert_eq!(
+        typed(&mut v, &m, "e"),
+        Some(Request::Events {
+            kind: Kind::GitRepo,
+            namespace: "shop".into(),
+            name: "prod-apps".into(),
+        })
+    );
+}

@@ -64,7 +64,7 @@
     if (cached?.ns === ns) {
       if (Date.now() - cached.at < FRESH_MS) return;
     } else objects = [];
-    const kinds = ['Service', 'Task', 'Volume', 'Build', ...(session.me.all ? ['Node'] : [])];
+    const kinds = ['Service', 'Task', 'Volume', 'Build', 'GitRepo', ...(session.me.all ? ['Node'] : [])];
     const settled = await Promise.allSettled(
       kinds.map((k) => api.list(k, k === 'Node' ? '' : ns))
     );

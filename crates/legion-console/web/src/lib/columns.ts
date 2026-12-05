@@ -381,6 +381,44 @@ export function columns(kind: string): Column[] {
         { label: t('Pushed'), value: (o) => s(o.status?.pinned) },
         { label: t('Why'), value: (o) => s(o.status?.message) }
       ];
+    case 'GitRepo':
+      return [
+        {
+          label: t('State'),
+          value: (o) => (o.spec?.suspend ? 'suspended' : s(o.status?.phase ?? 'pending')),
+          state: true
+        },
+        { label: t('Repository'), value: (o) => s(o.spec?.url), quiet: true, only: 'details' },
+        { label: t('Ref'), value: (o) => s(o.spec?.ref || 'HEAD') },
+        { label: t('Path'), value: (o) => s(o.spec?.path || '.'), only: 'details' },
+        {
+          label: t('Commit'),
+          value: (o) => {
+            const c = s(o.status?.commit);
+            return c.length > 10 ? c.slice(0, 10) : c;
+          },
+          quiet: true
+        },
+        {
+          label: t('Managed'),
+          value: (o) => String((o.status?.managed as unknown[] | undefined)?.length ?? 0)
+        },
+        {
+          label: t('Interval'),
+          only: 'details',
+          value: (o) => `${o.spec?.intervalSeconds ?? 60}s`
+        },
+        {
+          label: t('Prune'),
+          only: 'details',
+          value: (o) => (o.spec?.prune ? t('yes') : t('no'))
+        },
+        {
+          label: t('Last sync'),
+          value: (o) => (o.status?.lastSyncAt ? new Date(o.status.lastSyncAt).toLocaleString() : '')
+        },
+        { label: t('Message'), value: (o) => s(o.status?.message), only: 'details' }
+      ];
     case 'RoleBinding':
       return [
         { label: t('User'), value: (o) => s(o.spec?.user) },
@@ -401,6 +439,7 @@ export function tone(state: string): string {
     case 'complete':
     case 'active':
     case 'healthy':
+    case 'synced':
       return 'good';
     case 'pending':
     case 'starting':
@@ -413,6 +452,9 @@ export function tone(state: string): string {
     case 'forming':
     case 'degraded':
     case 'failing-over':
+    case 'syncing':
+    case 'drifted':
+    case 'suspended':
       return 'wait';
     case 'failed':
     case 'failing':

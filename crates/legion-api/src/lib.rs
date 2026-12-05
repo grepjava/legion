@@ -26,6 +26,7 @@ pub mod data;
 pub mod dispatch;
 pub mod dryrun;
 pub mod event;
+pub mod git_repo;
 pub mod ha;
 pub mod image;
 pub mod job;
@@ -71,10 +72,11 @@ pub enum Kind {
     Build,
     AlertReceiver,
     BackupTarget,
+    GitRepo,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 16] = [
+    pub const ALL: [Kind; 17] = [
         Kind::Namespace,
         Kind::Node,
         Kind::Service,
@@ -91,6 +93,7 @@ impl Kind {
         Kind::Build,
         Kind::AlertReceiver,
         Kind::BackupTarget,
+        Kind::GitRepo,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -111,6 +114,7 @@ impl Kind {
             Kind::Build => "Build",
             Kind::AlertReceiver => "AlertReceiver",
             Kind::BackupTarget => "BackupTarget",
+            Kind::GitRepo => "GitRepo",
         }
     }
 

@@ -1147,3 +1147,173 @@ fn the_audit_trail_lists_changes_and_narrows() {
     let table = ok(&d, &["audit", "--since", "1h"]);
     assert!(table.contains("Namespace/kept"), "{table}");
 }
+
+
+/// End-to-end GitOps through the real daemon and CLI: reconcile from a live
+/// bare Git repo over HTTP, detect and heal out-of-band drift on sync,
+/// suspend/resume, update on commit 2, and prune removed manifests.
+#[test]
+fn gitops_reconciles_heals_drift_and_prunes_via_cli() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Legion Test")
+            .env("GIT_AUTHOR_EMAIL", "test@legion.local")
+            .env("GIT_COMMITTER_NAME", "Legion Test")
+            .env("GIT_COMMITTER_EMAIL", "test@legion.local")
+            .output()
+            .expect("git must be installed");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    let repo_dir = tempfile::tempdir().unwrap();
+    let bare = repo_dir.path().join("app.git");
+    let work = repo_dir.path().join("work");
+    std::fs::create_dir_all(&bare).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    git(&bare, &["init", "--bare", "-b", "main"]);
+    git(&work, &["init", "-b", "main"]);
+    git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    std::fs::create_dir_all(work.join("deploy")).unwrap();
+    std::fs::write(
+        work.join("deploy/01-cfg.yaml"),
+        "apiVersion: legion/v1\nkind: Config\nmetadata:\n  name: greeting\nspec:\n  text: hello-v1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        work.join("deploy/02-extra.yaml"),
+        "apiVersion: legion/v1\nkind: Config\nmetadata:\n  name: extra\nspec:\n  text: remove-me\n",
+    )
+    .unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-m", "v1"]);
+    git(&work, &["push", "-u", "origin", "main"]);
+    git(&bare, &["update-server-info"]);
+
+    // Minimal single-threaded HTTP/1.0 server serving `bare` under `/app.git/...`.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop.clone();
+    let bare_bg = bare.clone();
+    let srv = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut req_line = String::new();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    if reader.read_line(&mut req_line).is_ok() {
+                        let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                        let rel = path.strip_prefix("/app.git/").unwrap_or("");
+                        let rel = rel.split('?').next().unwrap_or("");
+                        let file_path = bare_bg.join(rel);
+                        if !rel.contains("..")
+                            && file_path.is_file()
+                            && let Ok(bytes) = std::fs::read(&file_path)
+                        {
+                            let hdr = format!(
+                                "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n",
+                                bytes.len()
+                            );
+                            let _ = stream.write_all(hdr.as_bytes());
+                            let _ = stream.write_all(&bytes);
+                            continue;
+                        }
+                        let _ = stream.write_all(b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let d = start_daemon();
+    ok(&d, &["init"]);
+    namespace(&d, "gitops");
+
+    let repo_yaml = format!(
+        "apiVersion: legion/v1\nkind: GitRepo\nmetadata:\n  name: demo\n  namespace: gitops\nspec:\n  url: http://{addr}/app.git\n  ref: main\n  path: deploy\n  intervalSeconds: 300\n  prune: true\n"
+    );
+    let manifest_file = repo_dir.path().join("gitrepo.yaml");
+    std::fs::write(&manifest_file, &repo_yaml).unwrap();
+    ok(&d, &["apply", "-f", manifest_file.to_str().unwrap()]);
+
+    // Trigger sync and wait for completion.
+    let sync1 = ok(&d, &["gitrepo", "sync", "demo", "-n", "gitops", "--wait"]);
+    assert!(sync1.contains("synced"), "{sync1}");
+
+    let table = ok(&d, &["list", "gitrepo", "-n", "gitops"]);
+    assert!(table.contains("demo") && table.contains("synced"), "{table}");
+
+    let status_out = ok(&d, &["gitrepo", "status", "demo", "-n", "gitops", "--diff"]);
+    assert!(status_out.contains("greeting") && status_out.contains("extra"), "{status_out}");
+
+    // Out-of-band drift on `greeting`: overwrite it manually, then sync to self-heal.
+    let drift_file = repo_dir.path().join("drift.yaml");
+    std::fs::write(
+        &drift_file,
+        "apiVersion: legion/v1\nkind: Config\nmetadata:\n  name: greeting\n  namespace: gitops\n  labels:\n    legion.gitops: demo\nspec:\n  text: drifted\n",
+    )
+    .unwrap();
+    ok(&d, &["apply", "-f", drift_file.to_str().unwrap()]);
+    let healed = ok(&d, &["gitrepo", "sync", "demo", "-n", "gitops", "--wait"]);
+    assert!(healed.contains("synced"), "{healed}");
+    let cfg_json: serde_json::Value =
+        serde_json::from_str(&ok(&d, &["get", "config", "greeting", "-n", "gitops", "-o", "json"]))
+            .unwrap();
+    let decoded = serde_json::from_value::<legion_api::data::DataSpec>(cfg_json["spec"].clone())
+        .unwrap()
+        .bytes()
+        .unwrap();
+    assert_eq!(decoded, b"hello-v1", "drift must be self-healed");
+
+    // Suspend and resume via CLI.
+    let susp = ok(&d, &["gitrepo", "suspend", "demo", "-n", "gitops"]);
+    assert!(susp.contains("suspended"), "{susp}");
+    let res = ok(&d, &["gitrepo", "resume", "demo", "-n", "gitops"]);
+    assert!(res.contains("resumed"), "{res}");
+
+    // Commit 2: update greeting to hello-v2 and delete extra -> pruned!
+    std::fs::remove_file(work.join("deploy/02-extra.yaml")).unwrap();
+    std::fs::write(
+        work.join("deploy/01-cfg.yaml"),
+        "apiVersion: legion/v1\nkind: Config\nmetadata:\n  name: greeting\nspec:\n  text: hello-v2\n",
+    )
+    .unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-m", "v2"]);
+    git(&work, &["push", "origin", "main"]);
+    git(&bare, &["update-server-info"]);
+
+    let sync2 = ok(&d, &["gitrepo", "sync", "demo", "-n", "gitops", "--wait"]);
+    assert!(sync2.contains("synced") && sync2.contains("1 managed"), "{sync2}");
+    let cfg2_json: serde_json::Value =
+        serde_json::from_str(&ok(&d, &["get", "config", "greeting", "-n", "gitops", "-o", "json"]))
+            .unwrap();
+    let decoded2 = serde_json::from_value::<legion_api::data::DataSpec>(cfg2_json["spec"].clone())
+        .unwrap()
+        .bytes()
+        .unwrap();
+    assert_eq!(decoded2, b"hello-v2");
+    let extra_out = legion(&d, &["get", "config", "extra", "-n", "gitops"]);
+    assert!(!extra_out.status.success(), "extra must have been pruned");
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = srv.join();
+}

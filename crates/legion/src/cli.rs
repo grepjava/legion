@@ -1505,6 +1505,9 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
             .map_err(|s| anyhow::anyhow!("{}", s.message()))?;
             println!("{done}");
         }
+        Command::Gitrepo { command } => {
+            gitrepo(&mut objects, command).await?;
+        }
         Command::Replication {
             command:
                 crate::ReplicationCommand::Check {
@@ -2514,6 +2517,7 @@ async fn confirm_namespace_contents(
     use std::io::{BufRead, IsTerminal, Write};
     let mut lines = Vec::new();
     for kind in [
+        Kind::GitRepo,
         Kind::CronJob,
         Kind::Job,
         Kind::Service,
@@ -2787,6 +2791,7 @@ fn parse_kind(s: &str) -> anyhow::Result<Kind> {
         "netpol" => Some(Kind::NetworkPolicy),
         "rb" => Some(Kind::RoleBinding),
         "cj" => Some(Kind::CronJob),
+        "gr" | "gitrepo" | "gitrepos" => Some(Kind::GitRepo),
         _ => None,
     };
     if let Some(kind) = alias {
@@ -3066,6 +3071,55 @@ fn print_objects(
                     })
                     .collect();
                 print_table(["NAME", "STATE", "AVAILABILITY", "ROLE", "PLATFORM"], &rows);
+            }
+            Kind::GitRepo => {
+                let rows: Vec<[String; 7]> = objects
+                    .iter()
+                    .map(|o| {
+                        let ref_str = o.spec["ref"]
+                            .as_str()
+                            .filter(|r| !r.is_empty())
+                            .unwrap_or("HEAD")
+                            .to_owned();
+                        let commit = o.status["commit"].as_str().unwrap_or("");
+                        let short = if commit.is_empty() {
+                            "-".to_owned()
+                        } else {
+                            legion_api::git_repo::short_commit(commit).to_owned()
+                        };
+                        let managed = o.status["managed"]
+                            .as_array()
+                            .map_or(0, Vec::len)
+                            .to_string();
+                        let state = if o.spec["suspend"].as_bool() == Some(true) {
+                            "suspended".to_owned()
+                        } else {
+                            o.status["phase"]
+                                .as_str()
+                                .filter(|p| !p.is_empty())
+                                .unwrap_or("pending")
+                                .to_owned()
+                        };
+                        let last_sync = o.status["lastSyncAt"]
+                            .as_str()
+                            .filter(|t| !t.is_empty())
+                            .unwrap_or("never")
+                            .to_owned();
+                        [
+                            o.metadata.namespace.clone(),
+                            o.metadata.name.clone(),
+                            ref_str,
+                            short,
+                            managed,
+                            state,
+                            last_sync,
+                        ]
+                    })
+                    .collect();
+                print_table(
+                    ["NAMESPACE", "NAME", "REF", "COMMIT", "MANAGED", "STATE", "LAST SYNC"],
+                    &rows,
+                );
             }
             _ => {
                 let rows: Vec<[String; 5]> = objects
@@ -4013,6 +4067,191 @@ async fn stop(
 
 /// `legion pause` (`pause`) or `legion resume`: the service's `paused` set;
 /// what was done, for the user.
+async fn gitrepo(objects: &mut Objects, command: crate::GitRepoCommand) -> anyhow::Result<()> {
+    use legion_api::git_repo::{GitRepoPhase, GitRepoSpec, GitRepoStatus, short_commit};
+    match command {
+        crate::GitRepoCommand::Sync {
+            repo,
+            namespace,
+            wait,
+            timeout,
+        } => {
+            let ns = namespace.unwrap_or_else(|| "default".into());
+            let done = legion_manager::actions::sync_git_repo(objects, ns.clone(), repo.clone())
+                .await
+                .map_err(|s| anyhow::anyhow!("{}", s.message()))?;
+            println!("{done}");
+            if !wait {
+                return Ok(());
+            }
+            let r#ref = ObjectRef {
+                kind: Kind::GitRepo.to_string(),
+                namespace: ns.clone(),
+                name: repo.clone(),
+            };
+            let initial = Object::try_from(objects.get(r#ref.clone()).await?.into_inner())?;
+            let wanted = initial.spec["syncRequestedAt"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout.millis());
+            loop {
+                let obj = Object::try_from(objects.get(r#ref.clone()).await?.into_inner())?;
+                let st: GitRepoStatus = serde_json::from_value(obj.status).unwrap_or_default();
+                let handled = st.observed_sync_request.as_deref() == Some(wanted.as_str());
+                if handled && st.phase != GitRepoPhase::Syncing {
+                    let phase = serde_json::to_value(st.phase)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .unwrap_or_else(|| "unknown".into());
+                    let commit = if st.commit.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        short_commit(&st.commit).to_owned()
+                    };
+                    if st.message.is_empty() {
+                        println!(
+                            "{ns}/{repo}: {phase} at {commit} ({} managed)",
+                            st.managed.len()
+                        );
+                    } else {
+                        println!(
+                            "{ns}/{repo}: {phase} at {commit} ({} managed): {}",
+                            st.managed.len(),
+                            st.message
+                        );
+                    }
+                    if st.phase == GitRepoPhase::Failed {
+                        bail!("GitRepo {ns}/{repo} sync failed: {}", st.message);
+                    }
+                    return Ok(());
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    bail!("timed out waiting for GitRepo {ns}/{repo} to finish syncing");
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+        }
+        crate::GitRepoCommand::Suspend { repo, namespace } => {
+            let ns = namespace.unwrap_or_else(|| "default".into());
+            let r#ref = ObjectRef {
+                kind: Kind::GitRepo.to_string(),
+                namespace: ns,
+                name: repo,
+            };
+            let (key, changed) = objects.set_spec(r#ref, "suspend", true.into()).await?;
+            if changed {
+                println!("{key} suspended");
+            } else {
+                println!("{key} already suspended");
+            }
+            Ok(())
+        }
+        crate::GitRepoCommand::Resume { repo, namespace } => {
+            let ns = namespace.unwrap_or_else(|| "default".into());
+            let r#ref = ObjectRef {
+                kind: Kind::GitRepo.to_string(),
+                namespace: ns,
+                name: repo,
+            };
+            let (key, changed) = objects.set_spec(r#ref, "suspend", false.into()).await?;
+            if changed {
+                println!("{key} resumed");
+            } else {
+                println!("{key} already active");
+            }
+            Ok(())
+        }
+        crate::GitRepoCommand::Status {
+            repo,
+            namespace,
+            diff,
+        } => {
+            let ns = namespace.unwrap_or_else(|| "default".into());
+            let r#ref = ObjectRef {
+                kind: Kind::GitRepo.to_string(),
+                namespace: ns.clone(),
+                name: repo.clone(),
+            };
+            let obj = Object::try_from(objects.get(r#ref).await?.into_inner())?;
+            let spec: GitRepoSpec =
+                legion_api::parse(&obj.spec).map_err(|e| anyhow::anyhow!("GitRepo spec: {e}"))?;
+            let st: GitRepoStatus = serde_json::from_value(obj.status).unwrap_or_default();
+            let phase = if spec.suspend {
+                "suspended".to_owned()
+            } else {
+                serde_json::to_value(st.phase)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "pending".into())
+            };
+            println!("GitRepo:    {ns}/{repo}");
+            println!("URL:        {}", spec.url);
+            println!("Ref:        {}", spec.r#ref.as_deref().unwrap_or("HEAD"));
+            println!("Path:       {}", spec.path.as_deref().unwrap_or("."));
+            println!("Interval:   {}s", spec.interval_seconds);
+            println!("Prune:      {}", spec.prune);
+            println!("State:      {phase}");
+            println!(
+                "Commit:     {}",
+                if st.commit.is_empty() { "-" } else { &st.commit }
+            );
+            let last_sync = st
+                .last_sync_ms
+                .map(|ms| legion_api::clock::format(ms / 1000))
+                .unwrap_or_else(|| "never".into());
+            println!("Last sync:  {last_sync}");
+            if !st.message.is_empty() {
+                println!("Message:    {}", st.message);
+            }
+            if !st.managed.is_empty() {
+                println!();
+                let rows: Vec<[String; 4]> = st
+                    .managed
+                    .iter()
+                    .map(|m| {
+                        [
+                            m.kind.to_string(),
+                            m.name.clone(),
+                            m.state.clone(),
+                            m.message.clone(),
+                        ]
+                    })
+                    .collect();
+                print_table(["KIND", "NAME", "STATE", "MESSAGE"], &rows);
+            }
+            if !st.history.is_empty() {
+                println!();
+                let rows: Vec<[String; 5]> = st
+                    .history
+                    .iter()
+                    .map(|h| {
+                        let at = legion_api::clock::format(h.at_ms / 1000);
+                        let commit = if h.commit.is_empty() {
+                            "-".to_owned()
+                        } else {
+                            short_commit(&h.commit).to_owned()
+                        };
+                        let changes = format!("+{} ~{} -{}", h.created, h.updated, h.pruned);
+                        [at, commit, h.outcome.clone(), changes, h.message.clone()]
+                    })
+                    .collect();
+                print_table(["TIME", "COMMIT", "OUTCOME", "CHANGES", "MESSAGE"], &rows);
+            }
+            if diff {
+                if st.diff.is_empty() {
+                    println!("
+(no diff from last sync)");
+                } else {
+                    println!("
+{}", st.diff);
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 async fn pause(
     objects: &mut Objects,
     namespace: Option<String>,

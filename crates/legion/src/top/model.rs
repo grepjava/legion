@@ -412,6 +412,7 @@ pub(super) fn kind_word(kind: Kind) -> &'static str {
         Kind::Build => "build",
         Kind::AlertReceiver => "alert receiver",
         Kind::BackupTarget => "backup target",
+        Kind::GitRepo => "git repo",
     }
 }
 
@@ -547,6 +548,31 @@ fn describe(before: Option<&Object>, o: &Object) -> Option<String> {
                         format!("{who}: now on {}", now.node)
                     }
                     None => format!("{who}: move called off"),
+                });
+            }
+            (before.metadata.generation != o.metadata.generation).then(|| format!("{who} changed"))
+        }
+        Kind::GitRepo => {
+            let suspended = |o: &Object| o.spec["suspend"].as_bool().unwrap_or(false);
+            if suspended(before) != suspended(o) {
+                let what = if suspended(o) { "suspended" } else { "resumed" };
+                return Some(format!("{who} {what}"));
+            }
+            fn phase(o: &Object) -> &str {
+                o.status["phase"].as_str().unwrap_or("")
+            }
+            fn commit(o: &Object) -> &str {
+                o.status["commit"].as_str().unwrap_or("")
+            }
+            if phase(before) != phase(o) || commit(before) != commit(o) {
+                let p = phase(o);
+                let c = legion_api::git_repo::short_commit(commit(o));
+                let why = o.status["message"].as_str().unwrap_or("");
+                return Some(match (p, c.is_empty()) {
+                    ("failed", _) => format!("{who} failed{}", because(why)),
+                    (p, false) if !p.is_empty() => format!("{who} {p} @ {c}"),
+                    (p, true) if !p.is_empty() => format!("{who} {p}"),
+                    _ => format!("{who} changed"),
                 });
             }
             (before.metadata.generation != o.metadata.generation).then(|| format!("{who} changed"))

@@ -21,6 +21,7 @@ import {
   FileInput,
   FileText,
   Folder,
+  GitBranch,
   Globe,
   Hammer,
   HardDrive,
@@ -72,7 +73,8 @@ const kinds: Record<string, IconComponent> = {
   ImagePolicy: BadgeCheck,
   Build: Hammer,
   AlertReceiver: BellRing,
-  BackupTarget: DatabaseBackup
+  BackupTarget: DatabaseBackup,
+  GitRepo: GitBranch
 };
 
 /** A kind's icon; a task running a VM shows a monitor, as its circle does. */

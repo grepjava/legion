@@ -21,4 +21,4 @@ export function scaling(s: { spec?: Record<string, any> }): { by: 'count' | 'aut
  * pure.test.ts checks the two agree). Only these have an Events tab and a
  * row's "Lately": a Route's or a NetworkPolicy's opened on one always
  * empty, and a CronJob's runs were nowhere. */
-export const EVENT_KINDS = ['Task', 'Service', 'Job', 'CronJob', 'Node', 'Volume', 'Build'];
+export const EVENT_KINDS = ['Task', 'Service', 'Job', 'CronJob', 'Node', 'Volume', 'Build', 'GitRepo'];

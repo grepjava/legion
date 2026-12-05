@@ -480,7 +480,7 @@ binary (no CRDs, admission webhooks or Helm). Actionable proposals live in
 
 #### Tier 1 — Application delivery, ingress control & workload identity
 
-- **P4.1 — Built-in GitOps reconciliation (`GitRepo`)** ([TODO.MD #11](TODO.MD#11-built-in-gitops-reconciliation-gitrepo)):
+- **P4.1 — Built-in GitOps reconciliation (`GitRepo`)** ([TODO.MD #11](TODO.MD#11-built-in-gitops-reconciliation-gitrepo)) — *built*:
   reconcile declarative manifests from a Git repository (branch/tag, path,
   poll interval + webhook trigger, SSH/token Secret, optional prune) via
   the leader's existing server-side diff/apply path, with drift status and

@@ -258,6 +258,11 @@ fn router(gateway: Gateway) -> axum::Router {
         .route("/api/labels", post(labels))
         .route("/api/rollback", post(rollback))
         .route("/api/restart", post(restart))
+        .route("/api/gitrepo-sync", post(gitrepo_sync))
+        .route(
+            "/api/gitops/webhook/{namespace}/{name}",
+            post(gitops_webhook),
+        )
         .route("/api/run-now", post(run_now))
         .route("/api/dry-run", post(dry_run))
         .route("/api/node-role", post(node_role))
@@ -2607,6 +2612,63 @@ async fn dry_run(
 struct RunNowBody {
     namespace: String,
     cron_job: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitRepoSyncBody {
+    namespace: String,
+    name: String,
+}
+
+/// `legion gitrepo sync`: request an immediate GitOps reconciliation.
+async fn gitrepo_sync(
+    State(g): State<Gateway>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(body): Json<GitRepoSyncBody>,
+) -> Result<Response, Refused> {
+    let channel = g.writer(&headers, &uri, None).await?;
+    let message =
+        crate::actions::sync_git_repo(&mut objects_client(channel), body.namespace, body.name)
+            .await?;
+    Ok(Json(serde_json::json!({ "message": message })).into_response())
+}
+
+/// Push webhook trigger for a `GitRepo` with `spec.webhookSecret`: verifies
+/// `X-Hub-Signature-256`, `X-Gitea-Signature`, or `X-Gitlab-Token` and bumps
+/// `spec.syncRequestedAt` via the manager channel.
+async fn gitops_webhook(
+    State(g): State<Gateway>,
+    Path((namespace, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Response, Refused> {
+    if body.len() > (1 << 20) {
+        return Err(Refused(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "webhook body exceeds 1 MiB".into(),
+        ));
+    }
+    let header_str = |k: &str| headers.get(k).and_then(|v| v.to_str().ok());
+    crate::gitops::check_webhook_request(
+        &g.0.api,
+        &namespace,
+        &name,
+        &body,
+        header_str("x-hub-signature-256"),
+        header_str("x-gitea-signature"),
+        header_str("x-gitlab-token"),
+    )
+    .map_err(|(code, msg)| Refused(code, msg.to_owned()))?;
+    let channel = g.manager();
+    let message =
+        crate::actions::sync_git_repo(&mut objects_client(channel), namespace, name).await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "message": message })),
+    )
+        .into_response())
 }
 
 /// `legion cronjob run`: a CronJob's run now, outside its schedule.

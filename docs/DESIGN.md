@@ -122,6 +122,7 @@ One binary, `legion`, with two roles:
 | Endpoints | Task readiness | Per-service list of ready task IPs, pushed to every agent for load balancing and DNS. |
 | Autoscaler | Task use from heartbeats | A replicated service's `autoscale: {min, max, cpu, memory, downDelay}` sets its replica count (`status.autoscale.replicas`; `spec.replicas` is only where it starts) so its ready tasks' average use comes to the targets, percentages of the containers' requests. Part of the Service controller's pass. |
 | Cert rotation | Node certs | Renews certificates before expiry; rotates root CA on demand. |
+| GitOps | GitRepo | Leader-only reconciler (`gitops.rs`): polls or handles webhooks/manual triggers, fetches Git manifests, applies in dependency order within the repo's namespace, heals out-of-band drift, and optionally prunes removed objects. |
 
 The Service controller and the scheduler are built (`legion-manager`,
 `controller/plan.rs`) as one pure function from Services, Tasks, Nodes and
@@ -247,6 +248,7 @@ preconditions. Rules:
   (`successfulJobsHistoryLimit` 3, `failedJobsHistoryLimit` 1), the rest
   deleted; deleting a CronJob deletes the Jobs labelled with it. A
   CronJob's name is at most 52 characters, leaving room for the suffix.
+- **GitOps (`GitRepo`, `gitops.rs`)** is a namespaced declarative reconciler running on the leader only. A `GitRepo` names `url` (`https://`, `http://`, `ssh://`, `git://`, or SCP `user@host:path`; `file://` and leading `-` are refused), optional `ref` (branch, tag, or commit SHA), optional `path` (confined within the repository root via canonical path check), `intervalSeconds` (`10..=86400`, default 60), optional `authSecret` (namespace `Secret`: HTTP token or `user:pass` via `GIT_ASKPASS`, or SSH private key `0600` paired with a required pinned `hostKey` in `known_hosts`), optional `webhookSecret` (verified in constant time at `POST /api/gitops/webhook/{namespace}/{name}` for GitHub `X-Hub-Signature-256`, Gitea `X-Gitea-Signature`, and GitLab `X-Gitlab-Token`), `prune: bool`, `suspend: bool`, and `syncRequestedAt` (preserved across manifest applies by `keep_markers` and bumped by `legion gitrepo sync` / `POST /api/gitrepo-sync`). Security boundary: a `GitRepo` may only manage `Config`, `Secret`, `Volume`, `NetworkPolicy`, `Build`, `Service`, `Job`, `CronJob`, and `Route` inside its own namespace; cluster-scoped kinds, cross-namespace manifests, `RoleBinding`, `Task`, and nested `GitRepo` objects are refused before anything is written. Every managed object is stamped with `legion.gitops = <repo>`; conflicts with objects owned by another `GitRepo` are refused. An `ls-remote` fast path avoids cloning unchanged commits while an in-memory desired cache detects and self-heals out-of-band drift on every tick or manual sync. Pruning runs only after a clean fetch, parse, and apply (reverse dependency order, `Volume` last) and only removes objects still carrying the repo's label. `Secret` payloads are redacted from `status.diff`, every apply/delete is recorded in the audit trail as actor `gitops:<ns>/<name>`, and failed syncs raise `AlertKind::GitRepoSyncFailed`.
 
 ### 3.4 Agent components
 

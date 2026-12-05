@@ -123,7 +123,8 @@ const KINDS = [
   'ImagePolicy',
   'Build',
   'AlertReceiver',
-  'BackupTarget'
+  'BackupTarget',
+  'GitRepo'
 ];
 const byId = new Map(topics.map((t) => [t.id, t]));
 const generic = (t: Topic | null) => !t || t.pages.every((p) => p.startsWith('/k/*'));

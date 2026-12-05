@@ -156,11 +156,12 @@ pub(crate) fn current(api: &ApiService) -> Vec<(Alert, i64)> {
             .map(|l| l.objects)
             .unwrap_or_default()
     };
-    let (nodes, tasks, volumes, services) = (
+    let (nodes, tasks, volumes, services, git_repos) = (
         objects(Kind::Node),
         objects(Kind::Task),
         objects(Kind::Volume),
         objects(Kind::Service),
+        objects(Kind::GitRepo),
     );
     // Each node's spec and status as read; a node down says nothing of
     // its pools or build that is current.
@@ -259,6 +260,18 @@ pub(crate) fn current(api: &ApiService) -> Vec<(Alert, i64)> {
             Some((o, st, archive))
         })
         .collect();
+    for gr in &git_repos {
+        let suspended = gr.spec["suspend"].as_bool().unwrap_or(false);
+        let failed = !suspended && gr.status["phase"].as_str() == Some("failed");
+        if failed {
+            inputs.git_repos.push(alert::GitRepoInput {
+                namespace: &gr.metadata.namespace,
+                name: &gr.metadata.name,
+                failed: true,
+                message: gr.status["message"].as_str().unwrap_or(""),
+            });
+        }
+    }
     for (o, st, archive) in &databases {
         inputs.databases.push(alert::DatabaseInput {
             namespace: &o.metadata.namespace,

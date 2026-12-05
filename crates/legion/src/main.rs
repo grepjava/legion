@@ -530,6 +530,12 @@ enum Command {
         #[command(subcommand)]
         command: CronJobCommand,
     },
+    /// GitOps repositories: sync now, suspend, resume, or inspect status.
+    #[command(alias = "git-repo")]
+    Gitrepo {
+        #[command(subcommand)]
+        command: GitRepoCommand,
+    },
     /// A replicated database's members (DESIGN.md §6.9): where each stands,
     /// and a new primary by switchover or failover.
     Replication {
@@ -1017,6 +1023,44 @@ pub enum CronJobCommand {
         cronjob: String,
         #[arg(short, long)]
         namespace: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum GitRepoCommand {
+    /// Trigger an immediate reconciliation of REPO, even if its remote commit
+    /// has not changed (checks and heals out-of-band drift immediately).
+    Sync {
+        repo: String,
+        #[arg(short, long)]
+        namespace: Option<String>,
+        /// Wait for reconciliation to finish and print the resulting status.
+        #[arg(long)]
+        wait: bool,
+        /// How long to wait with --wait (default 120s).
+        #[arg(long, default_value = "120s")]
+        timeout: legion_api::quantity::Duration,
+    },
+    /// Pause automatic reconciliation of REPO (`spec.suspend: true`).
+    Suspend {
+        repo: String,
+        #[arg(short, long)]
+        namespace: Option<String>,
+    },
+    /// Resume automatic reconciliation of REPO (`spec.suspend: false`).
+    Resume {
+        repo: String,
+        #[arg(short, long)]
+        namespace: Option<String>,
+    },
+    /// Show REPO's URL, ref, commit, managed objects, recent history, and diff.
+    Status {
+        repo: String,
+        #[arg(short, long)]
+        namespace: Option<String>,
+        /// Print the unified diff recorded by the last reconciliation.
+        #[arg(long)]
+        diff: bool,
     },
 }
 

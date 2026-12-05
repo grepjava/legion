@@ -659,7 +659,7 @@ impl ApiService {
         }
     }
 
-    async fn apply_local(&self, req: ApplyRequest) -> Result<ApplyResponse, Status> {
+    pub(crate) async fn apply_local(&self, req: ApplyRequest) -> Result<ApplyResponse, Status> {
         let wire = req
             .object
             .ok_or_else(|| Status::invalid_argument("object is required"))?;
@@ -1681,7 +1681,7 @@ impl ApiService {
 
     /// Deletes `key`, as a delete asked for it: a Volume on the version
     /// checked free, a Node's removal run to its end. Its new version.
-    async fn delete_key(
+    pub(crate) async fn delete_key(
         &self,
         key: &ObjectKey,
         expected_version: Option<u64>,
@@ -3834,16 +3834,25 @@ fn pod_limits(pod: &legion_api::service::PodSpec) -> (Option<u64>, Option<u64>) 
 /// a new one and every task replaced again (seen 2026-12-04: a database
 /// restarted by an apply that changed nothing of it).
 fn keep_markers(current: &Object, desired: &mut Object) {
-    if desired.kind != Kind::Service {
-        return;
-    }
-    for (parent, field) in [("pod", "restartedAt"), ("replication", "request")] {
-        let Some(kept) = current.spec.get(parent).and_then(|p| p.get(field)) else {
-            continue;
-        };
-        if let Some(p) = desired.spec.get_mut(parent).and_then(|p| p.as_object_mut()) {
-            p.entry(field).or_insert_with(|| kept.clone());
+    match desired.kind {
+        Kind::Service => {
+            for (parent, field) in [("pod", "restartedAt"), ("replication", "request")] {
+                let Some(kept) = current.spec.get(parent).and_then(|p| p.get(field)) else {
+                    continue;
+                };
+                if let Some(p) = desired.spec.get_mut(parent).and_then(|p| p.as_object_mut()) {
+                    p.entry(field).or_insert_with(|| kept.clone());
+                }
+            }
         }
+        Kind::GitRepo => {
+            if let Some(kept) = current.spec.get("syncRequestedAt")
+                && let Some(obj) = desired.spec.as_object_mut()
+            {
+                obj.entry("syncRequestedAt").or_insert_with(|| kept.clone());
+            }
+        }
+        _ => {}
     }
 }
 

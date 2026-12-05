@@ -194,6 +194,38 @@ pub async fn restart(
     }
 }
 
+/// `legion gitrepo sync`: request an immediate GitOps reconciliation by
+/// bumping `spec.syncRequestedAt` (even if the remote commit has not changed,
+/// so out-of-band drift is checked and healed immediately).
+pub async fn sync_git_repo(
+    api: &mut impl ObjectsApi,
+    namespace: String,
+    name: String,
+) -> Result<String, Status> {
+    let r#ref = ObjectRef {
+        kind: Kind::GitRepo.to_string(),
+        namespace,
+        name,
+    };
+    loop {
+        let mut object = read(api.get(r#ref.clone()).await?)?;
+        let last = object.spec["syncRequestedAt"]
+            .as_str()
+            .and_then(legion_api::clock::parse);
+        let at = last.map_or(legion_api::clock::now(), |l| {
+            legion_api::clock::now().max(l + 1)
+        });
+        object.spec["syncRequestedAt"] = legion_api::clock::format(at).into();
+        if let Some(resp) = write_over(api, &object).await? {
+            return Ok(format!(
+                "{} sync requested (version {})",
+                object.key(),
+                resp.object.unwrap_or_default().version
+            ));
+        }
+    }
+}
+
 /// `legion replication switchover` and `failover`: a replicated Service's
 /// request for a new primary (`to`, or for a switchover the replica
 /// furthest ahead), which the leader acts on once (DESIGN.md §6.9); what

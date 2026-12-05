@@ -120,6 +120,7 @@
     Service: t('Its tasks are stopped and removed.'),
     Job: t('Its tasks are stopped and removed.'),
     CronJob: t('It makes no more runs.'),
+    GitRepo: t('Automatic reconciliation stops; objects it already applied stay.'),
     Node: t('It leaves the cluster: its tasks are placed elsewhere, and it has to join again to come back.'),
     Volume: t('Its data is destroyed. The API refuses while a task uses it.'),
     Namespace: t('It is deleted only if it holds nothing: otherwise it is refused, saying what it holds. Delete with everything in it takes that too.')
@@ -127,7 +128,7 @@
 
   // A namespace's kinds in the order they go with it: what runs first, its
   // Volumes' data last (crates/legion-manager/src/namespaces.rs ORDER).
-  const CONTENTS = ['CronJob', 'Job', 'Service', 'Route', 'NetworkPolicy', 'Build', 'Config', 'Secret', 'RoleBinding', 'Volume'];
+  const CONTENTS = ['GitRepo', 'CronJob', 'Job', 'Service', 'Route', 'NetworkPolicy', 'Build', 'Config', 'Secret', 'RoleBinding', 'Volume'];
 
   /** Deletes a namespace with everything in it, once what goes has been
    * said and its name typed. */
@@ -307,6 +308,21 @@
       disabled={!!why || busy}
       title={why ?? t('A run now, outside its schedule')}
       onclick={() => act(async () => (await api.runNow(ns, name)).message)}><Ico icon={Zap} size={14} />{t('Run now')}</button
+    >
+    <button
+      disabled={!!why || busy}
+      title={why ?? ''}
+      onclick={() =>
+        object.spec?.suspend
+          ? set('suspend', false, t('{name} resumed', { name }), t('{name} already resumed', { name }))
+          : set('suspend', true, t('{name} suspended', { name }), t('{name} already suspended', { name }))}
+      ><Ico icon={object.spec?.suspend ? CirclePlay : CirclePause} size={14} />{object.spec?.suspend ? t('Resume') : t('Suspend')}</button
+    >
+  {:else if kind === 'GitRepo'}
+    <button
+      disabled={!!why || busy}
+      title={why ?? t('Fetch and reconcile immediately, checking and healing drift')}
+      onclick={() => act(async () => (await api.syncGitRepo(ns, name)).message)}><Ico icon={RotateCw} size={14} />{t('Sync now')}</button
     >
     <button
       disabled={!!why || busy}

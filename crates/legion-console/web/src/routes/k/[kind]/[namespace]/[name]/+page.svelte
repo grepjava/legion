@@ -28,6 +28,7 @@
   import VolumeProtection from '#lib/VolumeProtection.svelte';
   import VolumeMove from '#lib/VolumeMove.svelte';
   import BuildLog from '#lib/BuildLog.svelte';
+  import GitRepoStatus from '#lib/GitRepoStatus.svelte';
   import Events from '#lib/Events.svelte';
   import { cannotWrite, openWorkbench, session } from '#lib/session.svelte.ts';
   import { toYaml } from '#lib/yaml.ts';
@@ -149,6 +150,7 @@
     if (typeof st === 'string') return st;
     // A Service has no state of its own: ready when all it wants are.
     if (o?.kind === 'Service') return serviceState(o);
+    if (o?.kind === 'GitRepo') return o.spec?.suspend ? 'suspended' : String(o.status?.phase ?? 'pending');
     return '';
   });
   const scoped = $derived(session.kinds.find((k) => k.kind === kind)?.clusterScoped ?? false);
@@ -417,6 +419,7 @@
     {#if kind === 'CronJob'}<CronJobRuns cronJob={object} />{/if}
     {#if kind === 'Node'}<NodeHost node={object} />{/if}
     {#if kind === 'Service'}<ServicePorts service={object} />{/if}
+    {#if kind === 'GitRepo'}<GitRepoStatus repo={object} />{/if}
   {:else if tab === 'buildlog'}
     <BuildLog build={object} />
   {:else if tab === 'events'}

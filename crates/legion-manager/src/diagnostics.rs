@@ -23,7 +23,7 @@ use crate::session::Attachment;
 const ANSWER: Duration = Duration::from_secs(30);
 
 /// Kinds whose objects go into a support bundle: all but Secrets.
-const BUNDLED: [Kind; 13] = [
+const BUNDLED: [Kind; 14] = [
     Kind::Namespace,
     Kind::Node,
     Kind::Service,
@@ -37,6 +37,7 @@ const BUNDLED: [Kind; 13] = [
     Kind::RoleBinding,
     Kind::ImagePolicy,
     Kind::Build,
+    Kind::GitRepo,
 ];
 
 pub(crate) async fn diagnose(

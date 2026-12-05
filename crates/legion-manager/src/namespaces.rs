@@ -22,7 +22,8 @@ use tonic::{Code, Status};
 /// runs, then what it used, then its data. Tasks are not deleted: they go
 /// with their Service or Job. A namespaced kind left out is caught by
 /// `a_namespace_s_every_kind_is_deleted_with_it`.
-pub(crate) const ORDER: [Kind; 10] = [
+pub(crate) const ORDER: [Kind; 11] = [
+    Kind::GitRepo,
     Kind::CronJob,
     Kind::Job,
     Kind::Service,

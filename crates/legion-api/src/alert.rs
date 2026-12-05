@@ -70,6 +70,7 @@ pub enum AlertKind {
     DatabaseStalled,
     ArchiveLate,
     ManagerSilent,
+    GitRepoSyncFailed,
 }
 
 impl AlertKind {
@@ -96,6 +97,7 @@ impl AlertKind {
             AlertKind::DatabaseStalled => "database-stalled",
             AlertKind::ArchiveLate => "archive-late",
             AlertKind::ManagerSilent => "manager-silent",
+            AlertKind::GitRepoSyncFailed => "git-repo-sync-failed",
         }
     }
 }
@@ -252,8 +254,17 @@ pub struct Inputs<'a> {
     /// them; and how many managers vote.
     pub silent_managers: Vec<SilentManager>,
     pub voters: usize,
+    /// Failed GitOps repositories (`phase == failed`, not suspended).
+    pub git_repos: Vec<GitRepoInput<'a>>,
     /// Now, in milliseconds since the epoch.
     pub now_ms: i64,
+}
+
+pub struct GitRepoInput<'a> {
+    pub namespace: &'a str,
+    pub name: &'a str,
+    pub failed: bool,
+    pub message: &'a str,
 }
 
 /// Each manager the leader has not heard from, and what the cluster can
@@ -654,6 +665,22 @@ pub fn alerts(i: &Inputs) -> Vec<Alert> {
             ),
         ));
     }
+    for gr in &i.git_repos {
+        if gr.failed {
+            let msg = if gr.message.is_empty() {
+                "GitOps reconciliation failed".to_owned()
+            } else {
+                format!("GitOps sync failed: {}", gr.message)
+            };
+            out.push(Alert {
+                kind: AlertKind::GitRepoSyncFailed,
+                severity: Severity::Warning,
+                namespace: gr.namespace.to_owned(),
+                object: format!("GitRepo/{}", gr.name),
+                message: msg,
+            });
+        }
+    }
     if let Some(left) = i.ca_left.filter(|l| *l < CA_WARNING) {
         let severity = if left < CA_CRITICAL {
             Severity::Critical
@@ -808,7 +835,7 @@ impl ReceiverSpec {
 }
 
 /// The kinds of alert there are, as receivers name them.
-pub const KINDS: [AlertKind; 21] = [
+pub const KINDS: [AlertKind; 22] = [
     AlertKind::NoLeader,
     AlertKind::NoQuorum,
     AlertKind::NodeDown,
@@ -830,6 +857,7 @@ pub const KINDS: [AlertKind; 21] = [
     AlertKind::DatabaseStalled,
     AlertKind::ArchiveLate,
     AlertKind::ManagerSilent,
+    AlertKind::GitRepoSyncFailed,
 ];
 
 fn http_url(url: &str) -> bool {

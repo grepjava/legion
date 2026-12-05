@@ -22,6 +22,7 @@ pub mod ca;
 mod connections;
 pub mod console;
 mod gateway;
+mod gitops;
 mod lead;
 pub use gateway::Console;
 mod archive;
@@ -554,6 +555,12 @@ impl Manager {
                 build::run(api.clone(), insecure.clone(), api.closing.clone())
             })
         });
+        let gitops = self.controllers.then(|| {
+            let api = api.clone();
+            supervised("gitops", stop.clone(), move || {
+                gitops::run(api.clone(), api.closing.clone())
+            })
+        });
         let alerting = {
             let api = api.clone();
             supervised("alerting", stop.clone(), move || {
@@ -715,6 +722,9 @@ impl Manager {
         }
         if let Some(builds) = builds {
             ended("builds", builds).await;
+        }
+        if let Some(gitops) = gitops {
+            ended("gitops", gitops).await;
         }
         if let Some(migrator) = migrator {
             ended("migrator", migrator).await;
