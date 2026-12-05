@@ -11,6 +11,7 @@ import { ask } from './confirm.svelte.ts';
 import { busyWhile, toast } from './toast.svelte.ts';
 import { scaling } from './kinds.ts';
 import { onlyOn } from './topology.ts';
+import { formatRouteBackends, routeServices } from './route.ts';
 import { cannotMove, notZfs } from './volume.ts';
 import { cannotWrite } from './session.svelte.ts';
 import { t } from './i18n.svelte.ts';
@@ -543,9 +544,12 @@ export function routeMenu(r: LObject, scene: Scene): MenuItem[] {
       run: () => window.open(url, '_blank', 'noopener')
     },
     { label: t('Copy address'), icon: Copy, run: () => copied(url) },
-    ...(r.spec?.service
-      ? [{ label: t('Its Service'), icon: Layers, separated: true, run: () => goto(page('Service', ns, r.spec.service)) }]
-      : []),
+    ...routeServices(r.spec).map((svc, idx) => ({
+      label: routeServices(r.spec).length === 1 ? t('Its Service') : t('Service {name}', { name: svc }),
+      icon: Layers,
+      separated: idx === 0,
+      run: () => goto(page('Service', ns, svc))
+    })),
     {
       label: t('Edit YAML'),
       icon: FilePenLine,
@@ -560,7 +564,7 @@ export function routeMenu(r: LObject, scene: Scene): MenuItem[] {
       disabled: why,
       run: async () => {
         const ok = await ask({
-          message: t('Delete Route {name}? {url} is no longer routed to {service}.', { name, url, service: r.spec?.service ?? '' }),
+          message: t('Delete Route {name}? {url} is no longer routed to {service}.', { name, url, service: formatRouteBackends(r.spec) || routeServices(r.spec).join(', ') }),
           action: t('Delete'),
           typed: name
         });

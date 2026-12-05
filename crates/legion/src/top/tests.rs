@@ -2535,3 +2535,48 @@ fn git_repos_are_listed_and_support_sync_suspend_and_events() {
         })
     );
 }
+
+#[test]
+fn network_tab_shows_weighted_canary_route_controls() {
+    let mut m = cluster();
+    m.changed(
+        true,
+        object(
+            Kind::Route,
+            "shop",
+            "canary",
+            30,
+            serde_json::json!({
+                "host": "shop.example.org",
+                "path": "/api",
+                "backends": [
+                    { "service": "api-v1", "weight": 80 },
+                    { "service": "api-v2", "weight": 20 }
+                ],
+                "matches": [
+                    { "headers": { "x-canary": "true" }, "service": "api-v2" }
+                ],
+                "stripPrefix": true,
+                "rateLimit": { "requestsPerSecond": 50, "burst": 100 },
+                "cors": { "allowOrigins": ["https://shop.example.org"] },
+                "headers": { "responseSet": { "X-Frame-Options": "DENY" } }
+            }),
+            serde_json::json!({}),
+        ),
+        0,
+    );
+    let mut v = listing();
+    typed(&mut v, &m, "5");
+    let s = screen_sized(&m, &v, 160, 24);
+    let row = line(&s, "canary");
+    assert!(
+        row.contains("api-v1")
+            && row.contains("80%")
+            && row.contains("api-v2")
+            && row.contains("20%")
+            && row.contains("stripPrefix")
+            && row.contains("rate=50/s") && row.contains("matches=1")
+            && row.contains("cors"),
+        "{row}"
+    );
+}

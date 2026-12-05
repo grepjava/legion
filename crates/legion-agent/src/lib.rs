@@ -35,6 +35,7 @@ mod files;
 pub mod host;
 mod image_ops;
 pub mod ingress;
+mod ingress_controls;
 mod logins;
 mod memory;
 pub mod metrics;

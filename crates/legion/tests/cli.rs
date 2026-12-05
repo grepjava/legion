@@ -1317,3 +1317,80 @@ fn gitops_reconciles_heals_drift_and_prunes_via_cli() {
     stop.store(true, Ordering::Relaxed);
     let _ = srv.join();
 }
+
+#[test]
+fn weighted_route_applies_renders_table_and_rejects_invalid_controls() {
+    let d = start_daemon();
+    ok(&d, &["init"]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let route_file = dir.path().join("route.yaml");
+    std::fs::write(
+        &route_file,
+        "apiVersion: legion/v1
+kind: Route
+metadata:
+  name: api
+  namespace: default
+spec:
+  host: api.example.org
+  path: /api
+  stripPrefix: true
+  backends:
+    - service: api-v1
+      weight: 90
+    - service: api-v2
+      port: 8080
+      weight: 10
+  matches:
+    - headers:
+        x-canary: \"true\"
+      service: api-v2
+  rateLimit:
+    requestsPerSecond: 100
+    burst: 200
+    by: clientIp
+  headers:
+    responseSet:
+      X-Frame-Options: DENY
+  cors:
+    allowOrigins:
+      - https://app.example.org
+",
+    )
+    .unwrap();
+
+    ok(&d, &["apply", "-f", route_file.to_str().unwrap()]);
+    let table = ok(&d, &["list", "route", "-n", "default"]);
+    assert!(table.contains("BACKENDS") && table.contains("CONTROLS"), "{table}");
+    assert!(
+        table.contains("api-v1 (90%), api-v2:8080 (10%)")
+            && table.contains("matches(1)")
+            && table.contains("stripPrefix")
+            && table.contains("rate 100/s")
+            && table.contains("cors")
+            && table.contains("headers"),
+        "{table}"
+    );
+
+    // Invalid: both stripPrefix and rewritePath must be refused by admission.
+    let bad_file = dir.path().join("bad-route.yaml");
+    std::fs::write(
+        &bad_file,
+        "apiVersion: legion/v1
+kind: Route
+metadata:
+  name: bad
+  namespace: default
+spec:
+  host: bad.example.org
+  path: /api
+  service: api-v1
+  stripPrefix: true
+  rewritePath: /v2
+",
+    )
+    .unwrap();
+    let bad_out = legion(&d, &["apply", "-f", bad_file.to_str().unwrap()]);
+    assert!(!bad_out.status.success(), "expected admission to reject stripPrefix + rewritePath");
+}

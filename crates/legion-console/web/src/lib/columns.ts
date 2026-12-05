@@ -1,5 +1,6 @@
 import type { LObject } from './api';
 import { t, tn } from '#lib/i18n.svelte.ts';
+import { formatRouteBackends, routeBackends } from '#lib/route.ts';
 
 export interface Column {
   label: string;
@@ -215,14 +216,36 @@ export function columns(kind: string): Column[] {
         { label: t('Host'), value: (o) => s(o.spec?.host) },
         { label: t('Path'), value: (o) => s(o.spec?.path ?? '/') },
         {
-          label: t('Service'),
-          value: (o) => s(o.spec?.service),
-          href: (o) =>
-            o.spec?.service
-              ? `/k/Service/${encodeURIComponent(o.metadata.namespace ?? '')}/${encodeURIComponent(o.spec.service)}`
-              : ''
+          label: t('Backends'),
+          value: (o) => formatRouteBackends(o.spec),
+          href: (o) => {
+            const bs = routeBackends(o.spec);
+            return bs.length === 1
+              ? `/k/Service/${encodeURIComponent(o.metadata.namespace ?? '')}/${encodeURIComponent(bs[0].service)}`
+              : '';
+          }
         },
-        { label: t('Port'), value: (o) => s(o.spec?.port) },
+        {
+          label: t('Controls'),
+          quiet: true,
+          value: (o) => {
+            const sp = o.spec ?? {};
+            const parts: string[] = [];
+            if (Array.isArray(sp.matches) && sp.matches.length) parts.push(tn('1 match', '{n} matches', sp.matches.length));
+            if (sp.stripPrefix) parts.push('stripPrefix');
+            if (sp.rewritePath) parts.push(`→ ${sp.rewritePath}`);
+            if (sp.rateLimit?.requestsPerSecond) parts.push(`${sp.rateLimit.requestsPerSecond} rps`);
+            if (sp.cors?.allowOrigins?.length) parts.push('CORS');
+            if (
+              (sp.headers?.responseSet && Object.keys(sp.headers.responseSet).length) ||
+              (Array.isArray(sp.headers?.responseRemove) && sp.headers.responseRemove.length)
+            ) {
+              parts.push(t('headers'));
+            }
+            return parts.join(', ');
+          }
+        },
+        { label: t('Port'), only: 'details', value: (o) => s(o.spec?.port) },
         {
           label: t('Protocol'),
           quiet: true,

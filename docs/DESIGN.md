@@ -1231,11 +1231,45 @@ node and routes change without reloads.
 
 - **`Route`** (namespaced): `host` (lower case; `*.example.org` takes any
   one label in front), `path` (a prefix of whole segments, `/` by
-  default; `/shop` takes `/shop/cart`, not `/shopping`), `service` (of the
-  route's namespace), `port` (the service's port, needed when it has more
-  than one TCP port), `protocol` (`http1` by default, or `h2c` with alias
-  `grpc` for HTTP/2 in the clear to backends; omitted from JSON when
-  default so older agents still decode it) and `retries` (0 to 5).
+  default; `/shop` takes `/shop/cart`, not `/shopping`), and either a
+  single backend (`service` of the route's namespace, with optional `port`
+  when it has more than one TCP port) or weighted `backends: [{ service,
+  port, weight }]` (up to 16 distinct `(service, port)` entries, weights
+  `0..=10000`, default `1`, sum `> 0`; `0` keeps a standby/canary backend
+  out of weighted traffic), plus optional `matches: [{ headers, cookies,
+  service, port }]` (up to 32 targeted canary rules evaluated in order
+  before weighted backends, AND across each rule's headers and cookies),
+  `protocol` (`http1` by default, or `h2c` with alias `grpc` for HTTP/2
+  in the clear to backends; omitted from JSON when default so older
+  agents still decode it), `retries` (0 to 5), path rewriting
+  (`stripPrefix: bool` or `rewritePath`, mutually exclusive), response
+  header edits (`headers: { responseSet, responseRemove }`, rejecting
+  framing/hop-by-hop headers), `cors: { allowOrigins, allowMethods,
+  allowHeaders, exposeHeaders, allowCredentials, maxAgeSeconds }` (no
+  `allowCredentials: true` with `*`), and per-node token-bucket
+  `rateLimit: { requestsPerSecond, burst, by: clientIp | route }`.
+  Weighted split state lives solely on `Route` (decoupled from `Service`
+  rolling updates so canary/blue-green workflows shift traffic across
+  Services declaratively and GitOps-cleanly).
+- **Protocol 6 gating**: all traffic-control fields (`backends`,
+  `matches`, `stripPrefix`, `rewritePath`, `headers`, `cors`,
+  `rateLimit`) are omitted from JSON when unset, keeping single-service
+  routes wire-compatible with older agents. In `Dispatcher::routes`,
+  routes using protocol-6 fields are omitted from the stream to any node
+  speaking protocol `< 6`, so older agents with `deny_unknown_fields`
+  keep serving existing routes cleanly during a rolling upgrade.
+- **Traffic controls in the proxy**: after ACME HTTP-01 challenge
+  lookup and route matching, the proxy enforces `rateLimit` (token bucket
+  keyed by direct peer IP or whole route, bounded in memory with stale
+  eviction; exceeded requests get `429 Too Many Requests` with
+  `Retry-After`), handles allowed CORS preflights (`OPTIONS` with
+  `Origin` and `Access-Control-Request-Method` → `204 No Content`),
+  selects the backend by first matching `matches` rule or GCD-reduced
+  smooth weighted round-robin across positive-weight `backends`, rewrites
+  the request path (`stripPrefix` or `rewritePath`, preserving query
+  strings across HTTP/1.1, `h2c`, and WebSocket upgrades), and applies
+  `headers.responseRemove`, `headers.responseSet`, and CORS response
+  headers before returning the response.
 - **Every node that enables it** (`legion daemon --ingress-listen
   0.0.0.0:80`) runs the proxy. The dispatcher streams every route to the
   agents (`Routes`), beside the endpoints they already follow. A request

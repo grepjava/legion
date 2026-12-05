@@ -20,7 +20,7 @@ In order of priority:
 9. [ZFS-native database replication (`seedFromSnapshot`) and PITR verification](#9-zfs-native-database-replication-seedfromsnapshot-and-pitr-verification): built
 10. [Persistent ZFS Volumes for bhyve VM pods](#10-persistent-zfs-volumes-for-bhyve-vm-pods): built
 11. [Built-in GitOps reconciliation (`GitRepo`)](#11-built-in-gitops-reconciliation-gitrepo): built
-12. [Weighted/canary `Route`s, path rewrites and rate limiting](#12-weightedcanary-routes-path-rewrites-and-rate-limiting): proposed (Tier 1)
+12. [Weighted/canary `Route`s, path rewrites and rate limiting](#12-weightedcanary-routes-path-rewrites-and-rate-limiting): built
 13. [Built-in cluster OCI registry](#13-built-in-cluster-oci-registry): proposed (Tier 1)
 14. [Workload identities (auto-rotated pod certificates and tokens)](#14-workload-identities-auto-rotated-pod-certificates-and-tokens): proposed (Tier 1)
 15. [Auto-rollout on `Config`/`Secret` change and external secrets](#15-auto-rollout-on-configsecret-change-and-external-secrets): proposed (Tier 2)
@@ -493,6 +493,12 @@ per-route rate limiting are not supported.
 **Done when** a weighted `Route` splits live HTTP/HTTPS traffic across two
 Services within expected ratios, `stripPrefix` rewrites backend paths
 correctly, rate-limited clients receive `429`, and the lab covers it.
+
+**Built** (6 December 2026), settled in DESIGN.md §5.8 (protocol 6):
+- *API & rolling-upgrade gating*: extended `RouteSpec` (`crates/legion-api/src/route.rs`) with `backends: [{ service, port, weight }]` (mutually exclusive with single `service`, up to 16 entries), `matches: [{ headers, cookies, service, port }]`, `stripPrefix` / `rewritePath` (mutually exclusive, preserving query strings), `headers: { responseSet, responseRemove }`, `cors`, and `rateLimit: { requestsPerSecond, burst, by: clientIp | route }`. Bumped `protocol::SPEAKS` to `6`; classic routes omit all new fields on the wire and `Dispatcher::routes` filters out v6 routes for agents speaking `< 6` with a warning log.
+- *Ingress proxy*: added `crates/legion-agent/src/ingress_controls.rs` and wired into `crates/legion-agent/src/ingress.rs`: GCD-reduced smooth weighted round-robin (`WeightedPicker`), header/cookie AND-match overrides, bounded per-client-IP / per-route token-bucket `RateLimiter` (`429 Too Many Requests` + `Retry-After`, ACME HTTP-01 exempted), direct `204` CORS preflight handling, path rewriting across HTTP/1.1, `h2c`/gRPC, and WebSocket/RFC 8441 upgrades, and response header mutation on proxied and `429` responses.
+- *CLI, Topology, `legion top` & Web Console*: `legion list route` shows `BACKENDS` and `CONTROLS`; `legion topology` and `legion top` surface weighted splits, match rules, rewrites, rate limits, CORS, and headers; the Web Console updates `RouteForm.svelte`, `columns.ts`, `ports.ts`, `TopologyInspector.svelte`, and Topology edges, and adds `RouteTraffic.svelte` on the Route detail page with live weight sliders, `90/10` / `50/50` / `10/90` presets, and one-click Promote / Abort canary actions, plus updated built-in docs (`routes.md`).
+- *Tests*: unit and integration coverage across `legion-api`, `legion-manager` (`protocol_6_routes_are_filtered_for_older_agents`), `legion-agent` (SWRR, rate limiter, and 4 end-to-end async HTTP ingress tests), `legion` CLI/topology/`legion top`, `legion-console` web (`vitest` 82/82, `svelte-check`, `messages --check`), and live FreeBSD 15.1 lab test (`crates/legion/tests/route_controls.rs`, registered in `scripts/legion.qualify`).
 
 ## 13. Built-in cluster OCI registry
 

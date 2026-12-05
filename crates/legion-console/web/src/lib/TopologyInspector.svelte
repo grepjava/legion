@@ -4,6 +4,7 @@
   // ports, Routes and Volumes.
   import type { Balancer, ConnectionEdge, LObject, ReachEdge } from './api.ts';
   import { t } from './i18n.svelte.ts';
+  import { routeBackends, routeServices } from './route.ts';
   import { conns, endName, ports, portWhere, svcNote, viaNote, type Published, type Use } from './topology.ts';
 
   let {
@@ -38,9 +39,19 @@
     )
   );
   const vips = $derived(balancers.filter((b) => b.service === name));
-  const itsRoutes = $derived(routes.filter((r) => r.spec?.service === name));
+  const itsRoutes = $derived(routes.filter((r) => routeServices(r.spec).includes(name)));
   const itsPublished = $derived(published.filter((p) => p.service === name));
   const itsVolumes = $derived(used.filter((u) => u.service === name).map((u) => u.volume));
+
+  function routeWeightNote(r: LObject): string {
+    const backends = routeBackends(r.spec);
+    if (backends.length > 1) {
+      const hit = backends.find((b) => b.service === name);
+      if (hit) return ` (${hit.pct}%)`;
+    }
+    if (!backends.some((b) => b.service === name)) return ` (${t('match')})`;
+    return '';
+  }
 </script>
 
 <aside class="card pf-inspector" aria-label={t('Packet filter inspector')}>
@@ -120,6 +131,7 @@
           <a href={link('Route', r.metadata.name)}>
             {r.spec?.host ?? ''}{r.spec?.path ?? '/'}
           </a>
+          {#if routeWeightNote(r)}<span class="muted">{routeWeightNote(r)}</span>{/if}
         </li>
       {/each}
     </ul>

@@ -1,7 +1,8 @@
 <script lang="ts">
   // Guided Route form: builds a Route manifest with live YAML preview,
-  // server-side dry-run diff, and apply (supporting HTTP/1.1, h2c/gRPC,
-  // retries, TLS Secret, and ACME HTTP-01 / DNS-01 solvers).
+  // server-side dry-run diff, and apply (supporting single or weighted/canary
+  // backends, header/cookie matches, path rewrites, rate limiting, response
+  // headers, CORS, HTTP/1.1, h2c/gRPC, retries, TLS Secret, and ACME solvers).
   import { api, type ApplyResult } from '#lib/api.ts';
   import Diff from '#lib/Diff.svelte';
   import Ico from '#lib/Ico.svelte';
@@ -10,7 +11,7 @@
   import { t } from '#lib/i18n.svelte.ts';
   import { toast } from '#lib/toast.svelte.ts';
   import { toYaml } from '#lib/yaml.ts';
-  import { RotateCcw, X } from '@lucide/svelte';
+  import { Plus, RotateCcw, Trash2, X } from '@lucide/svelte';
 
   let {
     onclose = () => {},
@@ -56,6 +57,44 @@
   const yaml = $derived(typeof built === 'string' ? '' : toYaml(built));
   const why = $derived(cannotWrite(form.namespace, 'Route'));
 
+  const weightTotal = $derived(
+    form.backends.reduce((sum, b) => {
+      const n = Number(b.weight);
+      return sum + (Number.isInteger(n) && n > 0 ? n : 0);
+    }, 0)
+  );
+
+  function switchBackendMode(mode: 'single' | 'weighted') {
+    if (form.backendMode === mode) return;
+    if (mode === 'weighted' && form.service.trim() && !form.backends[0]?.service.trim()) {
+      form.backends[0] = { service: form.service.trim(), port: form.port, weight: '90' };
+    }
+    if (mode === 'single' && !form.service.trim() && form.backends[0]?.service.trim()) {
+      form.service = form.backends[0].service.trim();
+      form.port = form.backends[0].port;
+    }
+    form.backendMode = mode;
+  }
+
+  function addBackend() {
+    form.backends.push({ service: '', port: '', weight: '10' });
+  }
+  function removeBackend(i: number) {
+    form.backends.splice(i, 1);
+  }
+  function addMatch() {
+    form.matches.push({ kind: 'header', name: 'x-canary', value: 'true', service: '', port: '' });
+  }
+  function removeMatch(i: number) {
+    form.matches.splice(i, 1);
+  }
+  function addResponseHeader() {
+    form.responseHeaders.push({ name: '', value: '' });
+  }
+  function removeResponseHeader(i: number) {
+    form.responseHeaders.splice(i, 1);
+  }
+
   let results: ApplyResult[] = $state([]);
   let dry = $state(false);
   let error = $state('');
@@ -100,7 +139,7 @@
     <div>
       <h2>{t('New Route')}</h2>
       <p class="muted small">
-        {t('Expose a Service by host and path, with optional h2c/gRPC, retries, and TLS or ACME DNS-01.')}
+        {t('Expose one or more Services by host and path, with optional canary splits, rewrites, rate limits, and TLS.')}
       </p>
     </div>
     <div class="row">
@@ -115,6 +154,13 @@
 
   <div class="split">
     <form class="route-form" onsubmit={(e) => e.preventDefault()}>
+      <datalist id="rf-svc-list">
+        {#each serviceNames as s (s)}<option value={s}></option>{/each}
+      </datalist>
+      <datalist id="rf-secret-list">
+        {#each secretNames as s (s)}<option value={s}></option>{/each}
+      </datalist>
+
       <div class="grid-2">
         <div class="field">
           <label for="rf-name">{t('Name')}</label>
@@ -144,20 +190,89 @@
         </div>
       </div>
 
-      <div class="grid-2">
-        <div class="field">
-          <label for="rf-svc">{t('Backend Service')}</label>
-          <input id="rf-svc" bind:value={form.service} list="rf-svc-list" placeholder="web" autocomplete="off" />
-          <datalist id="rf-svc-list">
-            {#each serviceNames as s (s)}<option value={s}></option>{/each}
-          </datalist>
-        </div>
-        <div class="field">
-          <label for="rf-port">{t('Port')}</label>
-          <input id="rf-port" type="number" min="1" max="65535" bind:value={form.port} placeholder={t('default')} />
-          <span class="hint">{t('Required only if the Service exposes more than one TCP port.')}</span>
+      <div class="field">
+        <span class="field-label">{t('Backends')}</span>
+        <div class="row mode-row">
+          <button
+            type="button"
+            class="sm"
+            class:primary={form.backendMode === 'single'}
+            onclick={() => switchBackendMode('single')}
+          >
+            {t('Single Service')}
+          </button>
+          <button
+            type="button"
+            class="sm"
+            class:primary={form.backendMode === 'weighted'}
+            onclick={() => switchBackendMode('weighted')}
+          >
+            {t('Weighted / Canary split')}
+          </button>
         </div>
       </div>
+
+      {#if form.backendMode === 'single'}
+        <div class="grid-2">
+          <div class="field">
+            <label for="rf-svc">{t('Backend Service')}</label>
+            <input id="rf-svc" bind:value={form.service} list="rf-svc-list" placeholder="web" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="rf-port">{t('Port')}</label>
+            <input id="rf-port" type="number" min="1" max="65535" bind:value={form.port} placeholder={t('default')} />
+            <span class="hint">{t('Required only if the Service exposes more than one TCP port.')}</span>
+          </div>
+        </div>
+      {:else}
+        <div class="tls-box">
+          <div class="list-head">
+            <span class="hint">{t('Traffic splits proportionally by weight across Services (0%–100%).')}</span>
+            <button type="button" class="sm" onclick={addBackend}>
+              <Ico icon={Plus} size={13} />{t('Add backend')}
+            </button>
+          </div>
+          {#each form.backends as b, i (i)}
+            {@const w = Number(b.weight)}
+            {@const pct = weightTotal > 0 && Number.isInteger(w) && w >= 0 ? Math.round((w * 100) / weightTotal) : 0}
+            <div class="backend-row">
+              <input
+                bind:value={b.service}
+                list="rf-svc-list"
+                placeholder={i === 0 ? 'web-v1' : 'web-v2'}
+                aria-label={t('Backend Service')}
+                autocomplete="off"
+              />
+              <input
+                type="number"
+                min="1"
+                max="65535"
+                bind:value={b.port}
+                placeholder={t('port')}
+                aria-label={t('Port')}
+              />
+              <input
+                type="number"
+                min="0"
+                max="10000"
+                bind:value={b.weight}
+                placeholder="50"
+                aria-label={t('Weight')}
+              />
+              <span class="mono small pct">{pct}%</span>
+              <button
+                type="button"
+                class="sm"
+                onclick={() => removeBackend(i)}
+                disabled={form.backends.length <= 1}
+                aria-label={t('Remove backend')}
+              >
+                <Ico icon={Trash2} size={13} />
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
 
       <div class="grid-2">
         <div class="field">
@@ -181,6 +296,125 @@
         </div>
       </div>
 
+      <details class="controls-box">
+        <summary>{t('Traffic controls (canary matches, rewrites, rate limit, headers, CORS)')}</summary>
+        <div class="controls-body">
+          <div class="grid-2">
+            <div class="field">
+              <label for="rf-path-mode">{t('Path rewrite')}</label>
+              <select id="rf-path-mode" bind:value={form.pathMode}>
+                <option value="none">{t('Keep original path')}</option>
+                <option value="stripPrefix">{t('Strip route path prefix')}</option>
+                <option value="rewritePath">{t('Replace prefix with custom path')}</option>
+              </select>
+            </div>
+            {#if form.pathMode === 'rewritePath'}
+              <div class="field">
+                <label for="rf-rewrite">{t('Replacement prefix')}</label>
+                <input id="rf-rewrite" bind:value={form.rewritePath} placeholder="/v2" autocomplete="off" />
+              </div>
+            {/if}
+          </div>
+
+          <div class="sub-group">
+            <div class="list-head">
+              <span class="field-label">{t('Header / cookie canary matches')}</span>
+              <button type="button" class="sm" onclick={addMatch}>
+                <Ico icon={Plus} size={13} />{t('Add match')}
+              </button>
+            </div>
+            {#each form.matches as m, i (i)}
+              <div class="match-row">
+                <select bind:value={m.kind} aria-label={t('Match type')}>
+                  <option value="header">{t('Header')}</option>
+                  <option value="cookie">{t('Cookie')}</option>
+                </select>
+                <input bind:value={m.name} placeholder={m.kind === 'header' ? 'x-canary' : 'canary'} aria-label={t('Name')} />
+                <input bind:value={m.value} placeholder="true" aria-label={t('Value')} />
+                <input bind:value={m.service} list="rf-svc-list" placeholder="web-v2" aria-label={t('Target Service')} />
+                <button type="button" class="sm" onclick={() => removeMatch(i)} aria-label={t('Remove match')}>
+                  <Ico icon={Trash2} size={13} />
+                </button>
+              </div>
+            {/each}
+          </div>
+
+          <div class="grid-3">
+            <div class="field">
+              <label for="rf-rl-rps">{t('Rate limit (req/s)')}</label>
+              <input id="rf-rl-rps" type="number" min="1" bind:value={form.rateLimitRps} placeholder={t('off')} />
+            </div>
+            <div class="field">
+              <label for="rf-rl-burst">{t('Burst')}</label>
+              <input id="rf-rl-burst" type="number" min="1" bind:value={form.rateLimitBurst} placeholder={t('default')} />
+            </div>
+            <div class="field">
+              <label for="rf-rl-by">{t('Rate limit scope')}</label>
+              <select id="rf-rl-by" bind:value={form.rateLimitBy}>
+                <option value="clientIp">{t('Per client IP')}</option>
+                <option value="route">{t('Whole route')}</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="sub-group">
+            <div class="list-head">
+              <span class="field-label">{t('Response headers')}</span>
+              <button type="button" class="sm" onclick={addResponseHeader}>
+                <Ico icon={Plus} size={13} />{t('Set header')}
+              </button>
+            </div>
+            {#each form.responseHeaders as h, i (i)}
+              <div class="hdr-row">
+                <input bind:value={h.name} placeholder="X-Frame-Options" aria-label={t('Header name')} />
+                <input bind:value={h.value} placeholder="DENY" aria-label={t('Header value')} />
+                <button type="button" class="sm" onclick={() => removeResponseHeader(i)} aria-label={t('Remove header')}>
+                  <Ico icon={Trash2} size={13} />
+                </button>
+              </div>
+            {/each}
+            <div class="field">
+              <label for="rf-hdr-rm">{t('Remove response headers (comma-separated)')}</label>
+              <input id="rf-hdr-rm" bind:value={form.responseRemove} placeholder="Server, X-Powered-By" autocomplete="off" />
+            </div>
+          </div>
+
+          <div class="sub-group">
+            <span class="field-label">{t('CORS')}</span>
+            <div class="grid-2">
+              <div class="field">
+                <label for="rf-cors-orig">{t('Allowed origins (comma-separated)')}</label>
+                <input id="rf-cors-orig" bind:value={form.corsOrigins} placeholder="https://app.example.org" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="rf-cors-meth">{t('Allowed methods')}</label>
+                <input id="rf-cors-meth" bind:value={form.corsMethods} placeholder="GET, POST, PUT, DELETE" autocomplete="off" />
+              </div>
+            </div>
+            {#if form.corsOrigins.trim()}
+              <div class="grid-3">
+                <div class="field">
+                  <label for="rf-cors-hdr">{t('Allowed headers')}</label>
+                  <input id="rf-cors-hdr" bind:value={form.corsHeaders} placeholder="Authorization, Content-Type" autocomplete="off" />
+                </div>
+                <div class="field">
+                  <label for="rf-cors-exp">{t('Exposed headers')}</label>
+                  <input id="rf-cors-exp" bind:value={form.corsExpose} placeholder="X-Request-Id" autocomplete="off" />
+                </div>
+                <div class="field">
+                  <label for="rf-cors-age">{t('Max-Age (s)')}</label>
+                  <input id="rf-cors-age" type="number" min="0" max="86400" bind:value={form.corsMaxAge} placeholder="600" />
+                </div>
+              </div>
+              <label class="check-row">
+                <input type="checkbox" bind:checked={form.corsCredentials} />
+                <span>{t('Allow credentials (requires explicit origins, not *)')}</span>
+              </label>
+            {/if}
+          </div>
+        </div>
+      </details>
+
       <div class="field">
         <label for="rf-tls">{t('TLS / HTTPS')}</label>
         <select id="rf-tls" bind:value={form.tlsMode}>
@@ -203,9 +437,6 @@
                 placeholder="shop-cert"
                 autocomplete="off"
               />
-              <datalist id="rf-secret-list">
-                {#each secretNames as s (s)}<option value={s}></option>{/each}
-              </datalist>
             </div>
             {#if form.tlsMode !== 'secret'}
               <div class="field">
@@ -428,7 +659,8 @@
     flex-direction: column;
     gap: 0.22rem;
   }
-  .field label {
+  .field label,
+  .field-label {
     font-size: 0.82rem;
     font-weight: 600;
     color: var(--muted);
@@ -437,14 +669,73 @@
     font-size: 0.76rem;
     color: var(--muted);
   }
+  .mode-row {
+    gap: 0.45rem;
+  }
+  .tls-box,
+  .controls-box {
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    background: var(--bg);
+  }
   .tls-box {
     display: flex;
     flex-direction: column;
     gap: 0.65rem;
     padding: 0.75rem 0.85rem;
-    border: 1px solid var(--border);
-    border-radius: var(--r-sm);
-    background: var(--bg);
+  }
+  .controls-box summary {
+    cursor: pointer;
+    padding: 0.6rem 0.85rem;
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .controls-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0 0.85rem 0.8rem;
+  }
+  .sub-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+  .list-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .backend-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) 5.5rem 5.5rem 3rem auto;
+    gap: 0.45rem;
+    align-items: center;
+  }
+  .match-row {
+    display: grid;
+    grid-template-columns: 6rem minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+    gap: 0.45rem;
+    align-items: center;
+  }
+  .hdr-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto;
+    gap: 0.45rem;
+    align-items: center;
+  }
+  .pct {
+    text-align: right;
+    color: var(--muted);
+  }
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.82rem;
+    color: var(--muted);
   }
   .preview h3 {
     margin: 0 0 0.5rem;
@@ -458,7 +749,7 @@
     background: var(--bg);
     font-size: 0.82rem;
     overflow: auto;
-    max-height: 22rem;
+    max-height: 28rem;
   }
   .actions {
     gap: 0.5rem;

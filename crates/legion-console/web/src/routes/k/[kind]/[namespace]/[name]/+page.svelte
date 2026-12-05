@@ -29,6 +29,7 @@
   import VolumeMove from '#lib/VolumeMove.svelte';
   import BuildLog from '#lib/BuildLog.svelte';
   import GitRepoStatus from '#lib/GitRepoStatus.svelte';
+  import RouteTraffic from '#lib/RouteTraffic.svelte';
   import Events from '#lib/Events.svelte';
   import { cannotWrite, openWorkbench, session } from '#lib/session.svelte.ts';
   import { toYaml } from '#lib/yaml.ts';
@@ -420,6 +421,7 @@
     {#if kind === 'Node'}<NodeHost node={object} />{/if}
     {#if kind === 'Service'}<ServicePorts service={object} />{/if}
     {#if kind === 'GitRepo'}<GitRepoStatus repo={object} />{/if}
+    {#if kind === 'Route'}<RouteTraffic route={object} />{/if}
   {:else if tab === 'buildlog'}
     <BuildLog build={object} />
   {:else if tab === 'events'}

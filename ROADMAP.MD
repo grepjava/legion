@@ -487,7 +487,7 @@ binary (no CRDs, admission webhooks or Helm). Actionable proposals live in
   sync history in the CLI, web console and `legion top`.
   *Starting points:* `crates/legion-api/src/dryrun.rs`,
   `crates/legion-manager/src/api/`, `crates/legion-console/web/`.
-- **P4.2 — Weighted/canary `Route`s, path rewrites & proxy controls** ([TODO.MD #12](TODO.MD#12-weightedcanary-routes-path-rewrites-and-rate-limiting)):
+- **P4.2 — Weighted/canary `Route`s, path rewrites & proxy controls** ([TODO.MD #12](TODO.MD#12-weightedcanary-routes-path-rewrites-and-rate-limiting)) — *built*:
   extend `RouteSpec` with weighted multi-service backends (`backends: [{ service, port, weight }]`)
   and optional header matching for canary and blue-green rollouts, plus
   `stripPrefix` / path rewrites, per-route rate limiting and CORS/security

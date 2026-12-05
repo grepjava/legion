@@ -120,12 +120,13 @@ describe('a Route', () => {
 
   it('shows its path, service, port and TLS in the list, and the ACME detail on its page', () => {
     const list = listColumns('Route').map((c) => c.label);
-    expect(list).toEqual(['Host', 'Path', 'Service', 'Port', 'Protocol', 'TLS', 'Certificate']);
+    expect(list).toEqual(['Host', 'Path', 'Backends', 'Controls', 'Protocol', 'TLS', 'Certificate']);
     const details = detailColumns('Route');
     expect(details.map((c) => c.label)).toEqual([
       'Host',
       'Path',
-      'Service',
+      'Backends',
+      'Controls',
       'Port',
       'Protocol',
       'Retries',
@@ -147,7 +148,7 @@ describe('a Route', () => {
     expect(value('ACME authority')).toBe('Let’s Encrypt, as ops@example.org');
     expect(value('Why')).toBe('refused (3 failures in a row)');
     expect(value('Next try')).not.toBe('');
-    expect(details.find((c) => c.label === 'Service')!.href!(r)).toBe('/k/Service/shop/web');
+    expect(details.find((c) => c.label === 'Backends')!.href!(r)).toBe('/k/Service/shop/web');
     // A path left out is the root.
     expect(details.find((c) => c.label === 'Path')!.value(route({ host: 'a', service: 'web' }))).toBe('/');
 

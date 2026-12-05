@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -34,8 +34,12 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
-use legion_api::dispatch::{Endpoints, Routes};
-use legion_api::route::BackendProtocol;
+use legion_api::dispatch::{Endpoints, NamespacedRoute, Routes};
+use legion_api::route::{BackendProtocol, RouteBackend, RouteCors, RouteHeaders};
+use crate::ingress_controls::{
+    RateLimiter, WeightedPicker, apply_cors_preflight, apply_response_controls,
+    apply_route_headers, cors_origin_allowed, match_rule_applies,
+};
 use legion_api::service::Protocol;
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::net::TcpListener;
@@ -76,6 +80,8 @@ struct Proxy {
     /// HTTP/2 cleartext (`h2c` / `grpc`) to the backends, multiplexed.
     h2_client: Client<HttpConnector, Body>,
     rng: SystemRandom,
+    weights: Mutex<WeightedPicker>,
+    rate_limiter: Mutex<RateLimiter>,
 }
 
 /// A matched route and its candidate backend addresses in round-robin order.
@@ -84,6 +90,8 @@ struct ResolvedRoute {
     retries: Option<u32>,
     addrs: Vec<SocketAddr>,
     start: usize,
+    headers: Option<RouteHeaders>,
+    cors: Option<RouteCors>,
 }
 
 impl ResolvedRoute {
@@ -143,6 +151,8 @@ async fn run(
         client,
         h2_client,
         rng: SystemRandom::new(),
+        weights: Mutex::new(WeightedPicker::default()),
+        rate_limiter: Mutex::new(RateLimiter::new()),
     });
     loop {
         let (stream, client) = match listener.accept().await {
@@ -320,21 +330,52 @@ impl Proxy {
             .find_map(|r| r.challenges.get(token).cloned())
     }
 
-    /// Resolves the route and all ready backend addresses for `(host, path)`.
-    fn resolve(&self, host: &str, path: &str) -> Result<ResolvedRoute, (StatusCode, String)> {
+    /// Finds the best matching route for `(host, path)`.
+    fn match_route(&self, host: &str, path: &str) -> Option<NamespacedRoute> {
         let routes = self.routes.borrow();
-        let route = routes
+        routes
             .iter()
             .filter_map(|r| Some((r.spec.matches(host, path)?, r)))
             .max_by_key(|(rank, _)| *rank)
-            .map(|(_, r)| r)
-            .ok_or((StatusCode::NOT_FOUND, format!("no route for {host}{path}")))?;
+            .map(|(_, r)| r.clone())
+    }
+
+    /// Chooses the target `(service, port)` for `route` (first matching canary
+    /// rule, else weighted backend via SWRR) and resolves its ready tasks.
+    fn resolve_backend(
+        &self,
+        route: &NamespacedRoute,
+        req_headers: &HeaderMap,
+    ) -> Result<ResolvedRoute, (StatusCode, String)> {
+        let (svc_name, svc_port): (String, Option<u16>) = if let Some(m) = route
+            .spec
+            .matches
+            .iter()
+            .find(|m| match_rule_applies(m, req_headers))
+        {
+            (m.service.clone(), m.port)
+        } else {
+            let backends = route.spec.effective_backends();
+            let active: Vec<&RouteBackend> = backends.iter().filter(|b| b.weight > 0).collect();
+            if active.is_empty() {
+                return Err((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("route {}/{}: no active backend", route.namespace, route.name),
+                ));
+            }
+            let picked = self
+                .weights
+                .lock()
+                .unwrap()
+                .pick(&route.namespace, &route.name, &active);
+            (picked.service.clone(), picked.port)
+        };
         let endpoints = self.endpoints.borrow();
         let service = endpoints
             .iter()
-            .find(|s| !s.job && s.namespace == route.namespace && s.name == route.spec.service)
+            .find(|s| !s.job && s.namespace == route.namespace && s.name == svc_name)
             .ok_or_else(|| {
-                let what = format!("service {}/{}", route.namespace, route.spec.service);
+                let what = format!("service {}/{svc_name}", route.namespace);
                 (StatusCode::SERVICE_UNAVAILABLE, format!("no {what}"))
             })?;
         let tcp: Vec<_> = service
@@ -342,22 +383,22 @@ impl Proxy {
             .iter()
             .filter(|p| p.protocol == Protocol::Tcp)
             .collect();
-        let port = match route.spec.port {
+        let port = match svc_port {
             Some(want) => tcp.iter().find(|p| p.port == want),
             None if tcp.len() == 1 => tcp.first(),
             None => None,
         }
         .ok_or_else(|| {
             let why = format!(
-                "route {}/{}: service {} has no such port",
-                route.namespace, route.name, route.spec.service
+                "route {}/{}: service {svc_name} has no such port",
+                route.namespace, route.name
             );
             (StatusCode::BAD_GATEWAY, why)
         })?;
         if service.ready.is_empty() {
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
-                format!("no ready task of {}", route.spec.service),
+                format!("no ready task of {svc_name}"),
             ));
         }
         let start = self.turn.fetch_add(1, Ordering::Relaxed) % service.ready.len();
@@ -371,6 +412,8 @@ impl Proxy {
             retries: route.spec.retries,
             addrs,
             start,
+            headers: route.spec.headers.clone(),
+            cors: route.spec.cors.clone(),
         })
     }
 
@@ -432,17 +475,75 @@ impl Proxy {
             );
             return r;
         }
-        let resolved = match self.resolve(&host, req.uri().path()) {
+        let Some(route) = self.match_route(&host, req.uri().path()) else {
+            return reply(
+                StatusCode::NOT_FOUND,
+                &format!("no route for {host}{}", req.uri().path()),
+            );
+        };
+        let origin = req
+            .headers()
+            .get(hyper::header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+
+        if let Some(rl) = &route.spec.rate_limit {
+            let check = self.rate_limiter.lock().unwrap().check(
+                &route.namespace,
+                &route.name,
+                client.ip(),
+                rl,
+                Instant::now(),
+            );
+            if let Err(retry_after) = check {
+                let mut resp = reply(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");
+                if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
+                    resp.headers_mut().insert(hyper::header::RETRY_AFTER, v);
+                }
+                apply_response_controls(
+                    resp.headers_mut(),
+                    route.spec.headers.as_ref(),
+                    route.spec.cors.as_ref(),
+                    origin.as_deref(),
+                );
+                return resp;
+            }
+        }
+
+        if let Some(cors) = &route.spec.cors
+            && req.method() == Method::OPTIONS
+            && req
+                .headers()
+                .contains_key("access-control-request-method")
+            && let Some(orig) = origin.as_deref()
+            && cors_origin_allowed(cors, orig)
+        {
+            let mut resp = Response::new(full_body(Bytes::new()));
+            *resp.status_mut() = StatusCode::NO_CONTENT;
+            apply_route_headers(resp.headers_mut(), route.spec.headers.as_ref());
+            apply_cors_preflight(
+                resp.headers_mut(),
+                cors,
+                orig,
+                req.headers().get("access-control-request-headers"),
+            );
+            return resp;
+        }
+
+        let resolved = match self.resolve_backend(&route, req.headers()) {
             Ok(b) => b,
             Err((status, why)) => return reply(status, &why),
         };
+
+        let raw_pq = req.uri().path_and_query().map_or("/", |pq| pq.as_str());
+        let pq = route.spec.rewrite_request_path(raw_pq).into_owned();
 
         // RFC 8441 Extended CONNECT (e.g. WebSocket over HTTP/2).
         if req.method() == Method::CONNECT
             && let Some(ext_proto) = req.extensions().get::<hyper::ext::Protocol>().cloned()
         {
             return self
-                .handle_h2_connect(req, client, &host, &resolved, ext_proto)
+                .handle_h2_connect(req, client, &host, &pq, &resolved, ext_proto)
                 .await;
         }
 
@@ -452,11 +553,6 @@ impl Proxy {
             && resolved.protocol == BackendProtocol::Http1;
 
         let authority = req.uri().authority().map(|a| a.as_str().to_owned());
-        let pq = req
-            .uri()
-            .path_and_query()
-            .map_or("/", |pq| pq.as_str())
-            .to_owned();
 
         match resolved.protocol {
             BackendProtocol::Http1 => {
@@ -507,6 +603,12 @@ impl Proxy {
                 });
             } else {
                 hop_by_hop(resp.headers_mut(), false);
+                apply_response_controls(
+                    resp.headers_mut(),
+                    resolved.headers.as_ref(),
+                    resolved.cors.as_ref(),
+                    origin.as_deref(),
+                );
             }
             return resp.map(BodyExt::boxed);
         }
@@ -534,7 +636,7 @@ impl Proxy {
             if let Err(e) = set_backend_target(&mut out, backend, &pq, resolved.protocol) {
                 return reply(StatusCode::BAD_REQUEST, &e);
             }
-            return self.send_once(out, backend, resolved.protocol).await;
+            return self.send_once(out, backend, &resolved, origin.as_deref()).await;
         };
 
         let body_bytes = buffered_body.expect("checked above");
@@ -559,6 +661,12 @@ impl Proxy {
             match res {
                 Ok(mut resp) => {
                     clean_response_headers(resp.headers_mut(), resolved.protocol);
+                    apply_response_controls(
+                        resp.headers_mut(),
+                        resolved.headers.as_ref(),
+                        resolved.cors.as_ref(),
+                        origin.as_deref(),
+                    );
                     return resp.map(BodyExt::boxed);
                 }
                 Err(e) if attempt + 1 < attempts && is_retryable_error(&e) => {
@@ -579,15 +687,22 @@ impl Proxy {
         &self,
         req: Request<Body>,
         backend: SocketAddr,
-        protocol: BackendProtocol,
+        resolved: &ResolvedRoute,
+        origin: Option<&str>,
     ) -> Response<Body> {
-        let res = match protocol {
+        let res = match resolved.protocol {
             BackendProtocol::Http1 => self.client.request(req).await,
             BackendProtocol::H2c => self.h2_client.request(req).await,
         };
         match res {
             Ok(mut resp) => {
-                clean_response_headers(resp.headers_mut(), protocol);
+                clean_response_headers(resp.headers_mut(), resolved.protocol);
+                apply_response_controls(
+                    resp.headers_mut(),
+                    resolved.headers.as_ref(),
+                    resolved.cors.as_ref(),
+                    origin,
+                );
                 resp.map(BodyExt::boxed)
             }
             Err(e) => format_error(backend, &e),
@@ -603,16 +718,12 @@ impl Proxy {
         mut req: Request<Incoming>,
         client: SocketAddr,
         host: &str,
+        pq: &str,
         resolved: &ResolvedRoute,
         ext_proto: hyper::ext::Protocol,
     ) -> Response<Body> {
         let backend = resolved.addr(0);
         let authority = req.uri().authority().map(|a| a.as_str().to_owned());
-        let pq = req
-            .uri()
-            .path_and_query()
-            .map_or("/", |pq| pq.as_str())
-            .to_owned();
 
         match resolved.protocol {
             BackendProtocol::Http1 => {
@@ -946,10 +1057,7 @@ mod tests {
                 host: host.into(),
                 path: path.into(),
                 service: service.into(),
-                port: None,
-                protocol: BackendProtocol::Http1,
-                retries: None,
-                tls: None,
+                ..Default::default()
             },
             challenges: Default::default(),
         }
@@ -1811,5 +1919,272 @@ mod tests {
                 .is_some_and(|c| { c.cert[0] == wild_der }),
             "only the wildcard is left for the shop"
         );
+    }
+
+    async fn send_req(
+        proxy: SocketAddr,
+        method: Method,
+        host: &str,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> (StatusCode, HeaderMap, String) {
+        let stream = TcpStream::connect(proxy).await.unwrap();
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut b = Request::builder().method(method).uri(path).header(HOST, host);
+        for (k, v) in extra_headers {
+            b = b.header(*k, *v);
+        }
+        let req = b.body(Full::new(Bytes::new())).unwrap();
+        let resp = sender.send_request(req).await.unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, String::from_utf8_lossy(&body).trim().to_owned())
+    }
+
+    #[tokio::test]
+    async fn weighted_backends_split_traffic_and_honor_header_cookie_matches() {
+        use legion_api::route::{RouteBackend, RouteMatch};
+        let v1 = backend("v1").await;
+        let v2 = backend("v2").await;
+        let v3 = backend("v3").await;
+
+        let mut r = route("canary", "app.example.org", "/", "");
+        r.spec.backends = vec![
+            RouteBackend { service: "v1".into(), port: None, weight: 80 },
+            RouteBackend { service: "v2".into(), port: None, weight: 20 },
+            RouteBackend { service: "v3".into(), port: None, weight: 0 },
+        ];
+        r.spec.matches = vec![RouteMatch {
+            headers: [("x-canary".into(), "yes".into())].into_iter().collect(),
+            cookies: [("beta".into(), "1".into())].into_iter().collect(),
+            service: "v3".into(),
+            port: None,
+        }];
+
+        let (_routes_tx, routes) = watch::channel(vec![r]);
+        let (_endpoints_tx, endpoints) = watch::channel(vec![
+            service("v1", v1, vec![Ipv4Addr::LOCALHOST]),
+            service("v2", v2, vec![Ipv4Addr::LOCALHOST]),
+            service("v3", v3, vec![Ipv4Addr::LOCALHOST]),
+        ]);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = listener.local_addr().unwrap();
+        tokio::spawn(serve(listener, routes, endpoints));
+
+        let mut counts = BTreeMap::new();
+        for _ in 0..20 {
+            let (st, body) = get(proxy, "app.example.org", "/").await;
+            assert_eq!(st, StatusCode::OK);
+            let who = body.split_whitespace().next().unwrap().to_owned();
+            *counts.entry(who).or_insert(0usize) += 1;
+        }
+        assert_eq!(counts.get("v1"), Some(&16));
+        assert_eq!(counts.get("v2"), Some(&4));
+        assert_eq!(counts.get("v3"), None);
+
+        // Header alone does not satisfy AND condition.
+        let (st, _, body) = send_req(
+            proxy,
+            Method::GET,
+            "app.example.org",
+            "/",
+            &[("X-Canary", "yes")],
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!body.starts_with("v3 "), "unexpected v3 match: {body}");
+
+        // Header + Cookie together route directly to zero-weight canary v3.
+        let (st, _, body) = send_req(
+            proxy,
+            Method::GET,
+            "app.example.org",
+            "/test",
+            &[("X-Canary", "yes"), ("Cookie", "a=0; beta=1; c=2")],
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.starts_with("v3 /test "), "expected v3, got: {body}");
+    }
+
+    #[tokio::test]
+    async fn strip_prefix_and_rewrite_path_preserve_query() {
+        let api = backend("api").await;
+
+        let mut strip = route("strip", "api.example.org", "/api", "api");
+        strip.spec.strip_prefix = true;
+
+        let mut rewrite = route("rewrite", "api.example.org", "/v2", "api");
+        rewrite.spec.rewrite_path = Some("/internal/v2".into());
+
+        let (_routes_tx, routes) = watch::channel(vec![strip, rewrite]);
+        let (_endpoints_tx, endpoints) =
+            watch::channel(vec![service("api", api, vec![Ipv4Addr::LOCALHOST])]);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = listener.local_addr().unwrap();
+        tokio::spawn(serve(listener, routes, endpoints));
+
+        let (st, body) = get(proxy, "api.example.org", "/api/items?page=2").await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.starts_with("api /items?page=2 "), "{body}");
+
+        let (st, body) = get(proxy, "api.example.org", "/api").await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.starts_with("api / "), "{body}");
+
+        let (st, body) = get(proxy, "api.example.org", "/v2/orders?id=7").await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.starts_with("api /internal/v2/orders?id=7 "), "{body}");
+
+        let (st, body) = get(proxy, "api.example.org", "/v2").await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.starts_with("api /internal/v2 "), "{body}");
+    }
+
+    #[tokio::test]
+    async fn custom_response_headers_and_cors_preflight() {
+        // Backend returning extra response headers we will remove/override.
+        let listener_be = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let be_port = listener_be.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (s, _) = listener_be.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let svc = hyper::service::service_fn(move |_req: Request<Incoming>| async move {
+                        let resp = Response::builder()
+                            .header("server", "secret-backend")
+                            .header("x-custom", "old")
+                            .body(Full::new(Bytes::from("ok")))
+                            .unwrap();
+                        Ok::<_, Infallible>(resp)
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(s), svc)
+                        .await;
+                });
+            }
+        });
+
+        let mut r = route("cors", "api.example.org", "/", "api");
+        r.spec.headers = Some(RouteHeaders {
+            response_set: [
+                ("x-custom".into(), "new".into()),
+                ("x-frame-options".into(), "DENY".into()),
+            ]
+            .into_iter()
+            .collect(),
+            response_remove: vec!["server".into()],
+        });
+        r.spec.cors = Some(RouteCors {
+            allow_origins: vec!["https://app.example.org".into()],
+            allow_methods: vec!["GET".into(), "POST".into()],
+            allow_headers: vec!["Authorization".into()],
+            expose_headers: vec!["X-Custom".into()],
+            allow_credentials: true,
+            max_age_seconds: Some(300),
+        });
+
+        let (_routes_tx, routes) = watch::channel(vec![r]);
+        let (_endpoints_tx, endpoints) =
+            watch::channel(vec![service("api", be_port, vec![Ipv4Addr::LOCALHOST])]);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = listener.local_addr().unwrap();
+        tokio::spawn(serve(listener, routes, endpoints));
+
+        // Preflight OPTIONS for allowed origin.
+        let (st, hdrs, _) = send_req(
+            proxy,
+            Method::OPTIONS,
+            "api.example.org",
+            "/data",
+            &[
+                ("Origin", "https://app.example.org"),
+                ("Access-Control-Request-Method", "POST"),
+            ],
+        )
+        .await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+        assert_eq!(hdrs["access-control-allow-origin"], "https://app.example.org");
+        assert_eq!(hdrs["access-control-allow-methods"], "GET, POST");
+        assert_eq!(hdrs["access-control-allow-headers"], "Authorization");
+        assert_eq!(hdrs["access-control-allow-credentials"], "true");
+        assert_eq!(hdrs["access-control-max-age"], "300");
+        assert_eq!(hdrs["vary"], "Origin");
+        assert_eq!(hdrs["x-frame-options"], "DENY");
+
+        // Actual GET for allowed origin: removes `server`, overrides `x-custom`.
+        let (st, hdrs, body) = send_req(
+            proxy,
+            Method::GET,
+            "api.example.org",
+            "/data",
+            &[("Origin", "https://app.example.org")],
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body, "ok");
+        assert!(hdrs.get("server").is_none());
+        assert_eq!(hdrs["x-custom"], "new");
+        assert_eq!(hdrs["x-frame-options"], "DENY");
+        assert_eq!(hdrs["access-control-allow-origin"], "https://app.example.org");
+        assert_eq!(hdrs["access-control-expose-headers"], "X-Custom");
+        assert_eq!(hdrs["vary"], "Origin");
+
+        // Disallowed origin receives no ACAO header.
+        let (st, hdrs, _) = send_req(
+            proxy,
+            Method::GET,
+            "api.example.org",
+            "/data",
+            &[("Origin", "https://evil.example")],
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(hdrs.get("access-control-allow-origin").is_none());
+    }
+
+    #[tokio::test]
+    async fn rate_limiting_returns_429_with_retry_after_and_skips_acme_challenges() {
+        use legion_api::route::{RateLimitKey, RouteRateLimit};
+        let web = backend("web").await;
+        let mut r = route("rl", "rl.example.org", "/", "web");
+        r.spec.rate_limit = Some(RouteRateLimit {
+            requests_per_second: 1,
+            burst: Some(2),
+            by: RateLimitKey::ClientIp,
+        });
+        r.challenges.insert("tok123".into(), "tok123.thumb".into());
+
+        let (_routes_tx, routes) = watch::channel(vec![r]);
+        let (_endpoints_tx, endpoints) =
+            watch::channel(vec![service("web", web, vec![Ipv4Addr::LOCALHOST])]);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = listener.local_addr().unwrap();
+        tokio::spawn(serve(listener, routes, endpoints));
+
+        let (st1, _, _) = send_req(proxy, Method::GET, "rl.example.org", "/", &[]).await;
+        let (st2, _, _) = send_req(proxy, Method::GET, "rl.example.org", "/", &[]).await;
+        let (st3, hdrs3, body3) = send_req(proxy, Method::GET, "rl.example.org", "/", &[]).await;
+        assert_eq!(st1, StatusCode::OK);
+        assert_eq!(st2, StatusCode::OK);
+        assert_eq!(st3, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(hdrs3["retry-after"], "1");
+        assert!(body3.contains("rate limit"), "{body3}");
+
+        // ACME HTTP-01 challenge still succeeds despite rate limit.
+        let (st_acme, _, body_acme) = send_req(
+            proxy,
+            Method::GET,
+            "rl.example.org",
+            "/.well-known/acme-challenge/tok123",
+            &[],
+        )
+        .await;
+        assert_eq!(st_acme, StatusCode::OK);
+        assert_eq!(body_acme, "tok123.thumb");
     }
 }

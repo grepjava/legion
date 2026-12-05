@@ -2,6 +2,7 @@
 // ports, its load balancer's address and the Routes to it.
 import type { LObject } from '#lib/api.ts';
 import { t } from '#lib/i18n.svelte.ts';
+import { routeBackends, routeServices } from '#lib/route.ts';
 
 export interface Reach {
   /** What it is, e.g. `80/tcp`. */
@@ -100,10 +101,13 @@ export function reach(
       });
     }
   }
-  for (const r of routes.filter((r) => r.spec?.service === name)) {
+  for (const r of routes.filter((r) => routeServices(r.spec).includes(name))) {
     const s = r.spec?.tls ? 'https' : 'http';
     const href = `${s}://${urlHost(r.spec.host)}${r.spec?.path ?? ''}`;
-    out.push({ what: r.metadata.name, how: 'route', links: [{ href, text: href }], note: '' });
+    const backends = routeBackends(r.spec);
+    const hit = backends.length > 1 ? backends.find((b) => b.service === name) : undefined;
+    const note = hit ? `${hit.pct}%` : backends.length > 0 && !backends.some((b) => b.service === name) ? t('match rule') : '';
+    out.push({ what: r.metadata.name, how: 'route', links: [{ href, text: href }], note });
   }
   return out;
 }

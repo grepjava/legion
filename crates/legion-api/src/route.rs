@@ -1,6 +1,7 @@
-//! `Route`: HTTP requests for a host and path, sent to a service's ready
-//! tasks by every node's ingress proxy (DESIGN.md §5.8).
+//! `Route`: HTTP requests for a host and path, sent to one or more services'
+//! ready tasks by every node's ingress proxy (DESIGN.md §5.8).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -25,8 +26,31 @@ fn is_default_protocol(p: &BackendProtocol) -> bool {
     *p == BackendProtocol::Http1
 }
 
+/// Minimum agent protocol version required to understand protocol-6 Route
+/// traffic-control fields (`backends`, `matches`, `stripPrefix`, `rewritePath`,
+/// `headers`, `cors`, `rateLimit`).
+pub const ROUTE_CONTROLS_PROTOCOL: u32 = 6;
+
 /// Maximum retries a Route may ask the ingress proxy to attempt on other tasks.
 pub const MAX_RETRIES: u32 = 5;
+
+/// Maximum weighted backends on a single Route.
+pub const MAX_BACKENDS: usize = 16;
+
+/// Maximum relative weight for a single backend.
+pub const MAX_WEIGHT: u32 = 10_000;
+
+/// Maximum targeted canary match rules on a single Route.
+pub const MAX_MATCHES: usize = 32;
+
+/// Maximum custom response header entries or CORS list items on a single Route.
+pub const MAX_HEADERS: usize = 32;
+
+/// Maximum sustained rate-limit requests per second or burst size.
+pub const MAX_RATE_LIMIT_RPS: u32 = 1_000_000;
+
+/// Maximum CORS preflight cache duration in seconds (24 hours).
+pub const MAX_CORS_MAX_AGE: u32 = 86_400;
 
 /// Maximum DNS-01 propagation wait timeout, in seconds.
 pub const MAX_DNS_PROPAGATION_SECONDS: u64 = 300;
@@ -40,7 +64,114 @@ pub const CLOUDFLARE_API_BASE: &str = "https://api.cloudflare.com/client/v4";
 /// Default TSIG algorithm for RFC 2136 DNS updates.
 pub const DEFAULT_TSIG_ALGORITHM: &str = "hmac-sha256";
 
+/// Default weight when omitted on a [`RouteBackend`].
+pub const DEFAULT_WEIGHT: u32 = 1;
+
+fn default_weight() -> u32 {
+    DEFAULT_WEIGHT
+}
+
+/// A weighted backend Service on a [`RouteSpec`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteBackend {
+    /// A Service of the route's namespace.
+    pub service: String,
+    /// The service's port, needed when it has more than one TCP port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Relative traffic weight (`0..=10000`, default `1`). `0` keeps a
+    /// standby/canary backend out of weighted traffic while leaving it ready
+    /// for promotion or header/cookie-matched testing.
+    #[serde(default = "default_weight")]
+    pub weight: u32,
+}
+
+/// A targeted canary routing rule evaluated in order before weighted backends.
+/// All specified `headers` and `cookies` must match (AND semantics).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteMatch {
+    /// Request headers that must match (case-insensitive name, exact value).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// Request cookies (`Cookie` header `name=value` pairs) that must match.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cookies: BTreeMap<String, String>,
+    /// Target Service of the route's namespace when this rule matches.
+    pub service: String,
+    /// Optional target port on `service`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+/// Custom response header edits applied by the ingress proxy.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteHeaders {
+    /// Response headers to set (replacing any backend header with the same name).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub response_set: BTreeMap<String, String>,
+    /// Response headers to remove from backend responses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_remove: Vec<String>,
+}
+
+/// Cross-Origin Resource Sharing (CORS) policy enforced by the ingress proxy.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteCors {
+    /// Allowed `Origin` values (e.g. `https://app.example.org`, or `*`).
+    pub allow_origins: Vec<String>,
+    /// Allowed HTTP methods for CORS preflight (`OPTIONS`). Defaults to
+    /// `GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS` when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_methods: Vec<String>,
+    /// Allowed request headers for CORS preflight (`Access-Control-Allow-Headers`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_headers: Vec<String>,
+    /// Response headers exposed to browser scripts (`Access-Control-Expose-Headers`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expose_headers: Vec<String>,
+    /// Whether to send `Access-Control-Allow-Credentials: true`. Cannot be set
+    /// when `allowOrigins` includes `*`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_credentials: bool,
+    /// Preflight cache duration in seconds (`Access-Control-Max-Age`, max 86400).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age_seconds: Option<u32>,
+}
+
+/// How rate-limit token buckets are keyed on each ingress proxy node.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RateLimitKey {
+    /// One token bucket per direct client IP address.
+    #[default]
+    ClientIp,
+    /// One shared token bucket for the whole route on each ingress node.
+    Route,
+}
+
+fn is_default_rate_limit_key(k: &RateLimitKey) -> bool {
+    *k == RateLimitKey::ClientIp
+}
+
+/// Token-bucket rate limit enforced per ingress proxy node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteRateLimit {
+    /// Sustained requests per second allowed (`1..=1_000_000`).
+    pub requests_per_second: u32,
+    /// Maximum burst size (`1..=1_000_000`; defaults to `requestsPerSecond`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst: Option<u32>,
+    /// Keying strategy (`clientIp` default, or `route`).
+    #[serde(default, skip_serializing_if = "is_default_rate_limit_key")]
+    pub by: RateLimitKey,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouteSpec {
     /// The request's host, without a port, in lower case; `*.example.org`
@@ -50,11 +181,38 @@ pub struct RouteSpec {
     /// `/shop/cart` but not `/shopping`.
     #[serde(default = "root")]
     pub path: String,
-    /// A service of the route's namespace.
+    /// A single backend Service of the route's namespace (mutually exclusive
+    /// with `backends`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub service: String,
-    /// The service's port, needed when it has more than one TCP port.
+    /// The service's port, needed when it has more than one TCP port (only
+    /// valid with single `service`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// Weighted multi-service backends for canary / blue-green traffic
+    /// splitting (mutually exclusive with `service`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backends: Vec<RouteBackend>,
+    /// Ordered header/cookie match rules evaluated before weighted backends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matches: Vec<RouteMatch>,
+    /// Strip the matched `path` prefix before forwarding to the backend
+    /// (mutually exclusive with `rewritePath`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strip_prefix: bool,
+    /// Replace the matched `path` prefix with this path before forwarding
+    /// (mutually exclusive with `stripPrefix`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrite_path: Option<String>,
+    /// Custom response headers added, replaced, or removed on responses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<RouteHeaders>,
+    /// Cross-Origin Resource Sharing policy enforced by the ingress proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cors: Option<RouteCors>,
+    /// Per-node token-bucket rate limit (`429 Too Many Requests` + `Retry-After`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<RouteRateLimit>,
     /// How the proxy talks to the backend tasks (`http1` by default, or
     /// `h2c` / `grpc` for HTTP/2 cleartext and gRPC backends).
     #[serde(default, skip_serializing_if = "is_default_protocol")]
@@ -226,6 +384,141 @@ fn root() -> String {
     "/".into()
 }
 
+fn normalise_path(field: &str, raw: &str) -> Result<String, Invalid> {
+    if !raw.starts_with('/')
+        || raw.contains(['?', '#'])
+        || !raw.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(Invalid::new(
+            field,
+            "a path starting with /, of printable ASCII without spaces, ? or #",
+        ));
+    }
+    let trimmed = raw.trim_end_matches('/');
+    Ok(if trimmed.is_empty() { "/" } else { trimmed }.to_owned())
+}
+
+fn is_token_byte(b: u8) -> bool {
+    matches!(
+        b,
+        b'0'..=b'9'
+            | b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'!'
+            | b'#'
+            | b'$'
+            | b'%'
+            | b'&'
+            | b'\''
+            | b'*'
+            | b'+'
+            | b'-'
+            | b'.'
+            | b'^'
+            | b'_'
+            | b'`'
+            | b'|'
+            | b'~'
+    )
+}
+
+fn is_forbidden_response_header(lower: &str) -> bool {
+    matches!(
+        lower,
+        "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "proxy-connection"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "content-length"
+            | "host"
+    )
+}
+
+fn check_header_name(field: &str, name: &str, forbid_framing: bool) -> Result<String, Invalid> {
+    if name.is_empty() || name.len() > 128 || !name.bytes().all(is_token_byte) {
+        return Err(Invalid::new(
+            field,
+            format!("{name:?} is not a valid HTTP header name"),
+        ));
+    }
+    let lower = name.to_ascii_lowercase();
+    if forbid_framing && is_forbidden_response_header(&lower) {
+        return Err(Invalid::new(
+            field,
+            format!("header {lower:?} cannot be modified by a Route"),
+        ));
+    }
+    Ok(lower)
+}
+
+fn check_header_value(field: &str, value: &str) -> Result<(), Invalid> {
+    if value.len() > 4096
+        || !value
+            .bytes()
+            .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
+    {
+        return Err(Invalid::new(
+            field,
+            "header value must be printable ASCII (up to 4096 bytes) without newlines",
+        ));
+    }
+    Ok(())
+}
+
+fn check_cookie_name(field: &str, name: &str) -> Result<(), Invalid> {
+    if name.is_empty() || name.len() > 128 || !name.bytes().all(is_token_byte) {
+        return Err(Invalid::new(
+            field,
+            format!("{name:?} is not a valid cookie name"),
+        ));
+    }
+    Ok(())
+}
+
+fn check_cookie_value(field: &str, value: &str) -> Result<(), Invalid> {
+    if value.len() > 1024
+        || value
+            .bytes()
+            .any(|b| b == b';' || b == b'\r' || b == b'\n' || !(0x20..=0x7e).contains(&b))
+    {
+        return Err(Invalid::new(
+            field,
+            "cookie value must be printable ASCII without `;` or newlines",
+        ));
+    }
+    Ok(())
+}
+
+fn check_cors_origin(field: &str, origin: &str) -> Result<(), Invalid> {
+    if origin == "*" {
+        return Ok(());
+    }
+    let rest = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+        .ok_or_else(|| {
+            Invalid::new(
+                field,
+                format!("{origin:?} must be `*` or an http:// or https:// origin"),
+            )
+        })?;
+    if rest.is_empty()
+        || rest.contains(['/', '?', '#', ' ', '\t', '\r', '\n'])
+        || !rest.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(Invalid::new(
+            field,
+            format!("{origin:?} must be an origin without path, query, or whitespace"),
+        ));
+    }
+    Ok(())
+}
+
 impl Spec for RouteSpec {
     fn admit(&mut self) -> Result<(), Invalid> {
         let name = self.host.strip_prefix("*.").unwrap_or(&self.host);
@@ -242,22 +535,258 @@ impl Spec for RouteSpec {
         }
         // A request's path is printable ASCII, other bytes percent-encoded:
         // a route with anything else would match nothing.
-        if !self.path.starts_with('/')
-            || self.path.contains(['?', '#'])
-            || !self.path.bytes().all(|b| b.is_ascii_graphic())
-        {
+        // `/shop/` is `/shop`, and `//` is `/`.
+        self.path = normalise_path("path", &self.path)?;
+
+        if !self.backends.is_empty() {
+            if !self.service.is_empty() {
+                return Err(Invalid::new(
+                    "backends",
+                    "set either `service` or `backends`, not both",
+                ));
+            }
+            if self.port.is_some() {
+                return Err(Invalid::new(
+                    "port",
+                    "set `port` on each entry in `backends`, not at top level",
+                ));
+            }
+            if self.backends.len() > MAX_BACKENDS {
+                return Err(Invalid::new(
+                    "backends",
+                    format!("at most {MAX_BACKENDS} backends"),
+                ));
+            }
+            let mut seen = BTreeSet::new();
+            let mut total_weight = 0u64;
+            for (i, b) in self.backends.iter().enumerate() {
+                check_name(&format!("backends[{i}].service"), &b.service)?;
+                if b.port == Some(0) {
+                    return Err(Invalid::new(
+                        format!("backends[{i}].port"),
+                        "a port above 0",
+                    ));
+                }
+                if b.weight > MAX_WEIGHT {
+                    return Err(Invalid::new(
+                        format!("backends[{i}].weight"),
+                        format!("at most {MAX_WEIGHT}"),
+                    ));
+                }
+                if !seen.insert((b.service.as_str(), b.port)) {
+                    return Err(Invalid::new(
+                        format!("backends[{i}]"),
+                        format!("duplicate backend {:?}", b.service),
+                    ));
+                }
+                total_weight += u64::from(b.weight);
+            }
+            if total_weight == 0 {
+                return Err(Invalid::new(
+                    "backends",
+                    "at least one backend must have weight above 0",
+                ));
+            }
+        } else {
+            if self.service.is_empty() {
+                return Err(Invalid::new(
+                    "service",
+                    "set either `service` or `backends`",
+                ));
+            }
+            check_name("service", &self.service)?;
+            if self.port == Some(0) {
+                return Err(Invalid::new("port", "a port above 0"));
+            }
+        }
+
+        if self.matches.len() > MAX_MATCHES {
             return Err(Invalid::new(
-                "path",
-                "a path starting with /, of printable ASCII without spaces, ? or #",
+                "matches",
+                format!("at most {MAX_MATCHES} match rules"),
             ));
         }
-        // `/shop/` is `/shop`, and `//` is `/`.
-        let trimmed = self.path.trim_end_matches('/');
-        self.path = if trimmed.is_empty() { "/" } else { trimmed }.to_owned();
-        check_name("service", &self.service)?;
-        if self.port == Some(0) {
-            return Err(Invalid::new("port", "a port above 0"));
+        for (i, m) in self.matches.iter_mut().enumerate() {
+            if m.headers.is_empty() && m.cookies.is_empty() {
+                return Err(Invalid::new(
+                    format!("matches[{i}]"),
+                    "set at least one header or cookie match",
+                ));
+            }
+            check_name(&format!("matches[{i}].service"), &m.service)?;
+            if m.port == Some(0) {
+                return Err(Invalid::new(format!("matches[{i}].port"), "a port above 0"));
+            }
+            if m.headers.len() > MAX_HEADERS {
+                return Err(Invalid::new(
+                    format!("matches[{i}].headers"),
+                    format!("at most {MAX_HEADERS} headers"),
+                ));
+            }
+            let mut norm_headers = BTreeMap::new();
+            for (k, v) in std::mem::take(&mut m.headers) {
+                let lower = check_header_name(&format!("matches[{i}].headers"), &k, false)?;
+                check_header_value(&format!("matches[{i}].headers.{lower}"), &v)?;
+                if norm_headers.insert(lower.clone(), v).is_some() {
+                    return Err(Invalid::new(
+                        format!("matches[{i}].headers"),
+                        format!("duplicate header match {lower:?}"),
+                    ));
+                }
+            }
+            m.headers = norm_headers;
+
+            if m.cookies.len() > MAX_HEADERS {
+                return Err(Invalid::new(
+                    format!("matches[{i}].cookies"),
+                    format!("at most {MAX_HEADERS} cookies"),
+                ));
+            }
+            for (k, v) in &m.cookies {
+                check_cookie_name(&format!("matches[{i}].cookies"), k)?;
+                check_cookie_value(&format!("matches[{i}].cookies.{k}"), v)?;
+            }
         }
+
+        if self.strip_prefix && self.rewrite_path.is_some() {
+            return Err(Invalid::new(
+                "rewritePath",
+                "set either `stripPrefix` or `rewritePath`, not both",
+            ));
+        }
+        if let Some(rw) = &mut self.rewrite_path {
+            *rw = normalise_path("rewritePath", rw)?;
+        }
+
+        if let Some(h) = &mut self.headers {
+            if h.response_set.len() > MAX_HEADERS {
+                return Err(Invalid::new(
+                    "headers.responseSet",
+                    format!("at most {MAX_HEADERS} headers"),
+                ));
+            }
+            if h.response_remove.len() > MAX_HEADERS {
+                return Err(Invalid::new(
+                    "headers.responseRemove",
+                    format!("at most {MAX_HEADERS} headers"),
+                ));
+            }
+            let mut norm_set = BTreeMap::new();
+            for (k, v) in std::mem::take(&mut h.response_set) {
+                let lower = check_header_name("headers.responseSet", &k, true)?;
+                check_header_value(&format!("headers.responseSet.{lower}"), &v)?;
+                if norm_set.insert(lower.clone(), v).is_some() {
+                    return Err(Invalid::new(
+                        "headers.responseSet",
+                        format!("duplicate response header {lower:?}"),
+                    ));
+                }
+            }
+            h.response_set = norm_set;
+
+            let mut norm_remove = Vec::with_capacity(h.response_remove.len());
+            let mut seen_remove = BTreeSet::new();
+            for k in std::mem::take(&mut h.response_remove) {
+                let lower = check_header_name("headers.responseRemove", &k, true)?;
+                if seen_remove.insert(lower.clone()) {
+                    norm_remove.push(lower);
+                }
+            }
+            h.response_remove = norm_remove;
+            if h.response_set.is_empty() && h.response_remove.is_empty() {
+                self.headers = None;
+            }
+        }
+
+        if let Some(c) = &mut self.cors {
+            if c.allow_origins.is_empty() {
+                return Err(Invalid::new(
+                    "cors.allowOrigins",
+                    "at least one allowed origin",
+                ));
+            }
+            if c.allow_origins.len() > MAX_HEADERS {
+                return Err(Invalid::new(
+                    "cors.allowOrigins",
+                    format!("at most {MAX_HEADERS} origins"),
+                ));
+            }
+            for o in &c.allow_origins {
+                check_cors_origin("cors.allowOrigins", o)?;
+            }
+            if c.allow_credentials && c.allow_origins.iter().any(|o| o == "*") {
+                return Err(Invalid::new(
+                    "cors.allowCredentials",
+                    "cannot be true when `cors.allowOrigins` contains `*`",
+                ));
+            }
+            if c.allow_methods.len() > MAX_HEADERS {
+                return Err(Invalid::new(
+                    "cors.allowMethods",
+                    format!("at most {MAX_HEADERS} methods"),
+                ));
+            }
+            for m in &mut c.allow_methods {
+                *m = m.to_ascii_uppercase();
+                if m.is_empty()
+                    || m.len() > 24
+                    || !m.bytes().all(|b| b.is_ascii_uppercase() || b == b'-')
+                {
+                    return Err(Invalid::new(
+                        "cors.allowMethods",
+                        format!("{m:?} is not a valid HTTP method"),
+                    ));
+                }
+            }
+            if c.allow_headers.len() > MAX_HEADERS {
+                return Err(Invalid::new(
+                    "cors.allowHeaders",
+                    format!("at most {MAX_HEADERS} headers"),
+                ));
+            }
+            for h in &c.allow_headers {
+                if h != "*" {
+                    check_header_name("cors.allowHeaders", h, false)?;
+                }
+            }
+            if c.expose_headers.len() > MAX_HEADERS {
+                return Err(Invalid::new(
+                    "cors.exposeHeaders",
+                    format!("at most {MAX_HEADERS} headers"),
+                ));
+            }
+            for h in &c.expose_headers {
+                if h != "*" {
+                    check_header_name("cors.exposeHeaders", h, false)?;
+                }
+            }
+            if let Some(age) = c.max_age_seconds
+                && age > MAX_CORS_MAX_AGE
+            {
+                return Err(Invalid::new(
+                    "cors.maxAgeSeconds",
+                    format!("at most {MAX_CORS_MAX_AGE} seconds"),
+                ));
+            }
+        }
+
+        if let Some(rl) = &self.rate_limit {
+            if rl.requests_per_second == 0 || rl.requests_per_second > MAX_RATE_LIMIT_RPS {
+                return Err(Invalid::new(
+                    "rateLimit.requestsPerSecond",
+                    format!("between 1 and {MAX_RATE_LIMIT_RPS}"),
+                ));
+            }
+            if let Some(burst) = rl.burst
+                && (burst == 0 || burst > MAX_RATE_LIMIT_RPS)
+            {
+                return Err(Invalid::new(
+                    "rateLimit.burst",
+                    format!("between 1 and {MAX_RATE_LIMIT_RPS}"),
+                ));
+            }
+        }
+
         if let Some(retries) = self.retries
             && retries > MAX_RETRIES
         {
@@ -540,6 +1069,104 @@ impl RouteSpec {
                 .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('?'));
         under.then_some((exact, prefix.len()))
     }
+
+    /// Returns the effective weighted backend list, expanding the single-service
+    /// shorthand (`service` + `port`) into a single weight-1 entry.
+    pub fn effective_backends(&self) -> Vec<RouteBackend> {
+        if !self.backends.is_empty() {
+            self.backends.clone()
+        } else if !self.service.is_empty() {
+            vec![RouteBackend {
+                service: self.service.clone(),
+                port: self.port,
+                weight: DEFAULT_WEIGHT,
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// All Service names referenced by this route (single `service`, weighted
+    /// `backends`, and canary `matches`).
+    pub fn referenced_services(&self) -> BTreeSet<&str> {
+        let mut out = BTreeSet::new();
+        if !self.service.is_empty() {
+            out.insert(self.service.as_str());
+        }
+        for b in &self.backends {
+            if !b.service.is_empty() {
+                out.insert(b.service.as_str());
+            }
+        }
+        for m in &self.matches {
+            if !m.service.is_empty() {
+                out.insert(m.service.as_str());
+            }
+        }
+        out
+    }
+
+    /// Whether this route uses protocol-6 traffic-control fields that agents
+    /// speaking protocol `< 6` cannot decode (`deny_unknown_fields`).
+    pub fn uses_v6_features(&self) -> bool {
+        !self.backends.is_empty()
+            || !self.matches.is_empty()
+            || self.strip_prefix
+            || self.rewrite_path.is_some()
+            || self.headers.is_some()
+            || self.cors.is_some()
+            || self.rate_limit.is_some()
+    }
+
+    /// Rewrites a request's `path_and_query` according to `stripPrefix` or
+    /// `rewritePath`, preserving any `?query` string.
+    pub fn rewrite_request_path<'a>(&self, path_and_query: &'a str) -> Cow<'a, str> {
+        if !self.strip_prefix && self.rewrite_path.is_none() {
+            return Cow::Borrowed(path_and_query);
+        }
+        let (req_path, query) = match path_and_query.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (path_and_query, None),
+        };
+        let new_path: Cow<'_, str> = if self.strip_prefix {
+            if self.path == "/" {
+                return Cow::Borrowed(path_and_query);
+            }
+            let suffix = req_path.strip_prefix(&self.path).unwrap_or(req_path);
+            if suffix.is_empty() {
+                Cow::Borrowed("/")
+            } else {
+                Cow::Borrowed(suffix)
+            }
+        } else if let Some(target) = &self.rewrite_path {
+            if self.path == "/" {
+                if target == "/" {
+                    return Cow::Borrowed(path_and_query);
+                } else if req_path == "/" {
+                    Cow::Borrowed(target.as_str())
+                } else {
+                    Cow::Owned(format!("{target}{req_path}"))
+                }
+            } else {
+                let suffix = req_path.strip_prefix(&self.path).unwrap_or(req_path);
+                if target == "/" {
+                    if suffix.is_empty() {
+                        Cow::Borrowed("/")
+                    } else {
+                        Cow::Borrowed(suffix)
+                    }
+                } else {
+                    Cow::Owned(format!("{target}{suffix}"))
+                }
+            }
+        } else {
+            return Cow::Borrowed(path_and_query);
+        };
+        match query {
+            Some(q) => Cow::Owned(format!("{new_path}?{q}")),
+            None => Cow::Owned(new_path.into_owned()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -551,10 +1178,7 @@ mod tests {
             host: host.into(),
             path: path.into(),
             service: "web".into(),
-            port: None,
-            protocol: BackendProtocol::Http1,
-            retries: None,
-            tls: None,
+            ..Default::default()
         };
         r.admit().unwrap();
         r
@@ -629,10 +1253,7 @@ mod tests {
                 host: host.into(),
                 path: path.into(),
                 service: "web".into(),
-                port: None,
-                protocol: BackendProtocol::Http1,
-                retries: None,
-                tls: None,
+                ..Default::default()
             };
             assert!(r.admit().is_err(), "{host} {path}");
         }
@@ -640,13 +1261,23 @@ mod tests {
 
     #[test]
     fn protocol_and_retries() {
-        // Default protocol and retries are omitted when serialized (older agent compat).
+        // Default protocol, retries, and protocol-6 fields are omitted when serialized (older agent compat).
         let r = route("shop.example.org", "/");
+        assert!(!r.uses_v6_features());
         let json = serde_json::to_string(&r).unwrap();
-        assert!(
-            !json.contains("protocol") && !json.contains("retries"),
-            "{json}"
-        );
+        for absent in [
+            "protocol",
+            "retries",
+            "backends",
+            "matches",
+            "stripPrefix",
+            "rewritePath",
+            "headers",
+            "cors",
+            "rateLimit",
+        ] {
+            assert!(!json.contains(absent), "unexpected {absent} in {json}");
+        }
 
         let mut grpc: RouteSpec = serde_json::from_value(serde_json::json!({
             "host": "api.example.org",
@@ -658,6 +1289,7 @@ mod tests {
         grpc.admit().unwrap();
         assert_eq!(grpc.protocol, BackendProtocol::H2c);
         assert_eq!(grpc.retries, Some(2));
+        assert!(!grpc.uses_v6_features());
 
         let mut h2c: RouteSpec = serde_json::from_value(serde_json::json!({
             "host": "api.example.org",
@@ -677,6 +1309,240 @@ mod tests {
         }))
         .unwrap();
         assert!(too_many.admit().is_err());
+    }
+
+    #[test]
+    fn weighted_backends_and_matches_admission() {
+        let mut weighted: RouteSpec = serde_json::from_value(serde_json::json!({
+            "host": "shop.example.org",
+            "backends": [
+                { "service": "web-v1", "port": 8080, "weight": 90 },
+                { "service": "web-v2", "port": 8080, "weight": 10 },
+                { "service": "web-v3", "weight": 0 }
+            ],
+            "matches": [
+                {
+                    "headers": { "X-Canary": "yes" },
+                    "cookies": { "beta": "1" },
+                    "service": "web-v3",
+                    "port": 8080
+                }
+            ]
+        }))
+        .unwrap();
+        weighted.admit().unwrap();
+        assert!(weighted.uses_v6_features());
+        assert_eq!(weighted.effective_backends().len(), 3);
+        assert!(weighted.matches[0].headers.contains_key("x-canary"));
+        let svcs: Vec<&str> = weighted.referenced_services().into_iter().collect();
+        assert_eq!(svcs, ["web-v1", "web-v2", "web-v3"]);
+
+        // Invalid combinations:
+        for bad in [
+            // Neither service nor backends.
+            serde_json::json!({ "host": "a.example.org" }),
+            // Both service and backends.
+            serde_json::json!({
+                "host": "a.example.org",
+                "service": "web",
+                "backends": [{ "service": "web", "weight": 1 }]
+            }),
+            // Top-level port with backends.
+            serde_json::json!({
+                "host": "a.example.org",
+                "port": 80,
+                "backends": [{ "service": "web", "weight": 1 }]
+            }),
+            // All weights zero.
+            serde_json::json!({
+                "host": "a.example.org",
+                "backends": [{ "service": "web", "weight": 0 }]
+            }),
+            // Duplicate (service, port).
+            serde_json::json!({
+                "host": "a.example.org",
+                "backends": [
+                    { "service": "web", "port": 80, "weight": 50 },
+                    { "service": "web", "port": 80, "weight": 50 }
+                ]
+            }),
+            // Weight over MAX_WEIGHT.
+            serde_json::json!({
+                "host": "a.example.org",
+                "backends": [{ "service": "web", "weight": 10001 }]
+            }),
+            // Empty match rule.
+            serde_json::json!({
+                "host": "a.example.org",
+                "service": "web",
+                "matches": [{ "service": "canary" }]
+            }),
+            // Duplicate case-folded header match.
+            serde_json::json!({
+                "host": "a.example.org",
+                "service": "web",
+                "matches": [{
+                    "headers": { "X-Env": "a", "x-env": "b" },
+                    "service": "canary"
+                }]
+            }),
+            // Invalid cookie value containing ';'.
+            serde_json::json!({
+                "host": "a.example.org",
+                "service": "web",
+                "matches": [{
+                    "cookies": { "beta": "1; evil=2" },
+                    "service": "canary"
+                }]
+            }),
+        ] {
+            let mut r: RouteSpec = serde_json::from_value(bad.clone()).unwrap();
+            assert!(r.admit().is_err(), "expected error for {bad}");
+        }
+    }
+
+    #[test]
+    fn path_rewrites_headers_cors_and_rate_limit() {
+        let mut r: RouteSpec = serde_json::from_value(serde_json::json!({
+            "host": "api.example.org",
+            "path": "/v1/",
+            "service": "api",
+            "stripPrefix": true,
+            "headers": {
+                "responseSet": {
+                    "Strict-Transport-Security": "max-age=31536000",
+                    "X-Frame-Options": "DENY"
+                },
+                "responseRemove": ["Server", "X-Powered-By", "server"]
+            },
+            "cors": {
+                "allowOrigins": ["https://app.example.org"],
+                "allowMethods": ["get", "post"],
+                "allowHeaders": ["Authorization", "Content-Type"],
+                "exposeHeaders": ["X-Request-Id"],
+                "allowCredentials": true,
+                "maxAgeSeconds": 600
+            },
+            "rateLimit": {
+                "requestsPerSecond": 50,
+                "burst": 100,
+                "by": "clientIp"
+            }
+        }))
+        .unwrap();
+        r.admit().unwrap();
+        assert!(r.uses_v6_features());
+        assert_eq!(r.path, "/v1");
+        assert_eq!(r.rewrite_request_path("/v1"), "/");
+        assert_eq!(r.rewrite_request_path("/v1/"), "/");
+        assert_eq!(r.rewrite_request_path("/v1?a=1"), "/?a=1");
+        assert_eq!(r.rewrite_request_path("/v1/items/42?a=1"), "/items/42?a=1");
+        let h = r.headers.as_ref().unwrap();
+        assert!(h.response_set.contains_key("strict-transport-security"));
+        assert_eq!(h.response_remove, ["server", "x-powered-by"]);
+        assert_eq!(r.cors.as_ref().unwrap().allow_methods, ["GET", "POST"]);
+
+        // rewritePath cases.
+        let mut rw: RouteSpec = serde_json::from_value(serde_json::json!({
+            "host": "api.example.org",
+            "path": "/v1",
+            "service": "api",
+            "rewritePath": "/internal/api/"
+        }))
+        .unwrap();
+        rw.admit().unwrap();
+        assert_eq!(rw.rewrite_path.as_deref(), Some("/internal/api"));
+        assert_eq!(rw.rewrite_request_path("/v1"), "/internal/api");
+        assert_eq!(rw.rewrite_request_path("/v1/"), "/internal/api/");
+        assert_eq!(
+            rw.rewrite_request_path("/v1/users?active=1"),
+            "/internal/api/users?active=1"
+        );
+
+        let mut root_rw: RouteSpec = serde_json::from_value(serde_json::json!({
+            "host": "api.example.org",
+            "path": "/",
+            "service": "api",
+            "rewritePath": "/app"
+        }))
+        .unwrap();
+        root_rw.admit().unwrap();
+        assert_eq!(root_rw.rewrite_request_path("/"), "/app");
+        assert_eq!(
+            root_rw.rewrite_request_path("/login?next=/"),
+            "/app/login?next=/"
+        );
+
+        // Empty headers normalises to None (does not trigger v6).
+        let mut empty_h: RouteSpec = serde_json::from_value(serde_json::json!({
+            "host": "api.example.org",
+            "service": "api",
+            "headers": {}
+        }))
+        .unwrap();
+        empty_h.admit().unwrap();
+        assert!(empty_h.headers.is_none());
+        assert!(!empty_h.uses_v6_features());
+
+        // Invalid rewrite/headers/cors/rateLimit cases:
+        for bad in [
+            // Both stripPrefix and rewritePath.
+            serde_json::json!({
+                "host": "a.example.org",
+                "service": "web",
+                "stripPrefix": true,
+                "rewritePath": "/x"
+            }),
+            // Forbidden response header.
+            serde_json::json!({
+                "host": "a.example.org",
+                "service": "web",
+                "headers": { "responseSet": { "Transfer-Encoding": "chunked" } }
+            }),
+            serde_json::json!({
+                "host": "a.example.org",
+                "service": "web",
+                "headers": { "responseRemove": ["Content-Length"] }
+            }),
+            // Header value with newline.
+            serde_json::json!({
+                "host": "a.example.org",
+                "service": "web",
+                "headers": { "responseSet": { "X-Test": "a\r\nb" } }
+            }),
+            // CORS credentials with wildcard origin.
+            serde_json::json!({
+                "host": "a.example.org",
+                "service": "web",
+                "cors": { "allowOrigins": ["*"], "allowCredentials": true }
+            }),
+            // CORS empty allowOrigins.
+            serde_json::json!({
+                "host": "a.example.org",
+                "service": "web",
+                "cors": { "allowOrigins": [] }
+            }),
+            // CORS origin with path.
+            serde_json::json!({
+                "host": "a.example.org",
+                "service": "web",
+                "cors": { "allowOrigins": ["https://a.example.org/path"] }
+            }),
+            // Rate limit zero RPS or zero burst.
+            serde_json::json!({
+                "host": "a.example.org",
+                "service": "web",
+                "rateLimit": { "requestsPerSecond": 0 }
+            }),
+            serde_json::json!({
+                "host": "a.example.org",
+                "service": "web",
+                "rateLimit": { "requestsPerSecond": 10, "burst": 0 }
+            }),
+        ] {
+            let mut spec: RouteSpec = serde_json::from_value(bad.clone()).unwrap();
+            assert!(spec.admit().is_err(), "expected error for {bad}");
+        }
     }
 
     #[test]

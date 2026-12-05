@@ -112,15 +112,34 @@ pub fn lines(ns: &Namespace) -> Vec<String> {
         let mut routes: Vec<String> = ns
             .routes
             .iter()
-            .filter(|r| str_of(&r.spec, &["service"]) == name)
-            .map(|r| {
+            .filter_map(|r| {
                 let path = str_of(&r.spec, &["path"]);
-                format!(
-                    "{}{} (Route {})",
-                    str_of(&r.spec, &["host"]),
-                    if path.is_empty() { "/" } else { path },
-                    r.metadata.name
-                )
+                let path = if path.is_empty() { "/" } else { path };
+                let host = str_of(&r.spec, &["host"]);
+                if str_of(&r.spec, &["service"]) == name {
+                    return Some(format!("{host}{path} (Route {})", r.metadata.name));
+                }
+                if let Some(backends) = r.spec["backends"].as_array() {
+                    let total: u64 = backends
+                        .iter()
+                        .map(|b| b["weight"].as_u64().unwrap_or(1))
+                        .sum();
+                    if let Some(b) = backends
+                        .iter()
+                        .find(|b| b["service"].as_str() == Some(name))
+                    {
+                        let w = b["weight"].as_u64().unwrap_or(1);
+                        let pct = (w * 100 + total / 2).checked_div(total).unwrap_or(0);
+                        return Some(format!("{host}{path} (Route {}, {pct}%)", r.metadata.name));
+                    }
+                }
+                if r.spec["matches"]
+                    .as_array()
+                    .is_some_and(|ms| ms.iter().any(|m| m["service"].as_str() == Some(name)))
+                {
+                    return Some(format!("{host}{path} (Route {}, match)", r.metadata.name));
+                }
+                None
             })
             .collect();
         routes.sort();
@@ -469,6 +488,52 @@ mod tests {
                 "pg  2/2 ready",
                 "  volumes       data-pg-0 on n1, copy on n3; data-pg-1 on n2",
                 "  replication   primary pg-0-1; pg-1-1 streaming (async, 0 B behind)"
+            ]
+        );
+    }
+
+    #[test]
+    fn weighted_and_match_routes_appear_under_each_referenced_service() {
+        let services = [
+            object(Kind::Service, "web-v1", serde_json::json!({}), serde_json::json!({ "ready": 1, "desired": 1 })),
+            object(Kind::Service, "web-v2", serde_json::json!({}), serde_json::json!({ "ready": 1, "desired": 1 })),
+            object(Kind::Service, "web-qa", serde_json::json!({}), serde_json::json!({ "ready": 1, "desired": 1 })),
+        ];
+        let routes = [object(
+            Kind::Route,
+            "site",
+            serde_json::json!({
+                "host": "shop.example.org",
+                "path": "/api",
+                "backends": [
+                    { "service": "web-v1", "weight": 80 },
+                    { "service": "web-v2", "weight": 20 }
+                ],
+                "matches": [
+                    { "headers": { "x-qa": "1" }, "service": "web-qa" }
+                ]
+            }),
+            Value::Null,
+        )];
+        let ns = Namespace {
+            services: &services,
+            tasks: &[],
+            routes: &routes,
+            volumes: &[],
+            reach: &[],
+            seen: None,
+        };
+        assert_eq!(
+            lines(&ns),
+            [
+                "web-qa  1/1 ready",
+                "  routes        shop.example.org/api (Route site, match)",
+                "",
+                "web-v1  1/1 ready",
+                "  routes        shop.example.org/api (Route site, 80%)",
+                "",
+                "web-v2  1/1 ready",
+                "  routes        shop.example.org/api (Route site, 20%)",
             ]
         );
     }

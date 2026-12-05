@@ -16,6 +16,7 @@
     type ReachEdge
   } from '#lib/api.ts';
   import { t, tn } from '#lib/i18n.svelte.ts';
+  import { formatRouteBackends, routeBackends, routeServices } from '#lib/route.ts';
   import { goto } from '$app/navigation';
   import { cannotWrite, session } from '#lib/session.svelte.ts';
   import { HomeNamespace } from '#lib/home-namespace.svelte.ts';
@@ -288,7 +289,7 @@
     [...new Set([...volumes.map((v) => v.metadata.name), ...used.map((u) => u.volume)])].sort()
   );
   const volRow = $derived(new Map(volumeNames.map((v, i) => [v, i])));
-  const shownRoutes = $derived(routes.filter((r) => svcRow.has(r.spec?.service)));
+  const shownRoutes = $derived(routes.filter((r) => routeServices(r.spec).some((s) => svcRow.has(s))));
   const published = $derived(publishedPorts(services));
   const outside = $derived(edges.filter((e) => e.from === '' && svcRow.has(e.to)));
   const between = $derived(
@@ -696,13 +697,21 @@
             {/if}
           {/each}
 
-          <!-- Route -> Service edges -->
+          <!-- Route -> Service edges (supports single service, weighted backends, and canary matches) -->
           {#each shownRoutes as r, i (r.metadata.name)}
-            <path
-              class="edge"
-              d="M {X_ROUTE + ROUTE_W} {y(i)} C {X_ROUTE + ROUTE_W + 45} {y(i)}, {X_SVC_CX - SVC_R - 45} {y(svcRow.get(r.spec.service)!)}, {X_SVC_CX - SVC_R - 6} {y(svcRow.get(r.spec.service)!)}"
-              marker-end="url(#arrow)"
-            />
+            {@const backends = routeBackends(r.spec)}
+            {#each routeServices(r.spec).filter((s) => svcRow.has(s)) as svc (svc)}
+              {@const b = backends.find((x) => x.service === svc)}
+              <path
+                class="edge"
+                d="M {X_ROUTE + ROUTE_W} {y(i)} C {X_ROUTE + ROUTE_W + 45} {y(i)}, {X_SVC_CX - SVC_R - 45} {y(svcRow.get(svc)!)}, {X_SVC_CX - SVC_R - 6} {y(svcRow.get(svc)!)}"
+                marker-end="url(#arrow)"
+              >
+                {#if backends.length > 1 || !b}
+                  <title>{r.metadata.name} → {svc}{b ? ` (${b.pct}%)` : ` (${t('match')})`}</title>
+                {/if}
+              </path>
+            {/each}
           {/each}
           {#each published as p, i (`${p.service}>${p.what}`)}
             {@const py = y(shownRoutes.length + i)}
@@ -822,7 +831,7 @@
               aria-label={t('{address} {route}, to {service}', {
                 address: routeAddress(r),
                 route: t('Route {name}', { name: r.metadata.name }),
-                service: r.spec.service
+                service: formatRouteBackends(r.spec)
               })}
             >
               <rect class="box route" x={X_ROUTE} y={y(i) - BOX_H / 2} width={ROUTE_W} height={BOX_H} rx="8" />

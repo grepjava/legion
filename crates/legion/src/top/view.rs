@@ -2824,24 +2824,55 @@ fn volume_rows(model: &Model) -> Vec<TableRow> {
 fn network_rows(model: &Model) -> Vec<TableRow> {
     let routes = model.of(Kind::Route).map(|r| {
         let sp = RouteSpec::deserialize(&r.spec).unwrap_or(RouteSpec {
-            host: String::new(),
             path: "/".into(),
-            service: String::new(),
-            port: None,
-            protocol: Default::default(),
-            retries: None,
-            tls: None,
+            ..Default::default()
         });
-        let port = sp.port.map(|p| format!(":{p}")).unwrap_or_default();
-        let proto = if sp.protocol == BackendProtocol::H2c {
-            " [h2c]"
+        let target = if !sp.backends.is_empty() {
+            let total: u64 = sp.backends.iter().map(|b| u64::from(b.weight)).sum();
+            sp.backends
+                .iter()
+                .map(|b| {
+                    let port = b.port.map(|p| format!(":{p}")).unwrap_or_default();
+                    let pct = (u64::from(b.weight) * 100 + total / 2)
+                        .checked_div(total)
+                        .unwrap_or(0);
+                    format!("{}{port} ({pct}%)", b.service)
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
         } else {
-            ""
+            let port = sp.port.map(|p| format!(":{p}")).unwrap_or_default();
+            format!("{}{port}", sp.service)
         };
-        let retries = sp
-            .retries
-            .map(|n| format!(" retries={n}"))
-            .unwrap_or_default();
+        let mut extras = Vec::new();
+        if sp.protocol == BackendProtocol::H2c {
+            extras.push("[h2c]".to_owned());
+        }
+        if let Some(n) = sp.retries {
+            extras.push(format!("retries={n}"));
+        }
+        if !sp.matches.is_empty() {
+            extras.push(format!("matches={}", sp.matches.len()));
+        }
+        if sp.strip_prefix {
+            extras.push("stripPrefix".to_owned());
+        } else if let Some(rw) = &sp.rewrite_path {
+            extras.push(format!("rewrite→{rw}"));
+        }
+        if let Some(rl) = &sp.rate_limit {
+            extras.push(format!("rate={}/s", rl.requests_per_second));
+        }
+        if sp.cors.is_some() {
+            extras.push("cors".to_owned());
+        }
+        if sp.headers.is_some() {
+            extras.push("headers".to_owned());
+        }
+        let extra_str = if extras.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", extras.join(" "))
+        };
         let tls = match &sp.tls {
             Some(t) => match &t.acme {
                 Some(acme) => match &acme.dns {
@@ -2867,10 +2898,9 @@ fn network_rows(model: &Model) -> Vec<TableRow> {
             .as_str()
             .is_some_and(|e| !e.is_empty());
         let what = format!(
-            "{}{} → {}{port}{proto}{retries}{tls}{}",
+            "{}{} → {target}{extra_str}{tls}{}",
             sp.host,
             sp.path,
-            sp.service,
             if acme_err { " (acme failing)" } else { "" }
         );
         let what_cell = if acme_err {

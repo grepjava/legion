@@ -1234,15 +1234,36 @@ impl Dispatcher for DispatcherService {
         &self,
         req: Request<RoutesRequest>,
     ) -> Result<Response<Self::RoutesStream>, Status> {
-        let (_, removal) = self.streaming(&req, &req.get_ref().node).await?;
+        let (node, removal) = self.streaming(&req, &req.get_ref().node).await?;
+        let speaks = self
+            .store()
+            .get(&ObjectKey::new(Kind::Node, "", &node))
+            .ok()
+            .flatten()
+            .and_then(|o| serde_json::from_value::<NodeStatus>(o.status).ok())
+            .map_or(legion_api::protocol::SPEAKS, |s| {
+                Protocol::said(s.protocol.speaks, s.protocol.oldest).speaks
+            });
         let mut rx = self.routes.clone();
         rx.mark_changed();
         Ok(Response::new(stream(
             &self.api.closing,
             removal,
             rx,
-            |set| RoutesUpdate {
-                routes_json: serde_json::to_vec(set).expect("routes serialize"),
+            move |set| {
+                let filtered = filter_routes_for_protocol(set, speaks);
+                if filtered.len() < set.len() {
+                    tracing::warn!(
+                        node = %node,
+                        speaks,
+                        skipped = set.len() - filtered.len(),
+                        "omitting protocol-{} routes for older agent",
+                        legion_api::route::ROUTE_CONTROLS_PROTOCOL,
+                    );
+                }
+                RoutesUpdate {
+                    routes_json: serde_json::to_vec(&filtered).expect("routes serialize"),
+                }
             },
         )))
     }
@@ -2013,6 +2034,21 @@ fn routes(routes: &BTreeMap<ObjectKey, Object>) -> Routes {
         .collect()
 }
 
+/// Filters routes for an agent speaking protocol `speaks`: agents before
+/// protocol 6 (`ROUTE_CONTROLS_PROTOCOL`) reject unknown fields (`backends`,
+/// `matches`, `stripPrefix`, `rewritePath`, `headers`, `cors`, `rateLimit`),
+/// so those routes are omitted from their stream during rolling upgrades while
+/// classic single-service routes continue to work.
+fn filter_routes_for_protocol(all: &Routes, speaks: u32) -> Routes {
+    if speaks >= legion_api::route::ROUTE_CONTROLS_PROTOCOL {
+        return all.clone();
+    }
+    all.iter()
+        .filter(|r| !r.spec.uses_v6_features())
+        .cloned()
+        .collect()
+}
+
 /// Namespaces' isolation, where it is not the default, and every policy.
 pub(crate) fn policies(
     namespaces: &BTreeMap<ObjectKey, Object>,
@@ -2644,6 +2680,43 @@ mod tests {
         );
         let out = routes(&[plain, theirs].into_iter().map(|o| (o.key(), o)).collect());
         assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn protocol_6_routes_are_filtered_for_older_agents() {
+        let classic = Object::new(
+            Kind::Route,
+            "shop",
+            "classic",
+            serde_json::json!({ "host": "classic.example.org", "service": "web" }),
+        );
+        let weighted = Object::new(
+            Kind::Route,
+            "shop",
+            "canary",
+            serde_json::json!({
+                "host": "canary.example.org",
+                "backends": [
+                    { "service": "web-v1", "weight": 90 },
+                    { "service": "web-v2", "weight": 10 }
+                ],
+                "stripPrefix": true
+            }),
+        );
+        let all = routes(
+            &[classic, weighted]
+                .into_iter()
+                .map(|o| (o.key(), o))
+                .collect(),
+        );
+        assert_eq!(all.len(), 2);
+
+        let for_v5 = filter_routes_for_protocol(&all, 5);
+        assert_eq!(for_v5.len(), 1);
+        assert_eq!(for_v5[0].name, "classic");
+
+        let for_v6 = filter_routes_for_protocol(&all, legion_api::route::ROUTE_CONTROLS_PROTOCOL);
+        assert_eq!(for_v6.len(), 2);
     }
 
     /// A task still starting, its pod's address known, is a source of its

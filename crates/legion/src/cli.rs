@@ -3121,6 +3121,89 @@ fn print_objects(
                     &rows,
                 );
             }
+            Kind::Route => {
+                let rows: Vec<[String; 7]> = objects
+                    .iter()
+                    .map(|o| {
+                        let sp = serde_json::from_value::<legion_api::route::RouteSpec>(
+                            o.spec.clone(),
+                        )
+                        .unwrap_or_else(|_| legion_api::route::RouteSpec {
+                            path: "/".into(),
+                            ..Default::default()
+                        });
+                        let backends = if !sp.backends.is_empty() {
+                            let total: u64 =
+                                sp.backends.iter().map(|b| u64::from(b.weight)).sum();
+                            sp.backends
+                                .iter()
+                                .map(|b| {
+                                    let port =
+                                        b.port.map(|p| format!(":{p}")).unwrap_or_default();
+                                    let pct = (u64::from(b.weight) * 100 + total / 2)
+                                        .checked_div(total)
+                                        .unwrap_or(0);
+                                    format!("{}{port} ({pct}%)", b.service)
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        } else {
+                            let port = sp.port.map(|p| format!(":{p}")).unwrap_or_default();
+                            format!("{}{port}", sp.service)
+                        };
+                        let mut ctrls = Vec::new();
+                        if sp.protocol == legion_api::route::BackendProtocol::H2c {
+                            ctrls.push("h2c".to_owned());
+                        }
+                        if let Some(n) = sp.retries {
+                            ctrls.push(format!("retries={n}"));
+                        }
+                        if !sp.matches.is_empty() {
+                            ctrls.push(format!("matches({})", sp.matches.len()));
+                        }
+                        if sp.strip_prefix {
+                            ctrls.push("stripPrefix".to_owned());
+                        } else if let Some(rw) = &sp.rewrite_path {
+                            ctrls.push(format!("rewrite→{rw}"));
+                        }
+                        if let Some(rl) = &sp.rate_limit {
+                            ctrls.push(format!("rate {}/s", rl.requests_per_second));
+                        }
+                        if sp.cors.is_some() {
+                            ctrls.push("cors".to_owned());
+                        }
+                        if sp.headers.is_some() {
+                            ctrls.push("headers".to_owned());
+                        }
+                        let controls = if ctrls.is_empty() {
+                            "-".to_owned()
+                        } else {
+                            ctrls.join(", ")
+                        };
+                        let tls = match &sp.tls {
+                            Some(t) => match &t.acme {
+                                Some(acme) if acme.dns.is_some() => "acme dns-01".to_owned(),
+                                Some(_) => "acme http-01".to_owned(),
+                                None => t.secret.clone(),
+                            },
+                            None => "-".to_owned(),
+                        };
+                        [
+                            o.metadata.namespace.clone(),
+                            o.metadata.name.clone(),
+                            sp.host,
+                            sp.path,
+                            backends,
+                            controls,
+                            tls,
+                        ]
+                    })
+                    .collect();
+                print_table(
+                    ["NAMESPACE", "NAME", "HOST", "PATH", "BACKENDS", "CONTROLS", "TLS"],
+                    &rows,
+                );
+            }
             _ => {
                 let rows: Vec<[String; 5]> = objects
                     .iter()

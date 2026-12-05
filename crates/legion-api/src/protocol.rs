@@ -14,8 +14,11 @@ use serde::{Deserialize, Serialize};
 /// a task's spec may make it a member of a replicated database
 /// (`TaskSpec::replication`), likewise. 5: a VM task's spec may attach
 /// persistent ZFS block volumes (`vm.disks`) or cloud-init data
-/// (`vm.cloudInit`), which an agent before would refuse or ignore.
-pub const SPEAKS: u32 = 5;
+/// (`vm.cloudInit`), which an agent before would refuse or ignore. 6: a
+/// Route's spec may use weighted `backends`, canary `matches`, path
+/// rewrites (`stripPrefix`/`rewritePath`), `headers`, `cors`, or
+/// `rateLimit`, which an agent before would refuse.
+pub const SPEAKS: u32 = 6;
 /// The oldest protocol this build works with.
 pub const OLDEST: u32 = 1;
 
@@ -92,15 +95,15 @@ mod tests {
 
     #[test]
     fn builds_further_apart_are_refused_saying_which_goes_first() {
-        let old = p(3, 2).works_with(p(1, 1), "node n1").unwrap_err();
+        let old = p(3, 2).works_with(p(1, 1), "n1").unwrap_err();
         assert_eq!(
             old,
-            "node n1 speaks protocol 1, older than 2, the oldest this one works with: upgrade it first"
+            "n1 speaks protocol 1, older than 2, the oldest this one works with: upgrade it first"
         );
-        let new = p(1, 1).works_with(p(3, 2), "node n1").unwrap_err();
+        let new = p(1, 1).works_with(p(3, 2), "n1").unwrap_err();
         assert_eq!(
             new,
-            "node n1 works with protocol 2 and newer, and this one speaks 1: upgrade this one first"
+            "n1 works with protocol 2 and newer, and this one speaks 1: upgrade this one first"
         );
         assert!(p(3, 2).works_with(Protocol::default(), "n1").is_err());
     }
