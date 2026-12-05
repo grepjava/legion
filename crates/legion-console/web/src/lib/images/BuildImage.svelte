@@ -132,8 +132,33 @@
       {/if}
 
       <label>
-        {t('Push destination (GHCR or OCI registry)')}
-        <input bind:value={d.image} placeholder="ghcr.io/your-org/jail-service:v1" required />
+        <span class="bar" style="margin-bottom: 0.25rem">
+          <span>{t('Push destination (cluster registry, GHCR or OCI registry)')}</span>
+          {#if studio.clusterRegistry?.enabled}
+            <button
+              type="button"
+              class="sm"
+              onclick={() => {
+                d.image = `local://${studio.namespace}/freebsd-app:v1`;
+                studio.buildSecret = '';
+              }}
+            >
+              {t('Use cluster registry (local://)')}
+            </button>
+          {/if}
+        </span>
+        <input
+          bind:value={d.image}
+          placeholder={studio.clusterRegistry?.enabled
+            ? `local://${studio.namespace}/jail-service:v1`
+            : 'ghcr.io/your-org/jail-service:v1'}
+          required
+        />
+        {#if d.image.trim().startsWith('local://')}
+          <span class="muted">
+            {t('Built-in cluster registry: no credentials Secret needed — authenticated automatically.')}
+          </span>
+        {/if}
       </label>
 
       <div class="controls">

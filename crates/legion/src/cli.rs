@@ -510,6 +510,7 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
                 output.display()
             );
         }
+        Command::Registry { command } => crate::registry::run(cluster, command).await?,
         Command::Console {
             action,
             file,

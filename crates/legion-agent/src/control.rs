@@ -302,6 +302,8 @@ pub struct GrpcControl {
     /// The role the last heartbeat asked this node to take ("manager"),
     /// empty when none.
     role: Arc<watch::Sender<String>>,
+    /// Canonical built-in cluster registry `host:port`, empty when disabled.
+    registry: Arc<watch::Sender<String>>,
     /// Days between scrubs, as the last heartbeat's answer gave them; 0
     /// for none.
     scrub_days: Arc<std::sync::atomic::AtomicU32>,
@@ -364,6 +366,7 @@ impl GrpcControl {
             })),
             ca: Arc::new(watch::channel(None).0),
             role: Arc::new(watch::channel(String::new()).0),
+            registry: Arc::new(watch::channel(String::new()).0),
             scrub_days: Arc::default(),
             down_after: Arc::new(std::sync::atomic::AtomicU32::new(
                 legion_api::node::DOWN_AFTER_HEARTBEATS_BEFORE,
@@ -390,6 +393,12 @@ impl GrpcControl {
     /// (managers before CA rotation give none).
     pub fn cluster_ca(&self) -> watch::Receiver<Option<CaAdvice>> {
         self.ca.subscribe()
+    }
+
+    /// Canonical built-in cluster OCI registry `host:port`, as registration
+    /// and heartbeats advertise it; empty when the registry is disabled.
+    pub fn cluster_registry(&self) -> watch::Receiver<String> {
+        self.registry.subscribe()
     }
 
     /// The managers, starting with the one in use.
@@ -719,6 +728,7 @@ impl Control for GrpcControl {
         let resp = self
             .call(|mut c| async move { c.register(req).await })
             .await?;
+        publish_changed(&self.registry, resp.registry_address);
         Ok(Registration {
             pod_cidr: resp
                 .pod_cidr
@@ -1020,6 +1030,7 @@ impl Control for GrpcControl {
             }
         };
         self.set_managers(resp.managers);
+        publish_changed(&self.registry, resp.registry_address);
         self.role.send_if_modified(|now| {
             let changed = *now != resp.role;
             now.clone_from(&resp.role);

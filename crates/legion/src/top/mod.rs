@@ -58,6 +58,7 @@ enum Msg {
     Changed(bool, Object),
     Usage(pb::UsageResponse),
     Status(pb::StatusResponse),
+    Registry(legion_api::registry::RegistryStatus),
     Problem(String),
     /// Why the cluster's status or use could not be read, or `None` once
     /// it could again.
@@ -195,6 +196,7 @@ pub async fn run(
                 Msg::Changed(put, o) => model.changed(put, o, legion_api::clock::now()),
                 Msg::Usage(u) => model.usage(u),
                 Msg::Status(s) => model.cluster = Some(s),
+                Msg::Registry(r) => model.registry = Some(r),
                 Msg::Problem(p) => model.problem = Some(p),
                 Msg::Polled(p) => model.polled = p,
                 Msg::Key(k) => {
@@ -1409,6 +1411,11 @@ pub async fn once(channel: Channel, namespace: Option<String>) -> anyhow::Result
         .await
         .ok()
         .map(|s| s.into_inner());
+    model.registry = cluster
+        .registry_status(pb::RegistryStatusRequest {})
+        .await
+        .ok()
+        .and_then(|r| serde_json::from_slice(&r.into_inner().status_json).ok());
     let req = pb::UsageRequest {
         namespace: namespace.unwrap_or_default(),
         system: false,
@@ -1500,6 +1507,14 @@ async fn poll(
             Err(e) => {
                 failed.get_or_insert_with(|| format!("what tasks use: {}", e.message()));
             }
+        }
+        if let Ok(r) = cluster.registry_status(pb::RegistryStatusRequest {}).await
+            && let Ok(st) = serde_json::from_slice::<legion_api::registry::RegistryStatus>(
+                &r.into_inner().status_json,
+            )
+            && tx.send(Msg::Registry(st)).is_err()
+        {
+            return;
         }
         if tx.send(Msg::Polled(failed)).is_err() {
             return;

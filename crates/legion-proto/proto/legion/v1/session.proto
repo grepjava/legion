@@ -254,6 +254,10 @@ message BuildOptions {
   // A P-256 private key (PEM): the image is pushed signed with it, and
   // its provenance and SBOM attested (legion local push --sign-key, attest).
   bytes sign_key = 8;
+  // Built-in cluster registry `host:port` when pushing `local://...` images.
+  string registry_address = 9;
+  // Cluster CA certificates (PEM) trusted when talking to the built-in registry.
+  bytes ca_pem = 10;
 }
 
 // What a build pushed.

@@ -2167,6 +2167,113 @@ exported.
 8. The console.
 9. Next, WAL archiving to the S3 targets for point-in-time recovery.
 
+### 6.10 Built-in cluster registry
+
+Legion includes an optional OCI Distribution v2 registry served directly by
+`legion-manager`, so a cluster can build, sign, store, and deploy images with
+zero external registry dependency.
+
+- **Enabling and discovery**: off by default; enabled per manager with
+  `--registry-listen <addr>` (and optional `--registry-advertise <host:port>`,
+  defaulting to the listen address with unspecified hosts replaced by the
+  manager's `--advertise` host). Each manager serving the registry records its
+  endpoint (`address`, `backend`, `node_id`, `name`) in `legion-system`
+  (`registry-endpoints`). The cluster's canonical registry address prefers the
+  current Raft leader when it serves the registry (or any healthy S3-backed
+  manager), falling back to the first healthy manager serving it. Managers
+  advertise the canonical address to agents in `Dispatcher.Register` and
+  `Dispatcher.Heartbeat` responses, and to CLI/console callers via
+  `Cluster.RegistryStatus`, so agents follow failovers without restarting.
+- **Storage layout and HA**:
+  - *Local / ZFS directory* (`--registry-dir <dir>`, default
+    `<data-dir>/registry`): content-addressed layout on disk
+    (`blobs/sha256/<ab>/<hex>`, `uploads/<uuid>`,
+    `repositories/<repo>/tags/<tag>.json`,
+    `repositories/<repo>/manifests/sha256/<hex>.json`), written through temp
+    files with SHA-256 verification and atomic rename. Requires no external
+    services on a single-manager cluster, or on a ZFS dataset or shared NFS
+    mount. On a multi-manager cluster with unshared local directories, losing
+    the manager that holds the directory loses access to its blobs;
+    `legion availability` flags this as a single point of failure and
+    recommends an S3 `BackupTarget` for HA.
+  - *S3 `BackupTarget`* (`--registry-s3-target <name>`, optional
+    `--registry-s3-prefix <prefix>`, default `registry`): stateless
+    multi-manager HA. Every manager configured with `--registry-listen` and the
+    same S3 `BackupTarget` reads and writes blobs and manifests directly to the
+    S3 bucket (signed with AWS Signature Version 4, staging in-flight uploads
+    under `<data-dir>/registry/uploads/` before verifying the digest and
+    uploading to S3). Any manager serves pulls and pushes concurrently, and
+    leader failover or manager loss preserves every image.
+- **TLS and cluster CA trust**: served over HTTPS (`axum` + `tokio-rustls`).
+  An operator may supply `--registry-cert` and `--registry-key` for external
+  CAs; otherwise each manager mints and renews an in-memory server certificate
+  signed by the cluster CA (`ca::Authority`) with SANs for `legion`,
+  `localhost`, `127.0.0.1`, `::1`, the listen IP, the advertised host/IP, and
+  the cluster VIP if configured, refreshing automatically on CA rotation.
+  - *Internal nodes*: managers (`images.rs`, `image_ops.rs`) and agents
+    (`daemon.rs` / `legion-jail`) give `legion_image::Client` a dedicated
+    cluster-registry HTTPS client trusting the cluster CA and presenting the
+    node's mTLS certificate (`Credentials`), refreshed automatically on cert
+    renewal and CA rotation. External registries continue using the system-CA
+    client and never receive the cluster's mTLS certificate.
+  - *In-cluster builds*: `legion-manager` passes the cluster CA PEM, the
+    canonical registry address, and a short-lived namespace-scoped push token
+    to the builder node in `BuildOptions`; `legion-agent` writes the CA PEM
+    privately and passes `--ca-cert` and `--cluster-registry` to
+    `legion local push` and `legion local attest`.
+  - *External clients*: `legion local` accepts `--ca-cert` and
+    `--cluster-registry` and automatically loads the cluster CA and client
+    identity from the user's Legion client bundle (`client.pem`) when targeting
+    `local://`. Standard OCI tools (`podman`, `skopeo`, `curl`) verify the
+    registry natively with the cluster CA (because the server cert carries real
+    IP/DNS SANs) and authenticate via `legion registry login` or
+    `legion registry token`.
+- **Reference shorthand (`local://<ns>/<name>:<tag>`)**: distinct from
+  node-local `localhost/...` images (which no registry serves),
+  `local://<namespace>/<name>[:<tag>][@<digest>]` addresses the cluster
+  registry while staying independent of any manager's IP address. `Build`
+  accepts `local://<ns>/<name>:<tag>` without `pushSecret` and records
+  `local://<ns>/<name>@sha256:<digest>` on `status.pinned` and `rollout`.
+  `Service`, `Job`, and `CronJob` pull `local://` images without
+  `imagePullSecrets`, and `ImagePolicy` patterns (`local/<ns>/**` or
+  `local://<ns>/**`) and cosign signatures/attestations work seamlessly.
+  Protocol version `7` gates scheduling `local://` pods and builds onto agents
+  that understand the cluster registry.
+- **Authentication and namespace RBAC**: every repository lives under a
+  namespace prefix (`<namespace>/<name>[/...]`).
+  - *mTLS*: `admin` and `manager` certificates have full pull/push/delete
+    rights across all namespaces; `worker` certificates are pull-only (and
+    `Objects.Apply` verifies that a user referencing `local://<other-ns>/...`
+    from a workload holds at least `view` in `<other-ns>`, and for a `Build`
+    holds `edit` in `<ns>`, preventing cross-namespace exfiltration); `user`
+    certificates are checked against live `RoleBinding`s (`view` for pull and
+    catalog filtering, `edit`/`admin` for push and delete).
+  - *Bearer / Basic tokens*: stateless HMAC-SHA256 tokens signed with a
+    cluster-wide key in `legion-system` (`registry-token-key`) so every manager
+    verifies them without Raft writes. Supports OCI Distribution v2 token
+    challenges (`/v2/token`) and direct `Bearer`/`Basic` auth. `Build`
+    receives a 2-hour token scoped strictly to `<ns>/*:pull,push`; users obtain
+    scoped tokens via `Cluster.RegistryToken` (`legion registry token` /
+    `legion registry login`), still checked against live `RoleBinding`s.
+- **OCI Distribution v2 endpoints**: `GET /v2/`, `GET /v2/token`,
+  `HEAD`/`GET /v2/<name>/blobs/<digest>` (with `Range`),
+  `POST`/`PATCH`/`PUT`/`GET`/`DELETE /v2/<name>/blobs/uploads/...` (monolithic,
+  chunked, and cross-repo `?mount=...&from=...` with RBAC check on source),
+  `HEAD`/`GET`/`PUT`/`DELETE /v2/<name>/manifests/<ref>` (tag or digest,
+  digest-verified), `GET /v2/<name>/tags/list`, `GET /v2/_catalog` (RBAC
+  filtered), and `GET /v2/<name>/referrers/<digest>` (OCI 1.1 referrers +
+  `artifactType` filter).
+- **Garbage collection**: periodic mark-and-sweep on the leader
+  (`--registry-gc-interval`, default `1h`) and on-demand via
+  `Cluster.RegistryGc` (`legion registry gc` / console). Marks every manifest
+  referenced by a live tag, every `local://` digest referenced by any
+  `Service`, `Job`, `CronJob`, `Task` (including `status.images.resolved` and
+  `update.previousImages` for rollback safety), and their transitive closure
+  (index children, config and layer blobs, OCI 1.1 referrers, and cosign
+  `.sig`/`.att` tag manifests). Sweeps unmarked manifests and blobs older than
+  the grace window (default 15 minutes) plus abandoned uploads older than
+  2 hours, avoiding races with in-flight pushes.
+
 ## 7. Object model
 
 Every object has the same envelope:

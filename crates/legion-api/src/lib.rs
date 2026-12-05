@@ -39,6 +39,7 @@ pub mod protocol;
 pub mod quantity;
 pub mod quota;
 pub mod rbac;
+pub mod registry;
 pub mod replication;
 pub mod route;
 pub mod security;

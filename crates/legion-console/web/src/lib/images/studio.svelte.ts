@@ -1,7 +1,7 @@
 // What the Images page's tabs and dialogs share: the namespace worked in,
 // its registry login Secrets, the nodes, and one place to say what
 // happened (or went wrong) while something is busy.
-import type { LObject, RegistryImageInspect, RegistrySearchHit } from '../api.ts';
+import type { ClusterRegistryStatus, LObject, RegistryImageInspect, RegistrySearchHit } from '../api.ts';
 
 /** Starting points for a Containerfile. */
 export const TEMPLATES: Record<'minimal' | 'pkg' | 'daemon', string> = {
@@ -62,6 +62,8 @@ export class Studio {
   secrets: string[] = $state([]);
   /** The cluster's nodes, for those who see them. */
   nodes: LObject[] = $state([]);
+  /** Built-in cluster OCI registry status, once fetched. */
+  clusterRegistry: ClusterRegistryStatus | null = $state(null);
   // Each form's registry login: a Secret just saved is chosen in every one.
   pullSecret = $state('');
   pushSecret = $state('');

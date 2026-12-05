@@ -20,12 +20,14 @@ use legion_store::{NodeId, Store};
 /// Where metrics find the store: empty once it is shutting down, which a
 /// clone of the store itself would prevent.
 pub(crate) type Slot = Arc<RwLock<Option<Store>>>;
+pub(crate) type RegistrySlot = Arc<RwLock<Option<Arc<crate::registry::State>>>>;
 
 /// Reads a manager's metrics; cheap to clone.
 #[derive(Clone)]
 pub struct ManagerMetrics {
     pub(crate) id: NodeId,
     pub(crate) store: Slot,
+    pub(crate) registry: RegistrySlot,
     pub(crate) requests: Arc<crate::requests::Requests>,
     pub(crate) usage: Arc<crate::usage::Usage>,
 }
@@ -98,6 +100,31 @@ impl ManagerMetrics {
                 Err(e) => tracing::warn!("reading the store for metrics: {e}"),
             }
             storage(store, &self.usage, &mut m);
+        }
+        if let Some(reg) = self.registry.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let (stats, last_gc) = reg.metrics_snapshot();
+            m.gauge(
+                "legion_registry_repositories",
+                "Repositories stored in this manager's built-in OCI registry.",
+            )
+            .sample(&[], stats.repositories as f64);
+            m.gauge(
+                "legion_registry_blobs",
+                "Content-addressed blobs stored in this manager's built-in OCI registry.",
+            )
+            .sample(&[], stats.blobs as f64);
+            m.gauge(
+                "legion_registry_bytes",
+                "Total bytes stored in this manager's built-in OCI registry.",
+            )
+            .sample(&[], stats.bytes as f64);
+            if let Some(gc) = last_gc {
+                m.gauge(
+                    "legion_registry_gc_reclaimed_bytes",
+                    "Bytes reclaimed by the last built-in registry garbage collection pass.",
+                )
+                .sample(&[], gc.bytes_reclaimed as f64);
+            }
         }
         m
     }

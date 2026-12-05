@@ -28,6 +28,7 @@ pub struct Options {
     /// Where to serve Prometheus metrics, if anywhere.
     pub metrics_listen: Option<SocketAddr>,
     pub console: Option<legion_manager::Console>,
+    pub registry: Option<legion_manager::Registry>,
     /// Managers: the floating address.
     pub vip: Option<legion_manager::vip::VipConfig>,
     /// Where the ingress proxy listens, if anywhere: HTTP and HTTPS.
@@ -115,6 +116,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
         acme_allow_private_dns: opts.acme_allow_private_dns,
         audit: opts.audit,
         console: opts.console.clone(),
+        registry: opts.registry.clone(),
         witness,
         ..legion_manager::ManagerConfig::new(&opts.data_dir, &advertise)
     })
@@ -159,7 +161,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
         pki,
         node.clone(),
         opts.data_dir.clone(),
-        credentials,
+        credentials.clone(),
     ));
     tracing::info!(listen = %opts.listen, node_id = manager.id(), "serving");
 
@@ -170,6 +172,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
             &node,
             status(hostname, &advertise),
             control,
+            credentials,
             wireguard,
             stopped,
         )
@@ -353,7 +356,7 @@ async fn run_worker(opts: &Options, pki: &crate::pki::Pki, hostname: String) -> 
         .map_err(|e| anyhow::anyhow!(e))?;
     let renewal = tokio::spawn(crate::pki::renew_worker(
         crate::pki::Pki::new(&opts.data_dir),
-        credentials,
+        credentials.clone(),
         control.clone(),
     ));
     let metrics_listener = bind_metrics(opts).await?;
@@ -367,6 +370,7 @@ async fn run_worker(opts: &Options, pki: &crate::pki::Pki, hostname: String) -> 
         &node,
         status(hostname, &advertise),
         control.clone(),
+        credentials,
         WireGuardKey::File(opts.data_dir.join("wireguard.key")),
         stopped,
     )
@@ -563,6 +567,7 @@ async fn start_agent(
     node: &str,
     mut status: NodeStatus,
     control: GrpcControl,
+    credentials: Arc<legion_manager::Credentials>,
     wireguard: WireGuardKey,
     stopped: tokio::sync::watch::Receiver<bool>,
 ) -> anyhow::Result<Running> {
@@ -608,8 +613,41 @@ async fn start_agent(
         nat: opts.mesh_nat,
         relay: opts.mesh_relay,
     });
+    let cluster_registry = legion_image::ClusterRegistryHandle::default();
+    {
+        let (cert_pem, key_pem) = credentials.cert_and_key();
+        cluster_registry.set_tls(&credentials.ca_pem(), Some(&cert_pem), Some(&key_pem));
+        let mut reg_rx = control.cluster_registry();
+        let initial = reg_rx.borrow().clone();
+        if !initial.is_empty() {
+            cluster_registry.set_endpoint(&initial);
+        }
+        let handle = cluster_registry.clone();
+        let creds = credentials.clone();
+        let mut stop_rx = stopped.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = reg_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        let addr = reg_rx.borrow_and_update().clone();
+                        handle.set_endpoint(&addr);
+                        let (cert, key) = creds.cert_and_key();
+                        handle.set_tls(&creds.ca_pem(), Some(&cert), Some(&key));
+                    }
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
+                        let (cert, key) = creds.cert_and_key();
+                        handle.set_tls(&creds.ca_pem(), Some(&cert), Some(&key));
+                    }
+                    _ = stop_rx.wait_for(|s| *s) => return,
+                }
+            }
+        });
+    }
     let sys: Arc<dyn legion_sys::Sys> = Arc::new(legion_sys::Shell::new());
-    let runtime = Arc::new(jail_runtime(opts, &sys)?);
+    let runtime = Arc::new(jail_runtime(opts, &sys, Some(cluster_registry))?);
     let (task, metrics) = spawn_agent(config, runtime, sys, control, node, status, stopped);
     Ok(Running { task, metrics })
 }
@@ -619,11 +657,15 @@ fn image_store(
     data_dir: &Path,
     zfs_root: &str,
     insecure_registries: &[String],
+    cluster_registry: Option<legion_image::ClusterRegistryHandle>,
 ) -> anyhow::Result<legion_image::Store> {
-    let client = insecure_registries.iter().fold(
+    let mut client = insecure_registries.iter().fold(
         legion_image::Client::new().map_err(|e| anyhow::anyhow!(e))?,
         |c, r| c.plain_http(r),
     );
+    if let Some(handle) = cluster_registry {
+        client = client.with_cluster_registry(handle);
+    }
     legion_image::Store::open(
         sys,
         &format!("{zfs_root}/images"),
@@ -641,7 +683,7 @@ pub async fn load_image(
     zfs_root: &str,
 ) -> anyhow::Result<()> {
     // Loading reaches no registry.
-    let store = image_store(Arc::new(legion_sys::Shell::new()), data_dir, zfs_root, &[])?;
+    let store = image_store(Arc::new(legion_sys::Shell::new()), data_dir, zfs_root, &[], None)?;
     let image = store
         .load(file, name)
         .await
@@ -654,11 +696,18 @@ pub async fn load_image(
 fn jail_runtime(
     opts: &Options,
     sys: &Arc<dyn legion_sys::Sys>,
+    cluster_registry: Option<legion_image::ClusterRegistryHandle>,
 ) -> anyhow::Result<legion_jail::JailRuntime> {
     let Some(zfs) = opts.zfs_root.as_deref() else {
         bail!("the agent keeps images and containers in ZFS: pass --zfs-root");
     };
-    let mut images = image_store(sys.clone(), &opts.data_dir, zfs, &opts.insecure_registries)?;
+    let mut images = image_store(
+        sys.clone(),
+        &opts.data_dir,
+        zfs,
+        &opts.insecure_registries,
+        cluster_registry,
+    )?;
     if opts.linux {
         let note = legion_jail::enable_linux(sys.as_ref())
             .context("readying the host for Linux images")?;
@@ -686,6 +735,7 @@ fn jail_runtime(
 fn jail_runtime(
     _: &Options,
     _: &Arc<dyn legion_sys::Sys>,
+    _: Option<legion_image::ClusterRegistryHandle>,
 ) -> anyhow::Result<legion_agent::fake::FakeRuntime> {
     bail!("the agent runs tasks as jails, on FreeBSD")
 }

@@ -17,8 +17,10 @@ use serde::{Deserialize, Serialize};
 /// (`vm.cloudInit`), which an agent before would refuse or ignore. 6: a
 /// Route's spec may use weighted `backends`, canary `matches`, path
 /// rewrites (`stripPrefix`/`rewritePath`), `headers`, `cors`, or
-/// `rateLimit`, which an agent before would refuse.
-pub const SPEAKS: u32 = 6;
+/// `rateLimit`, which an agent before would refuse. 7: workloads and builds
+/// may use the built-in cluster OCI registry (`local://<ns>/<name>:<tag>`),
+/// which an agent before would not know how to reach or trust.
+pub const SPEAKS: u32 = 7;
 /// The oldest protocol this build works with.
 pub const OLDEST: u32 = 1;
 

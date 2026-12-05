@@ -56,6 +56,7 @@ pub struct Model {
     /// What changed, newest first, with when (Unix seconds).
     pub(super) log: VecDeque<(i64, String)>,
     pub(super) cluster: Option<pb::StatusResponse>,
+    pub(super) registry: Option<legion_api::registry::RegistryStatus>,
     /// Kinds the caller may not list.
     pub(super) hidden: BTreeSet<Kind>,
     /// Why it is not current, while it is not.

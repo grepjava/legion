@@ -1065,7 +1065,7 @@ fn summary(model: &Model) -> Vec<Line<'static>> {
                 (Some(_), Some(addr)) => Span::raw(format!("leader {addr}")),
                 (Some(id), None) => Span::raw(format!("leader {id}")),
             };
-            Line::from(vec![
+            let mut spans = vec![
                 Span::styled("  managers ", dim()),
                 Span::raw(c.members.len().to_string()),
                 Span::styled(" · ", dim()),
@@ -1074,7 +1074,16 @@ fn summary(model: &Model) -> Vec<Line<'static>> {
                 Span::raw(c.term.to_string()),
                 Span::styled(" · version ", dim()),
                 Span::raw(c.applied_version.to_string()),
-            ])
+            ];
+            if let Some(reg) = model.registry.as_ref().filter(|r| r.enabled) {
+                spans.push(Span::styled(" · registry ", dim()));
+                spans.push(Span::styled(reg.address.clone(), fg(OK)));
+                spans.push(Span::styled(
+                    format!(" ({} repos, {})", reg.repositories, bytes(reg.bytes)),
+                    dim(),
+                ));
+            }
+            Line::from(spans)
         }
         None => dimmed("  asking the managers…"),
     };

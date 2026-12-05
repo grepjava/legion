@@ -397,6 +397,22 @@ impl PodSpec {
         self.containers.first().and_then(|c| c.vm.as_ref())
     }
 
+    /// Whether any container image uses the built-in cluster OCI registry
+    /// (`local://<namespace>/<name>[:<tag>]`, protocol 7).
+    pub fn uses_cluster_registry(&self) -> bool {
+        self.containers()
+            .any(|c| crate::registry::is_local_ref(&c.image))
+    }
+
+    /// Namespaces referenced by `local://<namespace>/...` container images in
+    /// this pod.
+    pub fn cluster_registry_namespaces(&self) -> BTreeSet<String> {
+        self.containers()
+            .filter_map(|c| crate::registry::parse_local_ref(&c.image).ok())
+            .map(|r| r.namespace.to_owned())
+            .collect()
+    }
+
     /// Whether this pod uses persistent VM block volumes or cloud-init data
     /// (requires protocol >= 5 on the target node).
     pub fn uses_vm_volumes(&self) -> bool {
@@ -982,6 +998,10 @@ impl Container {
                 field(path, "image"),
                 "must be a non-empty image reference",
             ));
+        }
+        if crate::registry::is_local_ref(&self.image) {
+            crate::registry::parse_local_ref(&self.image)
+                .map_err(|e| Invalid::new(field(path, "image"), e))?;
         }
         if let Some(dir) = &self.working_dir {
             check_absolute(&field(path, "workingDir"), dir)?;

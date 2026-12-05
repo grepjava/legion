@@ -9,13 +9,13 @@ pub mod runtime;
 pub mod store;
 
 pub use legion_image::oci;
-pub use legion_image::{Client, Credentials, Reference, registry_of};
+pub use legion_image::{CLUSTER_REGISTRY, Client, ClusterRegistryConfig, ClusterRegistryHandle, Credentials, Reference, registry_of};
 pub use legion_jail::{log, shim, state, users};
 pub use oci::{Config, ImageConfig};
 pub use store::{Image, StorageMode, Store, chain_ids};
 
 pub mod registry {
-    pub use legion_image::{Client, Credentials, sha256};
+    pub use legion_image::{Client, ClusterRegistryConfig, ClusterRegistryHandle, Credentials, sha256};
 }
 
 /// An HTTP client builder for local/builder requests using ring.

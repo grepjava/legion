@@ -25,6 +25,7 @@ mod gateway;
 mod gitops;
 mod lead;
 pub use gateway::Console;
+pub use registry::Registry;
 mod archive;
 mod backups;
 pub mod controller;
@@ -50,6 +51,7 @@ mod oidc;
 mod prefer;
 mod quota;
 mod raft_net;
+pub mod registry;
 mod removed;
 mod replicate;
 pub mod requests;
@@ -127,6 +129,8 @@ pub struct ManagerConfig {
     pub audit: audit::Retention,
     /// Serve the web console (`--console-listen`): none by default.
     pub console: Option<gateway::Console>,
+    /// Serve the built-in cluster OCI registry (`--registry-listen`): none by default.
+    pub registry: Option<registry::Registry>,
     /// A witness (`legion join --witness`, docs/HA.md): it votes, so a
     /// quorum may count it, but never stands for leader, so the work a
     /// leader does stays with the full managers.
@@ -154,6 +158,7 @@ impl ManagerConfig {
             protocol: legion_api::protocol::Protocol::current(),
             audit: audit::Retention::default(),
             console: None,
+            registry: None,
             witness: false,
         }
     }
@@ -238,12 +243,15 @@ pub struct Manager {
     vip: Option<(std::sync::Arc<dyn legion_sys::Sys>, vip::VipConfig)>,
     /// The store as metrics read it, emptied before the store shuts down.
     metrics: metrics::Slot,
+    /// Built-in registry state for Prometheus metrics, emptied on shutdown.
+    registry_metrics: metrics::RegistrySlot,
     /// The requests it has answered, for the metrics.
     requests: std::sync::Arc<requests::Requests>,
     /// What tasks and nodes use, as their agents report it: for the API,
     /// the controllers and the metrics.
     usage: std::sync::Arc<usage::Usage>,
     console: Option<gateway::Console>,
+    registry: Option<registry::Registry>,
     /// Where it keeps what tasks and nodes used (`history::FILE`).
     data_dir: PathBuf,
 }
@@ -313,11 +321,13 @@ impl Manager {
             insecure_registries: config.insecure_registries,
             witness: config.witness,
             console: config.console,
+            registry: config.registry,
             protocol: config.protocol,
             speaking,
             heard,
             vip: config.vip,
             metrics: std::sync::Arc::new(std::sync::RwLock::new(Some(store.clone()))),
+            registry_metrics: std::sync::Arc::new(std::sync::RwLock::new(None)),
             requests: Default::default(),
             usage: Default::default(),
             data_dir: config.data_dir.clone(),
@@ -356,6 +366,7 @@ impl Manager {
         metrics::ManagerMetrics {
             id: self.id,
             store: self.metrics.clone(),
+            registry: self.registry_metrics.clone(),
             requests: self.requests.clone(),
             usage: self.usage.clone(),
         }
@@ -378,11 +389,32 @@ impl Manager {
             )
             .into());
         }
-        // Bound first: a console that cannot listen stops the start.
+        // Bound first: a console or registry that cannot listen stops the start.
         let console = match &self.console {
             Some(c) => Some((gateway::bind(c).await?, c.clone())),
             None => None,
         };
+        let registry_bound = match &self.registry {
+            Some(r) => {
+                let listener = registry::bind(r).await?;
+                let bound = listener.local_addr()?;
+                let address = registry::advertise_address(r, bound, &self.advertise);
+                let storage = registry::open_storage(r, &self.data_dir, self.store.clone())?;
+                let state = std::sync::Arc::new(registry::State::new(
+                    self.store.clone(),
+                    storage,
+                    r.clone(),
+                    address,
+                    self.name.clone(),
+                ));
+                *self.registry_metrics.write().unwrap_or_else(|e| e.into_inner()) =
+                    Some(state.clone());
+                Some((std::sync::Arc::new(listener), state))
+            }
+            None => None,
+        };
+        let registry_state = registry_bound.as_ref().map(|(_, st)| st.clone());
+        let local_registry_addr = registry_state.as_ref().map(|st| st.address.clone());
         let (closing_tx, closing) = tokio::sync::watch::channel(false);
         let usage = self.usage.clone();
         // Each loop supervised: one that panics is said, counted and
@@ -414,14 +446,24 @@ impl Manager {
             })
         });
         let resolver = self.controllers.then(|| {
-            let (store, loopback, insecure, c) = (
+            let (store, loopback, insecure, creds, local_reg, c) = (
                 self.store.clone(),
                 self.registry_loopback,
                 self.insecure_registries.clone(),
+                self.credentials.clone(),
+                local_registry_addr.clone(),
                 closing.clone(),
             );
             supervised("resolver", Some(closing.clone()), move || {
-                images::run(store.clone(), id, loopback, insecure.clone(), c.clone())
+                images::run(
+                    store.clone(),
+                    id,
+                    loopback,
+                    insecure.clone(),
+                    creds.clone(),
+                    local_reg.clone(),
+                    c.clone(),
+                )
             })
         });
         let acme = self.controllers.then(|| {
@@ -511,6 +553,7 @@ impl Manager {
             builds: Default::default(),
             registry_loopback: self.registry_loopback,
             insecure_registries: self.insecure_registries.clone().into(),
+            registry: registry_state,
             witness: self.witness,
             handing_over: Default::default(),
             elections: elections::Elections::new(self.store.raft.clone(), self.witness),
@@ -589,6 +632,24 @@ impl Manager {
             supervised("console", stop.clone(), move || {
                 gateway::run(listener.clone(), config.clone(), api.clone())
             })
+        });
+        let registry_task = registry_bound.and_then(|(listener, state)| {
+            let peer = self.credentials.clone()?;
+            let api = api.clone();
+            let authority = self.authority.clone();
+            let advertise = self.advertise.clone();
+            let vip_ip = self.vip.as_ref().map(|(_, v)| std::net::IpAddr::V4(v.addr));
+            Some(supervised("registry", stop.clone(), move || {
+                registry::run(
+                    listener.clone(),
+                    state.clone(),
+                    api.clone(),
+                    peer.clone(),
+                    authority.clone(),
+                    advertise.clone(),
+                    vip_ip,
+                )
+            }))
         });
         let rotation = {
             let api = api.clone();
@@ -748,12 +809,16 @@ impl Manager {
         if let Some(console) = console {
             ended("console", console).await;
         }
+        if let Some(registry_task) = registry_task {
+            ended("registry", registry_task).await;
+        }
         ended("rotation", rotation).await;
         ended("demotion", demotion).await;
         ended("auditing", auditing).await;
         ended("dispatching", dispatching).await;
         tracing::info!("API stopped; shutting down the store");
         *self.metrics.write().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.registry_metrics.write().unwrap_or_else(|e| e.into_inner()) = None;
         self.store.shutdown().await?;
         Ok(())
     }

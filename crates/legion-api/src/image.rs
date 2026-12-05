@@ -137,7 +137,10 @@ impl crate::admit::Spec for ImagePolicySpec {
                 "a policy names at least one pattern",
             ));
         }
-        for (i, p) in self.images.iter().enumerate() {
+        for (i, p) in self.images.iter_mut().enumerate() {
+            if let Some(rest) = p.strip_prefix(crate::registry::LOCAL_SCHEME) {
+                *p = format!("{}/{rest}", crate::registry::CLUSTER_REGISTRY);
+            }
             pattern_valid(p).map_err(|e| Invalid::new(index("", "images", i), e))?;
         }
         if self.keys.is_empty() {
@@ -171,7 +174,7 @@ impl crate::admit::Spec for ImagePolicySpec {
 fn pattern_valid(pattern: &str) -> Result<(), String> {
     let mut segments = pattern.split('/');
     let host = segments.next().unwrap_or_default();
-    if !(host.contains(['.', ':']) || host == "localhost") {
+    if !(host.contains(['.', ':']) || host == "localhost" || host == crate::registry::CLUSTER_REGISTRY) {
         return Err(format!(
             "{pattern:?} does not start with a registry (a host such as ghcr.io or registry.lab:5000)"
         ));

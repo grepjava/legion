@@ -372,7 +372,22 @@ export const api = {
     // A node's cached copy instead of the registry.
     if (node) params.set('node', node);
     return call<RegistryImageInspect>('GET', `/api/registry/inspect?${params}`);
-  }
+  },
+  /** Built-in cluster OCI registry status and repositories (`legion registry status/list`). */
+  clusterRegistry: (namespace = '') =>
+    call<{ status: ClusterRegistryStatus; repos: ClusterRegistryRepo[] }>(
+      'GET',
+      `/api/registry${namespace ? `?namespace=${encodeURIComponent(namespace)}` : ''}`
+    ),
+  /** Deletes a tag or digest from the built-in cluster registry (`legion registry delete`). */
+  clusterRegistryDelete: (repository: string, reference: string) =>
+    call<object>('POST', '/api/registry/delete', { repository, reference }),
+  /** Runs mark-and-sweep GC on the built-in cluster registry (`legion registry gc`). */
+  clusterRegistryGc: (body: { dry_run?: boolean; grace_secs?: number; force_grace?: boolean } = {}) =>
+    call<ClusterRegistryGcReport>('POST', '/api/registry/gc', body),
+  /** Mints a short-lived registry login token (`legion registry token`). */
+  clusterRegistryToken: (body: { namespace?: string; push?: boolean; ttl_secs?: number } = {}) =>
+    call<ClusterRegistryToken>('POST', '/api/registry/token', body)
 };
 
 /** Downloads, which the browser saves as files. */
@@ -457,6 +472,57 @@ export interface CachedNodeImage {
   used_by: string[];
   /** A VM image (`legion.vm.image`), not a jail's. */
   vm?: boolean;
+}
+
+
+export interface ClusterRegistryEndpoint {
+  nodeId: number;
+  nodeName: string;
+  address: string;
+  backend: string;
+  updatedMs: number;
+}
+
+export interface ClusterRegistryGcReport {
+  dryRun: boolean;
+  ranAtMs: number;
+  manifestsRemoved: number;
+  blobsRemoved: number;
+  uploadsRemoved: number;
+  bytesReclaimed: number;
+}
+
+export interface ClusterRegistryStatus {
+  enabled: boolean;
+  address: string;
+  backend: string;
+  endpoints: ClusterRegistryEndpoint[];
+  repositories: number;
+  blobs: number;
+  bytes: number;
+  lastGc?: ClusterRegistryGcReport | null;
+}
+
+export interface ClusterRegistryTag {
+  tag: string;
+  digest: string;
+  mediaType: string;
+  size: number;
+  updatedMs: number;
+}
+
+export interface ClusterRegistryRepo {
+  name: string;
+  namespace: string;
+  tags: ClusterRegistryTag[];
+  untaggedManifests: number;
+}
+
+export interface ClusterRegistryToken {
+  token: string;
+  address: string;
+  expiresAtMs: number;
+  scopes: string[];
 }
 
 export interface RegistrySearchHit {

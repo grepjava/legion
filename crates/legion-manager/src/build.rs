@@ -202,19 +202,29 @@ async fn pass(
         .list(Kind::Node, None)
         .map_err(|e| e.to_string())?
         .objects;
-    let mut builders: Vec<String> = nodes
+    const CLUSTER_REGISTRY_PROTO: u32 = 7;
+    let mut builders: Vec<(String, u32)> = nodes
         .iter()
         .filter(|n| n.metadata.labels.get(BUILDER_LABEL).map(String::as_str) == Some("true"))
-        .filter(|n| {
+        .filter_map(|n| {
             let spec: NodeSpec = legion_api::parse(&n.spec).unwrap_or_default();
             let status: NodeStatus = serde_json::from_value(n.status.clone()).unwrap_or_default();
-            status.state == NodeState::Ready
+            if status.state == NodeState::Ready
                 && spec.availability != Availability::Drain
                 && status.host_blocked(&spec).is_none()
+            {
+                let speaks = legion_api::protocol::Protocol::said(
+                    status.protocol.speaks,
+                    status.protocol.oldest,
+                )
+                .speaks;
+                Some((n.metadata.name.clone(), speaks))
+            } else {
+                None
+            }
         })
-        .map(|n| n.metadata.name.clone())
         .collect();
-    builders.sort();
+    builders.sort_by(|a, b| a.0.cmp(&b.0));
     let any_builder = nodes
         .iter()
         .any(|n| n.metadata.labels.get(BUILDER_LABEL).map(String::as_str) == Some("true"));
@@ -233,18 +243,6 @@ async fn pass(
                 .await?;
             }
             BuildPhase::Pending => {
-                let busy: Vec<String> = running.lock().unwrap().values().cloned().collect();
-                let Some(node) = builders.iter().find(|n| !busy.contains(n)).cloned() else {
-                    let why = if any_builder {
-                        "waiting for a builder node: every one is busy, or not ready"
-                    } else {
-                        "waiting for a builder node: none is labelled legion.builder=true"
-                    };
-                    if status.message != why {
-                        set_status(api, &key, |s| s.message = why.to_owned()).await?;
-                    }
-                    continue;
-                };
                 let spec: BuildSpec = match legion_api::parse(&b.spec) {
                     Ok(s) => s,
                     Err(e) => {
@@ -255,7 +253,31 @@ async fn pass(
                         continue;
                     }
                 };
-                let opts = match options(api, &key, &spec, plain_http) {
+                let needs_cluster_registry = legion_api::registry::is_local_ref(&spec.image);
+                let busy: Vec<String> = running.lock().unwrap().values().cloned().collect();
+                let Some(node) = builders
+                    .iter()
+                    .find(|(n, speaks)| {
+                        !busy.contains(n)
+                            && (!needs_cluster_registry || *speaks >= CLUSTER_REGISTRY_PROTO)
+                    })
+                    .map(|(n, _)| n.clone())
+                else {
+                    let why = if !any_builder {
+                        "waiting for a builder node: none is labelled legion.builder=true"
+                    } else if needs_cluster_registry
+                        && builders.iter().all(|(_, s)| *s < CLUSTER_REGISTRY_PROTO)
+                    {
+                        "waiting for a builder node speaking protocol 7 for local:// registry pushes"
+                    } else {
+                        "waiting for a builder node: every one is busy, or not ready"
+                    };
+                    if status.message != why {
+                        set_status(api, &key, |s| s.message = why.to_owned()).await?;
+                    }
+                    continue;
+                };
+                let opts = match options(api, &key, &spec, plain_http).await {
                     Ok(o) => o,
                     Err(why) => {
                         set_status(api, &key, |s| finish(s, BuildPhase::Failed, &why)).await?;
@@ -334,7 +356,7 @@ fn finish(s: &mut BuildStatus, phase: BuildPhase, why: &str) {
 }
 
 /// What the node is asked: the source, the image, the login.
-fn options(
+async fn options(
     api: &ApiService,
     key: &ObjectKey,
     spec: &BuildSpec,
@@ -353,7 +375,37 @@ fn options(
         data.bytes()
             .map_err(|e| format!("Secret {name}: {}", e.message))
     };
-    let auth = secret(&spec.push_secret)?;
+    let mut auth = secret(&spec.push_secret)?;
+    let mut registry_address = String::new();
+    let mut ca_pem = String::new();
+    if legion_api::registry::is_local_ref(&spec.image) {
+        let parsed = legion_api::registry::parse_local_ref(&spec.image)?;
+        let addr = crate::registry::canonical_address(&api.store)
+            .or_else(|| api.registry.as_ref().map(|r| r.address.clone()))
+            .ok_or_else(|| {
+                "the built-in cluster registry is not enabled (start a manager with --registry-listen)"
+                    .to_owned()
+            })?;
+        registry_address = addr.clone();
+        ca_pem = api
+            .peer_tls
+            .as_ref()
+            .map(|c| c.ca_pem())
+            .unwrap_or_default();
+        if auth.is_empty() {
+            let token_key = crate::registry::auth::ensure_token_key(api).await?;
+            let sub = format!("build:{}/{}", key.namespace, key.name);
+            let scope = format!("{}:push", parsed.namespace);
+            let (tok, _) = crate::registry::auth::mint_token(
+                &token_key,
+                &sub,
+                "build",
+                vec![scope],
+                crate::registry::auth::BUILD_TOKEN_TTL,
+            )?;
+            auth = crate::registry::auth::docker_config_for_token(&addr, &tok);
+        }
+    }
     let sign_key = secret(&spec.signing_key_secret)?;
     if !sign_key.is_empty() {
         let pem = String::from_utf8_lossy(&sign_key);
@@ -377,6 +429,8 @@ fn options(
         auth,
         plain_http: plain_http.to_vec(),
         sign_key,
+        registry_address,
+        ca_pem: ca_pem.into_bytes(),
     })
 }
 

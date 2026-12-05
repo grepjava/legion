@@ -294,6 +294,10 @@ fn router(gateway: Gateway) -> axum::Router {
         .route("/api/images", get(node_images_list).post(node_images_op))
         .route("/api/image-export", get(image_export))
         .route("/api/image-load", post(image_load))
+        .route("/api/registry", get(cluster_registry_get))
+        .route("/api/registry/delete", post(cluster_registry_delete))
+        .route("/api/registry/gc", post(cluster_registry_gc))
+        .route("/api/registry/token", post(cluster_registry_token))
         .route("/api/registry/search", get(registry_search))
         .route("/api/registry/inspect", get(registry_inspect))
         .route("/api/images/scan", get(image_scan))
@@ -4004,6 +4008,153 @@ async fn registry_inspect(
             })).collect::<Vec<_>>(),
             "predicate_json": a.predicate_json,
         })).collect::<Vec<_>>(),
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct ClusterRegistryQuery {
+    namespace: Option<String>,
+}
+
+/// Built-in cluster OCI registry status and readable repositories
+/// (`legion registry status` + `legion registry ls`).
+async fn cluster_registry_get(
+    State(g): State<Gateway>,
+    headers: HeaderMap,
+    Query(q): Query<ClusterRegistryQuery>,
+) -> Result<Response, Refused> {
+    let (_, channel) = g.user(&headers).await?;
+    let mut client = ClusterClient::new(channel);
+    let st_resp = client
+        .registry_status(pb::RegistryStatusRequest {})
+        .await?
+        .into_inner();
+    let status: legion_api::registry::RegistryStatus =
+        serde_json::from_slice(&st_resp.status_json).unwrap_or_default();
+    let repos: Vec<legion_api::registry::RegistryRepo> = if status.enabled {
+        match client
+            .registry_list(pb::RegistryListRequest {
+                namespace: q.namespace.unwrap_or_default(),
+            })
+            .await
+        {
+            Ok(r) => serde_json::from_slice(&r.into_inner().repos_json).unwrap_or_default(),
+            Err(e)
+                if e.code() == tonic::Code::PermissionDenied
+                    || e.code() == tonic::Code::FailedPrecondition =>
+            {
+                Vec::new()
+            }
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        Vec::new()
+    };
+    Ok(Json(serde_json::json!({
+        "status": status,
+        "repos": repos,
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct ClusterRegistryDeleteBody {
+    repository: String,
+    reference: String,
+}
+
+/// Deletes a tag or digest from the built-in cluster OCI registry
+/// (`legion registry delete`).
+async fn cluster_registry_delete(
+    State(g): State<Gateway>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(body): Json<ClusterRegistryDeleteBody>,
+) -> Result<Response, Refused> {
+    let channel = g.writer(&headers, &uri, None).await?;
+    ClusterClient::new(channel)
+        .registry_delete(pb::RegistryDeleteRequest {
+            repository: body.repository,
+            reference: body.reference,
+        })
+        .await?;
+    Ok(Json(serde_json::json!({ "ok": true })).into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct ClusterRegistryGcBody {
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    grace_secs: u64,
+    #[serde(default)]
+    force_grace: bool,
+}
+
+/// Runs mark-and-sweep GC on the built-in cluster OCI registry
+/// (`legion registry gc`).
+async fn cluster_registry_gc(
+    State(g): State<Gateway>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(body): Json<ClusterRegistryGcBody>,
+) -> Result<Response, Refused> {
+    let channel = g.writer(&headers, &uri, None).await?;
+    let r = ClusterClient::new(channel)
+        .registry_gc(pb::RegistryGcRequest {
+            dry_run: body.dry_run,
+            grace_secs: body.grace_secs,
+            force_grace: body.force_grace,
+        })
+        .await?
+        .into_inner();
+    let report: legion_api::registry::RegistryGcReport =
+        serde_json::from_slice(&r.report_json).unwrap_or_default();
+    Ok(Json(report).into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct ClusterRegistryTokenBody {
+    #[serde(default)]
+    namespace: String,
+    #[serde(default)]
+    push: bool,
+    #[serde(default)]
+    ttl_secs: u64,
+}
+
+/// Mints a short-lived registry login token (`legion registry token`).
+async fn cluster_registry_token(
+    State(g): State<Gateway>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(body): Json<ClusterRegistryTokenBody>,
+) -> Result<Response, Refused> {
+    let channel = g.writer(&headers, &uri, None).await?;
+    let scope_desc = if body.namespace.is_empty() {
+        vec!["*".to_owned()]
+    } else {
+        vec![format!(
+            "{}:{}",
+            body.namespace,
+            if body.push { "push" } else { "pull" }
+        )]
+    };
+    let r = ClusterClient::new(channel)
+        .registry_token(pb::RegistryTokenRequest {
+            namespace: body.namespace,
+            push: body.push,
+            ttl_secs: body.ttl_secs,
+        })
+        .await?
+        .into_inner();
+    Ok(Json(serde_json::json!({
+        "token": r.token,
+        "username": r.username,
+        "address": r.address,
+        "expiresAtMs": r.expires_ms,
+        "scopes": scope_desc,
     }))
     .into_response())
 }

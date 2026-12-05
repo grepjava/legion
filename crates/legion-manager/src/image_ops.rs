@@ -561,6 +561,12 @@ fn registry_client(
     reference: &Reference,
 ) -> Result<legion_image::Client, Status> {
     let mut client = legion_image::Client::new().map_err(internal)?;
+    if reference.is_cluster_registry() {
+        let cluster = legion_image::ClusterRegistryHandle::default();
+        let local_addr = api.registry.as_ref().map(|r| r.address.as_str());
+        crate::registry::refresh_handle(&cluster, &api.store, api.peer_tls.as_deref(), local_addr);
+        return Ok(client.with_cluster_registry(cluster));
+    }
     for r in api.insecure_registries.iter() {
         client = client.plain_http(r);
     }

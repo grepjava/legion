@@ -1424,6 +1424,7 @@ mod tests {
             builds: Default::default(),
             registry_loopback: false,
             insecure_registries: Default::default(),
+            registry: None,
             witness: false,
             handing_over: Default::default(),
             elections: crate::elections::Elections::new(raft, false),

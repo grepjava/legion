@@ -10,6 +10,7 @@ mod doctor;
 mod local;
 mod metrics;
 mod pki;
+mod registry;
 mod resolver;
 mod session;
 mod top;
@@ -136,6 +137,37 @@ enum Command {
         /// The key of --console-cert (PEM).
         #[arg(long, requires = "console_cert")]
         console_key: Option<PathBuf>,
+        /// Managers: serve the built-in cluster OCI registry here over HTTPS,
+        /// e.g. `0.0.0.0:5000` (DESIGN.md §6.10).
+        #[arg(long)]
+        registry_listen: Option<SocketAddr>,
+        /// Managers: `host:port` advertised to nodes and clients for the
+        /// built-in cluster registry (defaults to --registry-listen or manager
+        /// advertise host).
+        #[arg(long)]
+        registry_advertise: Option<String>,
+        /// Managers: local/ZFS directory root for built-in registry blobs and
+        /// manifests (default: `<data-dir>/registry`).
+        #[arg(long)]
+        registry_dir: Option<PathBuf>,
+        /// Managers: cluster `BackupTarget` name for stateless S3 HA storage of
+        /// the built-in registry instead of local disk.
+        #[arg(long)]
+        registry_s3_target: Option<String>,
+        /// Managers: S3 key prefix inside the `BackupTarget` bucket.
+        #[arg(long, default_value = "registry/")]
+        registry_s3_prefix: String,
+        /// Optional server TLS certificate (PEM) for the built-in registry;
+        /// minted and refreshed from the cluster CA when omitted.
+        #[arg(long, requires = "registry_key")]
+        registry_cert: Option<PathBuf>,
+        /// The key of --registry-cert (PEM).
+        #[arg(long, requires = "registry_cert")]
+        registry_key: Option<PathBuf>,
+        /// Managers: periodic garbage collection interval for the built-in
+        /// registry (e.g. `24h`; `0s` disables automatic GC).
+        #[arg(long, default_value = "24h")]
+        registry_gc_interval: legion_api::quantity::Duration,
         /// Managers: a floating address for the API, held by one manager at
         /// a time (the leader when it can) with CARP on --vip-interface.
         /// Every manager on the link sets the same address, vhid and
@@ -286,6 +318,11 @@ enum Command {
     ///   clientSecret: ...
     ///   consoleUrl: https://console.example:7480   # allow <it>/api/oidc/callback
     ///   usernameClaim: email      # the user is oidc:<it>; groupsClaim: groups
+    /// Inspect, manage, garbage-collect, and authenticate to the built-in cluster OCI registry.
+    Registry {
+        #[command(subcommand)]
+        command: registry::RegistryCommand,
+    },
     Console {
         #[arg(value_parser = ["login", "settings", "configure", "oidc"])]
         action: String,
@@ -1480,6 +1517,14 @@ async fn run(args: Args) -> anyhow::Result<()> {
             console_listen,
             console_cert,
             console_key,
+            registry_listen,
+            registry_advertise,
+            registry_dir,
+            registry_s3_target,
+            registry_s3_prefix,
+            registry_cert,
+            registry_key,
+            registry_gc_interval,
             vip,
             vip_interface,
             vip_vhid,
@@ -1529,8 +1574,22 @@ async fn run(args: Args) -> anyhow::Result<()> {
                 }),
                 None => None,
             };
+            let registry = match registry_listen {
+                Some(listen) => Some(legion_manager::Registry {
+                    listen,
+                    advertise: registry_advertise,
+                    dir: registry_dir,
+                    s3_target: registry_s3_target,
+                    s3_prefix: registry_s3_prefix,
+                    cert_pem: registry_cert.as_ref().map(read).transpose()?,
+                    key_pem: registry_key.as_ref().map(read).transpose()?,
+                    gc_interval: registry_gc_interval.as_std(),
+                }),
+                None => None,
+            };
             Box::pin(daemon::run(daemon::Options {
                 console,
+                registry,
                 data_dir,
                 run_dir,
                 listen,

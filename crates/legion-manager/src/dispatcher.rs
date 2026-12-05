@@ -438,8 +438,12 @@ impl DispatcherService {
                 Some(cidr) => Some(cidr),
                 None => Some(self.reserve_subnet(name).await?.to_string()),
             };
+            let registry_address = crate::registry::canonical_address(self.store())
+                .or_else(|| self.api.registry.as_ref().map(|r| r.address.clone()))
+                .unwrap_or_default();
             let response = RegisterResponse {
                 pod_cidr: status.pod_cidr.clone().unwrap_or_default(),
+                registry_address,
                 ..Default::default()
             };
             let status = serde_json::to_value(&status).map_err(internal)?;
@@ -1624,6 +1628,9 @@ impl Dispatcher for DispatcherService {
             .flatten()
             .and_then(|n| n.spec["scrubEveryDays"].as_u64())
             .unwrap_or(0) as u32;
+        let registry_address = crate::registry::canonical_address(self.store())
+            .or_else(|| self.api.registry.as_ref().map(|r| r.address.clone()))
+            .unwrap_or_default();
         Ok(Response::new(HeartbeatResponse {
             period_ms: self.period.as_millis() as u32,
             down_after_heartbeats: legion_api::node::DOWN_AFTER_HEARTBEATS,
@@ -1632,6 +1639,7 @@ impl Dispatcher for DispatcherService {
             issuer,
             role,
             scrub_every_days,
+            registry_address,
         }))
     }
 

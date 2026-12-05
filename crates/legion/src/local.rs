@@ -67,6 +67,14 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "HOST[:PORT]")]
     pub plain_http: Vec<String>,
 
+    /// Trust this PEM CA certificate (in addition to system roots) when talking to registries
+    #[arg(long, env = "LEGION_CA_CERT", global = true, value_name = "PATH")]
+    pub ca_cert: Option<PathBuf>,
+
+    /// Built-in Legion cluster registry endpoint (`host:port`) for `local://` image references
+    #[arg(long, env = "LEGION_CLUSTER_REGISTRY", global = true, value_name = "HOST[:PORT]")]
+    pub cluster_registry: Option<String>,
+
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -937,6 +945,42 @@ fn open_context(cli: &Cli, linux: bool) -> Result<(Arc<dyn Sys>, Arc<Store>, Jai
     })
 }
 
+fn build_registry_client(cli: &Cli) -> Result<Client> {
+    let mut client = Client::new()?;
+    for host in &cli.plain_http {
+        client = client.plain_http(host);
+    }
+    let ca_pem = match &cli.ca_cert {
+        Some(path) => Some(
+            std::fs::read_to_string(path)
+                .with_context(|| format!("reading CA certificate {}", path.display()))?,
+        ),
+        None => None,
+    };
+    if let Some(pem) = &ca_pem {
+        client = client
+            .with_ca_pem(pem)
+            .map_err(|e| anyhow::anyhow!("loading --ca-cert: {e}"))?;
+    }
+    if let Some(endpoint) = &cli.cluster_registry {
+        let handle = legion_build::ClusterRegistryHandle::new(
+            legion_build::ClusterRegistryConfig {
+                endpoint: endpoint
+                    .trim()
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .trim_end_matches('/')
+                    .to_owned(),
+                ca_pem: ca_pem.unwrap_or_default(),
+                cert_pem: None,
+                key_pem: None,
+            },
+        );
+        client = client.with_cluster_registry(handle);
+    }
+    Ok(client)
+}
+
 fn open_state(cli: &Cli, linux: bool) -> Result<(Arc<dyn Sys>, Arc<Store>, JailRuntime)> {
     let sys: Arc<dyn Sys> = Arc::new(Shell::new());
     let state_dir = cli.state_dir.clone().unwrap_or_else(default_state_dir);
@@ -945,10 +989,7 @@ fn open_state(cli: &Cli, linux: bool) -> Result<(Arc<dyn Sys>, Arc<Store>, JailR
     let images_zfs = zfs_root.as_ref().map(|r| format!("{r}/images"));
     let jails_zfs = zfs_root.as_ref().map(|r| format!("{r}/jails"));
 
-    let mut client = Client::new()?;
-    for host in &cli.plain_http {
-        client = client.plain_http(host);
-    }
+    let client = build_registry_client(cli)?;
 
     let images_dir = state_dir.join("images");
     let store = Arc::new(
@@ -1215,6 +1256,14 @@ pub struct BuildCli {
     #[arg(long, global = true, value_name = "HOST[:PORT]")]
     pub plain_http: Vec<String>,
 
+    /// Extra CA certificate PEM file to trust for registry HTTPS
+    #[arg(long, global = true, value_name = "FILE")]
+    pub ca_cert: Option<PathBuf>,
+
+    /// Built-in cluster registry endpoint (`host:port`) for `local://` references
+    #[arg(long, global = true, value_name = "HOST:PORT")]
+    pub cluster_registry: Option<String>,
+
     #[command(flatten)]
     pub build: BuildArgs,
 }
@@ -1226,6 +1275,8 @@ pub async fn run_build(args: BuildCli) -> Result<()> {
         no_zfs: args.no_zfs,
         pod_subnet: args.pod_subnet,
         plain_http: args.plain_http,
+        ca_cert: args.ca_cert,
+        cluster_registry: args.cluster_registry,
         command: Commands::Images,
     };
     if args.kind.is_some() && jail_flags_given(&args.build) {
@@ -2036,7 +2087,7 @@ pub async fn run_cli(cli: &Cli) -> Result<()> {
                 .plain_http
                 .iter()
                 .any(|h| *h == *registry || *h == legion_build::registry_of(registry));
-            let mut client = Client::new()?;
+            let mut client = build_registry_client(cli)?;
             if plain {
                 client = client.plain_http(&legion_build::registry_of(registry));
             }

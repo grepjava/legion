@@ -94,7 +94,7 @@ spec:
     service: web
 ```
 
-`pushSecret` names a Secret holding the registry login as a Docker config. `signingKeySecret` names a Secret holding a P-256 private key: the image is then pushed signed, with SLSA provenance and an SPDX SBOM attested, as an [image policy](/docs/config/image-policies) can require. `rollout.container` names the container to change when the pod has more than one.
+`pushSecret` names a Secret holding the registry login as a Docker config. When `spec.image` targets the built-in cluster registry (`local://<namespace>/<name>:<tag>`), omit `pushSecret`: the manager mints a scoped short-lived token automatically. `signingKeySecret` names a Secret holding a P-256 private key: the image is then pushed signed, with SLSA provenance and an SPDX SBOM attested, as an [image policy](/docs/config/image-policies) can require. `rollout.container` names the container to change when the pod has more than one.
 
 ### How to delete a Build
 

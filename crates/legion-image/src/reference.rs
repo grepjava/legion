@@ -6,6 +6,8 @@ use std::fmt;
 use crate::Error;
 
 const DOCKER_HUB: &str = "docker.io";
+/// Registry sentinel for Legion's built-in cluster OCI registry (`local://...`).
+pub const CLUSTER_REGISTRY: &str = legion_api::registry::CLUSTER_REGISTRY;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reference {
@@ -18,6 +20,19 @@ pub struct Reference {
 impl Reference {
     pub fn parse(s: &str) -> Result<Reference, Error> {
         let bad = |why: &str| Error::Reference(format!("{s:?}: {why}"));
+        if legion_api::registry::is_local_ref(s) {
+            let parsed = legion_api::registry::parse_local_ref(s).map_err(Error::Reference)?;
+            let tag = match (parsed.tag, parsed.digest) {
+                (None, None) => Some("latest".to_owned()),
+                (t, _) => t.map(str::to_owned),
+            };
+            return Ok(Reference {
+                registry: CLUSTER_REGISTRY.to_owned(),
+                repository: parsed.repository.to_owned(),
+                tag,
+                digest: parsed.digest.map(|d| d.to_ascii_lowercase()),
+            });
+        }
         let (name, digest) = match s.split_once('@') {
             Some((n, d)) => {
                 let hex = d
@@ -117,10 +132,27 @@ impl Reference {
         self.registry == "localhost"
     }
 
+    /// `local://<namespace>/<name>[:<tag>]` names images served by Legion's
+    /// built-in cluster OCI registry (DESIGN.md §6.10).
+    pub fn is_cluster_registry(&self) -> bool {
+        self.registry == CLUSTER_REGISTRY
+    }
+
+    /// For a `local://<namespace>/<name>` reference, returns `<namespace>`.
+    pub fn cluster_namespace(&self) -> Option<&str> {
+        self.is_cluster_registry()
+            .then(|| self.repository.split_once('/').map(|(ns, _)| ns))
+            .flatten()
+    }
+
     /// Parses a name for an image built or loaded here: without a registry
     /// (`app:1`, `me/app`) it is a `localhost/` name, as Podman's are;
-    /// with one (`ghcr.io/me/app:1`, `localhost/app`) it is taken as is.
+    /// with one (`ghcr.io/me/app:1`, `localhost/app`, `local://ns/app:1`) it
+    /// is taken as is.
     pub fn parse_local_tag(s: &str) -> Result<Reference, Error> {
+        if legion_api::registry::is_local_ref(s) {
+            return Self::parse(s);
+        }
         let slash = s.rfind('/').map_or(0, |i| i + 1);
         let before_tag = match s[slash..].rfind(':') {
             Some(i) => &s[..slash + i],
@@ -174,6 +206,9 @@ fn is_host(s: &str) -> bool {
 /// names it: `https://index.docker.io/v1/` is `docker.io`,
 /// `https://ghcr.io` is `ghcr.io`.
 pub fn registry_of(key: &str) -> String {
+    if key == CLUSTER_REGISTRY || legion_api::registry::is_local_ref(key) {
+        return CLUSTER_REGISTRY.to_owned();
+    }
     let key = key
         .strip_prefix("https://")
         .or_else(|| key.strip_prefix("http://"))
@@ -189,7 +224,11 @@ pub fn registry_of(key: &str) -> String {
 
 impl fmt::Display for Reference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.registry, self.repository)?;
+        if self.is_cluster_registry() {
+            write!(f, "{}{}", legion_api::registry::LOCAL_SCHEME, self.repository)?;
+        } else {
+            write!(f, "{}/{}", self.registry, self.repository)?;
+        }
         if let Some(t) = &self.tag {
             write!(f, ":{t}")?;
         }
@@ -248,6 +287,15 @@ mod tests {
         assert_eq!(local("myapp"), "localhost/myapp:latest");
         assert_eq!(local("myapp:1.0"), "localhost/myapp:1.0");
         assert_eq!(local("me/app"), "localhost/me/app:latest");
+        assert_eq!(local("local://default/app:1"), "local://default/app:1");
+        let cr = Reference::parse("local://default/app:1").unwrap();
+        assert!(cr.is_cluster_registry());
+        assert!(!cr.is_local());
+        assert_eq!(cr.cluster_namespace(), Some("default"));
+        assert_eq!(cr.to_string(), "local://default/app:1");
+        let d = format!("sha256:{}", "b".repeat(64));
+        assert_eq!(cr.by_digest(&d).to_string(), format!("local://default/app@{d}"));
+        assert_eq!(Reference::parse(&cr.by_digest(&d).to_string()).unwrap(), cr.by_digest(&d));
         assert_eq!(local("localhost/app:2"), "localhost/app:2");
         assert_eq!(local("ghcr.io/me/app:v1"), "ghcr.io/me/app:v1");
         assert_eq!(local("registry:5000/app"), "registry:5000/app:latest");

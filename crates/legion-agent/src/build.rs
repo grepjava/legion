@@ -246,6 +246,19 @@ async fn build(
     for p in &opts.plain_http {
         common.extend(["--plain-http".to_owned(), p.clone()]);
     }
+    if !opts.ca_pem.is_empty() {
+        let ca = dir.join("ca.pem");
+        write_private(&ca, &opts.ca_pem)
+            .await
+            .map_err(|e| io("the cluster CA", e))?;
+        common.extend(["--ca-cert".to_owned(), ca.display().to_string()]);
+    }
+    if !opts.registry_address.is_empty() {
+        common.extend([
+            "--cluster-registry".to_owned(),
+            opts.registry_address.clone(),
+        ]);
+    }
     let with = |more: &[&str]| -> Vec<String> {
         let mut a = common.clone();
         a.extend(more.iter().map(|s| s.to_string()));

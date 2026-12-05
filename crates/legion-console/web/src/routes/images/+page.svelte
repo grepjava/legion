@@ -18,6 +18,7 @@
   import { t } from '#lib/i18n.svelte.ts';
   import { cannotWrite, namespaces, session } from '#lib/session.svelte.ts';
   import BuildImage from '#lib/images/BuildImage.svelte';
+  import ClusterRegistry from '#lib/images/ClusterRegistry.svelte';
   import ImageDetailsDialog from '#lib/images/ImageDetailsDialog.svelte';
   import ImageScanDialog from '#lib/images/ImageScanDialog.svelte';
   import NodeImages from '#lib/images/NodeImages.svelte';
@@ -26,8 +27,8 @@
   import SearchImages from '#lib/images/SearchImages.svelte';
   import { fromPackages, Studio } from '#lib/images/studio.svelte.ts';
 
-  type TabId = 'nodes' | 'search' | 'package';
-  const TABS: TabId[] = ['nodes', 'search', 'package'];
+  type TabId = 'nodes' | 'registry' | 'search' | 'package';
+  const TABS: TabId[] = ['nodes', 'registry', 'search', 'package'];
   // The tab the address names, else the one for the user; the tab open is
   // kept in the address, so a reload or a link keeps it. Cluster Node
   // Images is only for those who see the whole cluster.
@@ -66,10 +67,18 @@
       .catch(() => (studio.secrets = []));
   });
 
+  $effect(() => {
+    api
+      .clusterRegistry()
+      .then((r) => (studio.clusterRegistry = r.status))
+      .catch(() => {});
+  });
+
   const tabs = $derived([
     ...(session.me?.all ? [{ id: 'nodes' as TabId, label: t('Cluster Node Images') }] : []),
+    { id: 'registry' as TabId, label: t('Cluster Registry') },
     { id: 'search' as TabId, label: t('Search & OCI Inspector') },
-    { id: 'package' as TabId, label: t('Package & Push to GHCR') }
+    { id: 'package' as TabId, label: t('Package & Push') }
   ]);
 
   let details: ImageDetailsDialog | undefined = $state();
@@ -112,6 +121,8 @@
       onscan={(img) => scan?.show(img)}
       onpush={(img) => push?.show(img)}
     />
+  {:else if tab === 'registry'}
+    <ClusterRegistry {studio} />
   {:else if tab === 'search'}
     <SearchImages {studio} onbuild={buildFromPackages} />
   {:else}

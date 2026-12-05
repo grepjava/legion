@@ -169,7 +169,7 @@ impl Spec for BuildSpec {
         if !pushable(&self.image) {
             return Err(Invalid::new(
                 "image",
-                "must name a registry, a repository and a tag: registry.example/team/app:2",
+                "must name a registry, a repository and a tag: registry.example/team/app:2 or local://<namespace>/app:1",
             ));
         }
         if let Some(s) = &self.signing_key_secret {
@@ -188,14 +188,19 @@ impl Spec for BuildSpec {
     }
 }
 
-/// `registry/repository:tag`: a registry host (with a dot, a port or
-/// `localhost`), a repository and a tag, no digest.
+/// `registry/repository:tag` or `local://<namespace>/<name>:<tag>`: a
+/// registry host (with a dot, a port or `localhost`, or the built-in cluster
+/// registry `local://`), a repository and a tag, no digest.
 pub fn pushable(image: &str) -> bool {
     if image.is_empty() || image.len() > 512 || image.contains(char::is_whitespace) {
         return false;
     }
     if image.contains('@') {
         return false;
+    }
+    if crate::registry::is_local_ref(image) {
+        return crate::registry::parse_local_ref(image)
+            .is_ok_and(|r| r.tag.is_some() && r.digest.is_none());
     }
     let Some((registry, rest)) = image.split_once('/') else {
         return false;
@@ -282,6 +287,9 @@ mod tests {
             assert_eq!(admit(yaml).unwrap_err().path, path, "{yaml}");
         }
         assert!(pushable("r.example:5000/a/b:1"));
+        assert!(pushable("local://default/app:1"));
+        assert!(!pushable("local://default/app"));
+        assert!(!pushable("local://default:1"));
         assert!(!pushable("r.example/a:1/b"));
     }
 

@@ -166,6 +166,44 @@ impl Ca {
         })
     }
 
+    /// A server certificate for `id`, valid for `lifetime`, carrying the given
+    /// DNS and IP Subject Alternative Names in addition to [`SERVER_NAME`].
+    /// Used by manager-hosted HTTPS services such as the built-in OCI registry
+    /// so both internal nodes and external OCI tools can verify TLS against
+    /// the cluster CA by host or IP address.
+    pub fn issue_server(
+        &self,
+        id: &Identity,
+        dns_names: &[String],
+        ips: &[std::net::IpAddr],
+        lifetime: Duration,
+    ) -> Result<Issued> {
+        let key = KeyPair::generate()?;
+        let mut params = leaf_params(id, lifetime)?;
+        let mut seen_dns = std::collections::BTreeSet::new();
+        seen_dns.insert(SERVER_NAME.to_owned());
+        for name in dns_names {
+            let lower = name.trim().to_ascii_lowercase();
+            if lower.is_empty() || !seen_dns.insert(lower.clone()) {
+                continue;
+            }
+            if let Ok(san) = lower.try_into() {
+                params.subject_alt_names.push(SanType::DnsName(san));
+            }
+        }
+        let mut seen_ip = std::collections::BTreeSet::new();
+        for ip in ips {
+            if seen_ip.insert(*ip) {
+                params.subject_alt_names.push(SanType::IpAddress(*ip));
+            }
+        }
+        let cert = params.signed_by(&key, &self.issuer)?;
+        Ok(Issued {
+            cert_pem: lf(cert.pem()),
+            key_pem: lf(key.serialize_pem()),
+        })
+    }
+
     /// A certificate for `id` for the key of a certificate request, made
     /// with [`request`]. Only the key is taken from the request: the CA
     /// decides who the certificate is for.
@@ -645,5 +683,27 @@ mod tests {
         }
         assert_eq!(base64_encode(b"Man"), "TWFu");
         assert_eq!(base64_encode(b"Ma"), "TWE=");
+    }
+
+    #[test]
+    fn issue_server_includes_dns_and_ip_sans() {
+        let ca = Ca::generate().unwrap();
+        let issued = ca
+            .issue_server(
+                &Identity::new("mgr1", Role::Manager),
+                &["localhost".into(), "registry.lab".into(), "legion".into()],
+                &[
+                    "127.0.0.1".parse().unwrap(),
+                    "10.0.0.1".parse().unwrap(),
+                    "::1".parse().unwrap(),
+                ],
+                CERT_LIFETIME,
+            )
+            .unwrap();
+        let names = dns_names(&issued.cert_pem).unwrap();
+        assert!(names.contains(&"legion".to_owned()));
+        assert!(names.contains(&"localhost".to_owned()));
+        assert!(names.contains(&"registry.lab".to_owned()));
+        assert_eq!(issuer(&issued.cert_pem, ca.cert_pem()), Some(ca.digest()));
     }
 }

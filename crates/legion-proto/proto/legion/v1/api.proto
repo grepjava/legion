@@ -294,6 +294,14 @@ service Cluster {
   // alerts, the last hour's events and each node's diagnosis, as JSON; the
   // cluster admin's.
   rpc SupportBundle(SupportBundleRequest) returns (SupportBundleResponse);
+  // Built-in cluster OCI registry (DESIGN.md §6.10): status, repository/tag
+  // listing, tag/manifest deletion, mark-and-sweep garbage collection, and
+  // short-lived scoped tokens for external OCI clients.
+  rpc RegistryStatus(RegistryStatusRequest) returns (RegistryStatusResponse);
+  rpc RegistryList(RegistryListRequest) returns (RegistryListResponse);
+  rpc RegistryDelete(RegistryDeleteRequest) returns (RegistryDeleteResponse);
+  rpc RegistryGc(RegistryGcRequest) returns (RegistryGcResponse);
+  rpc RegistryToken(RegistryTokenRequest) returns (RegistryTokenResponse);
 }
 
 message ScanImageRequest {
@@ -1223,4 +1231,63 @@ message Member {
   bool witness = 4;
   // Its name, as `legion delete node` takes it; empty if not learned yet.
   string name = 5;
+}
+
+
+message RegistryStatusRequest {}
+
+message RegistryStatusResponse {
+  // legion_api::registry::RegistryStatus as JSON.
+  bytes status_json = 1;
+}
+
+message RegistryListRequest {
+  // Optional namespace filter; empty lists all repositories the caller may read.
+  string namespace = 1;
+}
+
+message RegistryListResponse {
+  // JSON array of legion_api::registry::RegistryRepo.
+  bytes repos_json = 1;
+}
+
+message RegistryDeleteRequest {
+  // Repository `<namespace>/<name>`.
+  string repository = 1;
+  // Tag or digest (`sha256:...`).
+  string reference = 2;
+}
+
+message RegistryDeleteResponse {}
+
+message RegistryGcRequest {
+  bool dry_run = 1;
+  // Optional grace period in seconds; 0 uses the registry default unless
+  // `force_grace` is true (to allow immediate sweep when idle).
+  uint64 grace_secs = 2;
+  bool force_grace = 3;
+}
+
+message RegistryGcResponse {
+  // legion_api::registry::RegistryGcReport as JSON.
+  bytes report_json = 1;
+}
+
+message RegistryTokenRequest {
+  // Namespace to scope the token to; empty grants all namespaces the caller has
+  // rights in (or all namespaces for admins).
+  string namespace = 1;
+  // Request push/delete scope in addition to pull.
+  bool push = 2;
+  // Requested lifetime in seconds (0 uses default, 1h; capped at 24h).
+  uint64 ttl_secs = 3;
+}
+
+message RegistryTokenResponse {
+  string token = 1;
+  string username = 2;
+  string address = 3;
+  int64 expires_ms = 4;
+  // Cluster CA PEM so external OCI tools can verify TLS against the registry.
+  string ca_pem = 5;
 }

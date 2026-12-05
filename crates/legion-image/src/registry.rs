@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -50,75 +50,179 @@ impl Credentials {
     }
 }
 
+/// Configuration for Legion's built-in cluster OCI registry (DESIGN.md §6.10).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClusterRegistryConfig {
+    pub endpoint: String,
+    pub ca_pem: String,
+    pub cert_pem: Option<String>,
+    pub key_pem: Option<String>,
+}
+
+#[derive(Default)]
+struct ClusterRegistryState {
+    config: ClusterRegistryConfig,
+    http: Option<reqwest::Client>,
+}
+
+/// Shared, dynamically updatable handle to the cluster's built-in OCI registry.
+#[derive(Clone, Default)]
+pub struct ClusterRegistryHandle {
+    inner: Arc<RwLock<ClusterRegistryState>>,
+}
+
+impl std::fmt::Debug for ClusterRegistryHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        f.debug_struct("ClusterRegistryHandle")
+            .field("endpoint", &s.config.endpoint)
+            .field("has_ca", &!s.config.ca_pem.is_empty())
+            .field("has_identity", &(s.config.cert_pem.is_some() && s.config.key_pem.is_some()))
+            .finish()
+    }
+}
+
+impl ClusterRegistryHandle {
+    pub fn new(config: ClusterRegistryConfig) -> Self {
+        Self { inner: Arc::new(RwLock::new(ClusterRegistryState { config, http: None })) }
+    }
+    pub fn set_endpoint(&self, endpoint: &str) {
+        let mut s = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let t = endpoint.trim();
+        if s.config.endpoint != t { s.config.endpoint = t.to_owned(); }
+    }
+    pub fn set_tls(&self, ca_pem: &str, cert_pem: Option<&str>, key_pem: Option<&str>) {
+        let mut s = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let (cert, key) = (cert_pem.map(str::to_owned), key_pem.map(str::to_owned));
+        if s.config.ca_pem != ca_pem || s.config.cert_pem != cert || s.config.key_pem != key {
+            s.config.ca_pem = ca_pem.to_owned();
+            s.config.cert_pem = cert;
+            s.config.key_pem = key;
+            s.http = None;
+        }
+    }
+    pub fn endpoint(&self) -> Option<String> {
+        let s = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        (!s.config.endpoint.is_empty()).then(|| s.config.endpoint.clone())
+    }
+    pub fn has_tls(&self) -> bool {
+        let s = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        !s.config.ca_pem.is_empty() || (s.config.cert_pem.is_some() && s.config.key_pem.is_some())
+    }
+    fn http(&self) -> Result<reqwest::Client, Error> {
+        if let Some(http) = &self.inner.read().unwrap_or_else(|e| e.into_inner()).http {
+            return Ok(http.clone());
+        }
+        let mut s = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(http) = &s.http { return Ok(http.clone()); }
+        let built = build_http_client(
+            (!s.config.ca_pem.is_empty()).then_some(s.config.ca_pem.as_str()),
+            s.config.cert_pem.as_deref(),
+            s.config.key_pem.as_deref(),
+        )?;
+        s.http = Some(built.clone());
+        Ok(built)
+    }
+}
+
+fn build_http_client(
+    ca_pem: Option<&str>,
+    cert_pem: Option<&str>,
+    key_pem: Option<&str>,
+) -> Result<reqwest::Client, Error> {
+    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
+    let mut b = reqwest::Client::builder()
+        .user_agent(concat!("legion/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .read_timeout(std::time::Duration::from_secs(120));
+    if let Some(pem) = ca_pem {
+        let certs = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
+            .map_err(|e| Error::Registry(format!("reading CA certificate bundle: {e}")))?;
+        for cert in certs { b = b.add_root_certificate(cert); }
+    }
+    if let (Some(cert), Some(key)) = (cert_pem, key_pem) {
+        let combined = format!("{cert}
+{key}");
+        let id = reqwest::Identity::from_pem(combined.as_bytes())
+            .map_err(|e| Error::Registry(format!("reading client TLS identity: {e}")))?;
+        b = b.identity(id);
+    }
+    b.build().map_err(|e| Error::Registry(format!("making the HTTP client: {e}")))
+}
+
 pub struct Client {
     http: reqwest::Client,
-    /// Registries reached over plain HTTP (tests, and registries an
-    /// operator marks insecure).
     plain: BTreeSet<String>,
-    /// Bearer tokens by registry, repository, account and push scope: a
-    /// token one account got must not serve another, or a pull without
-    /// credentials.
+    cluster: Option<ClusterRegistryHandle>,
     tokens: Mutex<BTreeMap<(String, String, String, bool), String>>,
-    /// Where searches go.
     search_at: SearchEndpoints,
 }
 
 impl Client {
     pub fn new() -> Result<Client, Error> {
-        // reqwest uses the process's rustls provider: ring, as elsewhere.
-        let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("legion/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(std::time::Duration::from_secs(30))
-            // A registry gone quiet, mid-answer.
-            .read_timeout(std::time::Duration::from_secs(120))
-            .build()
-            .map_err(|e| Error::Registry(format!("making the HTTP client: {e}")))?;
         Ok(Client {
-            http,
+            http: build_http_client(None, None, None)?,
             plain: BTreeSet::new(),
+            cluster: None,
             tokens: Mutex::new(BTreeMap::new()),
             search_at: SearchEndpoints::default(),
         })
     }
-
-    /// Talks to `registry` (`host[:port]`) over plain HTTP.
+    pub fn with_ca_pem(mut self, ca_pem: &str) -> Result<Client, Error> {
+        self.http = build_http_client(Some(ca_pem), None, None)?;
+        Ok(self)
+    }
+    pub fn with_cluster_registry(mut self, handle: ClusterRegistryHandle) -> Client {
+        self.cluster = Some(handle);
+        self
+    }
     pub fn plain_http(mut self, registry: &str) -> Client {
         self.plain.insert(registry.to_ascii_lowercase());
         self
     }
-
-    fn scheme(&self, r: &Reference) -> &'static str {
-        if self.plain.contains(&r.registry) {
+    fn host_for(&self, r: &Reference) -> Result<String, Error> {
+        if r.is_cluster_registry() {
+            self.cluster.as_ref().and_then(|h| h.endpoint()).ok_or_else(|| {
+                Error::Registry("no built-in cluster registry is configured (enable --registry-listen on a manager or pass --cluster-registry)".to_owned())
+            })
+        } else {
+            Ok(r.host().to_owned())
+        }
+    }
+    fn is_cluster_target(&self, r: &Reference, host: &str) -> bool {
+        r.is_cluster_registry()
+            || self.cluster.as_ref().and_then(|h| h.endpoint()).is_some_and(|ep| ep.eq_ignore_ascii_case(host))
+    }
+    fn http_for(&self, r: &Reference, host: &str) -> Result<reqwest::Client, Error> {
+        if self.is_cluster_target(r, host)
+            && let Some(h) = &self.cluster
+            && h.has_tls()
+        {
+            return h.http();
+        }
+        Ok(self.http.clone())
+    }
+    fn scheme_for(&self, r: &Reference, host: &str) -> &'static str {
+        if self.plain.contains(&r.registry) || self.plain.contains(&host.to_ascii_lowercase()) {
             "http"
         } else {
             "https"
         }
     }
-
-    fn url(&self, r: &Reference, path: &str) -> String {
-        format!(
-            "{}://{}/v2/{}/{path}",
-            self.scheme(r),
-            r.host(),
-            r.repository
-        )
+    fn url_for(&self, r: &Reference, host: &str, path: &str) -> String {
+        format!("{}://{host}/v2/{}/{path}", self.scheme_for(r, host), r.repository)
     }
-
-    fn resolve_location(&self, r: &Reference, location: &str) -> String {
+    fn resolve_location(&self, r: &Reference, host: &str, location: &str) -> String {
         if location.starts_with("http://") || location.starts_with("https://") {
             location.to_owned()
         } else if location.starts_with('/') {
-            format!("{}://{}{location}", self.scheme(r), r.host())
+            format!("{}://{host}{location}", self.scheme_for(r, host))
         } else {
-            self.url(r, location)
+            self.url_for(r, host, location)
         }
     }
-
-    /// Whether `url` is on the registry itself (same scheme, host and
-    /// port), where its credentials may go.
-    fn own_origin(&self, r: &Reference, url: &str) -> bool {
-        let origin = format!("{}://{}", self.scheme(r), r.host());
+    fn own_origin(&self, r: &Reference, host: &str, url: &str) -> bool {
+        let origin = format!("{}://{host}", self.scheme_for(r, host)).to_ascii_lowercase();
         url.to_ascii_lowercase()
             .strip_prefix(&origin)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?']))
@@ -132,10 +236,12 @@ impl Client {
         accept: &[&str],
         creds: Option<&Credentials>,
     ) -> Result<reqwest::Response, Error> {
-        let url = self.url(r, path);
+        let host = self.host_for(r)?;
+        let http = self.http_for(r, &host)?;
+        let url = self.url_for(r, &host, path);
         let key = token_key(r, creds, false);
         let send = |auth: Option<String>| {
-            let mut req = self.http.get(&url);
+            let mut req = http.get(&url);
             for a in accept {
                 req = req.header(ACCEPT, *a);
             }
@@ -155,7 +261,7 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_owned();
-            let auth = self.answer(r, &challenge, creds, false).await?;
+            let auth = self.answer(r, &host, &http, &challenge, creds, false).await?;
             resp = send(Some(auth))
                 .await
                 .map_err(|e| Error::Registry(format!("{url}: {e}")))?;
@@ -181,10 +287,12 @@ impl Client {
         digest: &str,
         creds: Option<&Credentials>,
     ) -> Result<bool, Error> {
-        let url = self.url(r, &format!("blobs/{digest}"));
+        let host = self.host_for(r)?;
+        let http = self.http_for(r, &host)?;
+        let url = self.url_for(r, &host, &format!("blobs/{digest}"));
         let key = token_key(r, creds, true);
         let send = |auth: Option<String>| {
-            let mut req = self.http.head(&url);
+            let mut req = http.head(&url);
             if let Some(auth) = auth {
                 req = req.header(AUTHORIZATION, auth);
             }
@@ -201,7 +309,7 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_owned();
-            let auth = self.answer(r, &challenge, creds, true).await?;
+            let auth = self.answer(r, &host, &http, &challenge, creds, true).await?;
             resp = send(Some(auth))
                 .await
                 .map_err(|e| Error::Registry(format!("{url}: {e}")))?;
@@ -235,7 +343,9 @@ impl Client {
                 got,
             });
         }
-        let start_url = self.url(r, "blobs/uploads/");
+        let host = self.host_for(r)?;
+        let http = self.http_for(r, &host)?;
+        let start_url = self.url_for(r, &host, "blobs/uploads/");
         let key = token_key(r, creds, true);
         let mut auth_header = self
             .tokens
@@ -246,7 +356,7 @@ impl Client {
             .map(|t| format!("Bearer {t}"));
 
         let start_post = |auth: Option<String>| {
-            let mut req = self.http.post(&start_url).header(CONTENT_LENGTH, 0);
+            let mut req = http.post(&start_url).header(CONTENT_LENGTH, 0);
             if let Some(a) = auth {
                 req = req.header(AUTHORIZATION, a);
             }
@@ -263,7 +373,7 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_owned();
-            let auth = self.answer(r, &challenge, creds, true).await?;
+            let auth = self.answer(r, &host, &http, &challenge, creds, true).await?;
             auth_header = Some(auth.clone());
             resp = start_post(Some(auth))
                 .await
@@ -286,19 +396,18 @@ impl Client {
                     "{start_url}: upload response had no Location header"
                 ))
             })?;
-        let upload_base = self.resolve_location(r, location);
+        let upload_base = self.resolve_location(r, &host, location);
         let sep = if upload_base.contains('?') { '&' } else { '?' };
         let put_url = format!("{upload_base}{sep}digest={digest}");
 
-        let mut put_req = self
-            .http
+        let mut put_req = http
             .put(&put_url)
             .header(CONTENT_TYPE, "application/octet-stream")
             .header(CONTENT_LENGTH, bytes.len())
             .body(bytes);
         // An upload elsewhere (object storage, say) is authorised by its
         // URL: the registry's credentials stay with the registry.
-        if let Some(a) = auth_header.filter(|_| self.own_origin(r, &put_url)) {
+        if let Some(a) = auth_header.filter(|_| self.own_origin(r, &host, &put_url)) {
             put_req = put_req.header(AUTHORIZATION, a);
         }
         let put_resp = put_req
@@ -342,13 +451,14 @@ impl Client {
         content_type: &str,
         creds: Option<&Credentials>,
     ) -> Result<String, Error> {
+        let host = self.host_for(r)?;
+        let http = self.http_for(r, &host)?;
         let digest = sha256(&bytes);
         let target = r.target();
-        let url = self.url(r, &format!("manifests/{target}"));
+        let url = self.url_for(r, &host, &format!("manifests/{target}"));
         let key = token_key(r, creds, true);
         let send = |auth: Option<String>| {
-            let mut req = self
-                .http
+            let mut req = http
                 .put(&url)
                 .header(CONTENT_TYPE, content_type)
                 .body(bytes.clone());
@@ -368,7 +478,7 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_owned();
-            let auth = self.answer(r, &challenge, creds, true).await?;
+            let auth = self.answer(r, &host, &http, &challenge, creds, true).await?;
             resp = send(Some(auth))
                 .await
                 .map_err(|e| Error::Registry(format!("{url}: {e}")))?;
@@ -403,14 +513,24 @@ impl Client {
     /// repository. A registry that asks for no login takes any.
     pub async fn check_login(&self, registry: &str, creds: &Credentials) -> Result<(), Error> {
         let name = crate::registry_of(registry);
-        let r = Reference {
-            registry: name.clone(),
-            ..Reference::parse(&format!("{name}/login"))?
+        let r = if name == crate::CLUSTER_REGISTRY {
+            Reference {
+                registry: name.clone(),
+                repository: "default/login".to_owned(),
+                tag: Some("latest".to_owned()),
+                digest: None,
+            }
+        } else {
+            Reference {
+                registry: name.clone(),
+                ..Reference::parse(&format!("{name}/login"))?
+            }
         };
+        let host = self.host_for(&r)?;
+        let http = self.http_for(&r, &host)?;
         let fail = |e: String| Error::Registry(format!("{name}: {e}"));
-        let root = format!("{}://{}/v2/", self.scheme(&r), r.host());
-        let resp = self
-            .http
+        let root = format!("{}://{host}/v2/", self.scheme_for(&r, &host));
+        let resp = http
             .get(&root)
             .send()
             .await
@@ -429,18 +549,18 @@ impl Client {
             .to_owned();
         let (kind, rest) = challenge.split_once(' ').unwrap_or((&challenge, ""));
         let req = if kind.eq_ignore_ascii_case("basic") {
-            self.http.get(&root)
+            http.get(&root)
         } else if kind.eq_ignore_ascii_case("bearer") {
             let params = parse_challenge(rest);
             let realm = params
                 .get("realm")
                 .ok_or_else(|| fail(format!("auth challenge without realm: {challenge}")))?;
-            self.check_realm(&name, realm)?;
+            self.check_realm_for(&name, &host, realm)?;
             let mut query = vec![("account", creds.username.as_str())];
             if let Some(service) = params.get("service") {
                 query.push(("service", service));
             }
-            self.http.get(realm).query(&query)
+            http.get(realm).query(&query)
         } else {
             return Err(fail(format!("unknown auth challenge: {challenge}")));
         };
@@ -459,10 +579,23 @@ impl Client {
         }
     }
 
+    fn check_realm_for(&self, registry: &str, host: &str, realm: &str) -> Result<(), Error> {
+        let plain = realm.starts_with("http://")
+            && (self.plain.contains(registry) || self.plain.contains(&host.to_ascii_lowercase()));
+        if realm.starts_with("https://") || plain {
+            return Ok(());
+        }
+        Err(Error::Registry(format!(
+            "{registry}: the registry sends logins to {realm}, which is not https"
+        )))
+    }
+
     /// The `Authorization` value answering a `WWW-Authenticate` challenge.
     async fn answer(
         &self,
         r: &Reference,
+        host: &str,
+        http: &reqwest::Client,
         challenge: &str,
         creds: Option<&Credentials>,
         push: bool,
@@ -486,9 +619,9 @@ impl Client {
                 "{r}: auth challenge without realm: {challenge}"
             )));
         };
-        self.check_realm(&r.registry, realm)?;
+        self.check_realm_for(&r.registry, host, realm)?;
         let scope = scope(r, params.get("scope").map(String::as_str), push);
-        let mut req = self.http.get(realm).query(&[("scope", scope.as_str())]);
+        let mut req = http.get(realm).query(&[("scope", scope.as_str())]);
         if let Some(service) = params.get("service") {
             req = req.query(&[("service", service.as_str())]);
         }
@@ -1317,7 +1450,7 @@ mod tests {
             "HTTPS://R.example:5000/v2/",
             "https://r.example:5000",
         ] {
-            assert!(c.own_origin(&r, own), "{own}");
+            assert!(c.own_origin(&r, r.host(), own), "{own}");
         }
         for other in [
             "http://r.example:5000/v2/me/app/blobs/uploads/1",
@@ -1326,11 +1459,11 @@ mod tests {
             "https://r.example:5000.evil/v2/",
             "https://bucket.s3.example/upload?sig=1",
         ] {
-            assert!(!c.own_origin(&r, other), "{other}");
+            assert!(!c.own_origin(&r, r.host(), other), "{other}");
         }
         let c = c.plain_http("r.example:5000");
-        assert!(c.own_origin(&r, "http://r.example:5000/v2/"));
-        assert!(!c.own_origin(&r, "https://r.example:5000/v2/"));
+        assert!(c.own_origin(&r, r.host(), "http://r.example:5000/v2/"));
+        assert!(!c.own_origin(&r, r.host(), "https://r.example:5000/v2/"));
     }
 
     #[test]

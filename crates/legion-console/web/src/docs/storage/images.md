@@ -5,11 +5,12 @@ pages: /images
 order: 50
 related: storage/builds, storage/disk, create/deploy, create/builder, config/image-policies, config/secrets
 ---
-The **Images** page works with the OCI images that Legion's jails and bhyve VMs run. It has three tabs:
+The **Images** page works with the OCI images that Legion's jails and bhyve VMs run. It has four tabs:
 
 - **Cluster Node Images**: the images each node holds. Pull them ahead, load them from a `.tar`, download, scan, push, remove or prune them.
+- **Cluster Registry**: the built-in cluster OCI registry (`local://<namespace>/<name>:<tag>`), its endpoint, backend, stored repositories and tags, short-lived CLI/Docker login tokens, and mark-and-sweep garbage collection.
 - **Search & OCI Inspector**: search the FreeBSD catalog, Docker Hub and ghcr.io, and inspect any image's manifest, platforms, tags and signatures.
-- **Package & Push to GHCR**: build an image from a Containerfile or a Git repository and push it to a registry.
+- **Package & Push**: build an image from a Containerfile or a Git repository and push it to the built-in cluster registry (`local://...`), ghcr.io, or any OCI registry.
 
 Legion runs FreeBSD images natively. Linux images run in a jail through FreeBSD's Linux ABI, only on nodes started with `--linux`, and not every Linux image works there.
 
@@ -19,7 +20,7 @@ Legion runs FreeBSD images natively. Linux images run in a jail through FreeBSD'
 - Press `g` then `i`.
 - Open the command palette and type `Images`.
 
-The tab you open is kept in the address (`?tab=nodes`, `?tab=search`, `?tab=package`), so a link or a reload keeps it. Cluster admins start on **Cluster Node Images**. Other users start on **Search & OCI Inspector**, and do not see the first tab.
+The tab you open is kept in the address (`?tab=nodes`, `?tab=registry`, `?tab=search`, `?tab=package`), so a link or a reload keeps it. Cluster admins start on **Cluster Node Images**. Other users start on **Search & OCI Inspector**, and do not see the first tab.
 
 The page works in one namespace: the one chosen in the side bar, or the first you have. Registry login Secrets, Builds and pushes use that namespace.
 
@@ -70,6 +71,15 @@ Below the fields, an attestation with packages opens as **SBOM: n packages**, a 
 ### Vulnerabilities
 
 **Scan** opens **Vulnerabilities**. It checks the image's FreeBSD packages against FreeBSD's VuXML, as `pkg audit` does. It shows **n vulnerable** or **no known vulnerability**, and how many packages it checked. For each vulnerable package, it lists the issues with a link, their CVEs and the affected versions. **Every package (n)** opens the full list.
+
+### Cluster Registry
+
+When a manager runs with `--registry-listen`, Legion serves a built-in HTTPS OCI Distribution v2 registry authenticated automatically with the cluster CA and namespace RBAC:
+
+- **Endpoint**, **Backend** (`fs:...` or `s3:...`), **Repositories**, **Blobs**, **Storage**, and **Last GC**.
+- **Mint CLI / Docker token** issues a short-lived token and a `docker login` command for external pushes/pulls.
+- **GC dry-run** and **Run GC** (cluster admins only) sweep unreferenced manifests and blobs past the grace window while preserving live tags, active Service digests, and OCI 1.1 referrers.
+- **Stored images (n)** lists each repository and tag you may read, with **Copy** (`local://<namespace>/<name>:<tag>`), **Deploy**, and **Delete**.
 
 ### Search & OCI Inspector
 

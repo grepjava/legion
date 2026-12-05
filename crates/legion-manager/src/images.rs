@@ -69,13 +69,28 @@ pub trait Registry: Send + Sync {
 /// HTTP, as tests run them.
 struct Live {
     client: legion_image::Client,
+    cluster: legion_image::ClusterRegistryHandle,
+    store: Store,
+    credentials: Option<std::sync::Arc<crate::Credentials>>,
+    local_registry: Option<String>,
     loopback: bool,
 }
 
 impl Live {
     /// A plain-HTTP client for `reference`'s registry if it is on this host
-    /// under `loopback`; none for the shared client.
+    /// under `loopback`; none for the shared client. For `local://` references,
+    /// refreshes the cluster registry handle with the current endpoint and mTLS
+    /// credentials.
     fn local_client(&self, reference: &Reference) -> Result<Option<legion_image::Client>, String> {
+        if reference.is_cluster_registry() {
+            crate::registry::refresh_handle(
+                &self.cluster,
+                &self.store,
+                self.credentials.as_deref(),
+                self.local_registry.as_deref(),
+            );
+            return Ok(None);
+        }
         let host = reference.host();
         let local =
             self.loopback && (host.starts_with("127.0.0.1:") || host.starts_with("localhost:"));
@@ -315,16 +330,29 @@ pub async fn run(
     id: NodeId,
     loopback: bool,
     insecure: Vec<String>,
+    credentials: Option<std::sync::Arc<crate::Credentials>>,
+    local_registry: Option<String>,
     closing: watch::Receiver<bool>,
 ) {
+    let cluster = legion_image::ClusterRegistryHandle::default();
     let client = match legion_image::Client::new() {
-        Ok(c) => insecure.iter().fold(c, |c, r| c.plain_http(r)),
+        Ok(c) => insecure
+            .iter()
+            .fold(c, |c, r| c.plain_http(r))
+            .with_cluster_registry(cluster.clone()),
         Err(e) => {
             tracing::error!("image resolver: no registry client: {e}");
             return;
         }
     };
-    let live = Live { client, loopback };
+    let live = Live {
+        client,
+        cluster,
+        store: store.clone(),
+        credentials,
+        local_registry,
+        loopback,
+    };
     crate::controller::while_leading(&store, id, closing, "image resolver", || {
         lead(&store, &live)
     })

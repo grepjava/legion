@@ -123,6 +123,8 @@ message RegisterResponse {
   // speak protocol 1.
   uint32 protocol = 2;
   uint32 oldest_protocol = 3;
+  // Canonical `host:port` of the cluster's built-in OCI registry; empty when disabled.
+  string registry_address = 4;
 }
 
 message AssignmentsRequest {
@@ -301,4 +303,6 @@ message HeartbeatResponse {
   // cut off that long stops its pods that must not run twice. 0 from
   // managers before, which counted 8.
   uint32 down_after_heartbeats = 7;
+  // Canonical `host:port` of the cluster's built-in OCI registry; empty when disabled.
+  string registry_address = 8;
 }

@@ -2580,3 +2580,33 @@ fn network_tab_shows_weighted_canary_route_controls() {
         "{row}"
     );
 }
+
+#[test]
+fn summary_shows_enabled_cluster_registry() {
+    let mut m = cluster();
+    m.cluster = Some(pb::StatusResponse {
+        term: 2,
+        applied_version: 9,
+        leader_id: Some(1),
+        members: vec![pb::Member {
+            id: 1,
+            addr: "10.0.0.1:7470".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    assert!(!draw::plain_summary(&m).contains("registry"));
+    m.registry = Some(legion_api::registry::RegistryStatus {
+        enabled: true,
+        address: "10.0.0.1:7490".into(),
+        backend: "fs:/var/db/legion/registry".into(),
+        endpoints: vec![],
+        repositories: 3,
+        blobs: 12,
+        bytes: 4 * 1024 * 1024,
+        last_gc: None,
+        ..Default::default()
+    });
+    let text = draw::plain_summary(&m);
+    assert!(text.contains("registry 10.0.0.1:7490 (3 repos, 4Mi)"), "{text}");
+}

@@ -1758,6 +1758,8 @@ const PAUSES: u32 = 3;
 /// The oldest agent protocol that supports VM persistent ZFS block volumes
 /// (`vm.disks`) and cloud-init (`vm.cloudInit`).
 const VM_VOLUMES: u32 = 5;
+/// The oldest agent protocol that supports `local://` built-in cluster registry images.
+const CLUSTER_REGISTRY: u32 = 7;
 
 /// A paused service's tasks told to pause, a resumed one's to resume, in
 /// their spec, for their agents. Only on nodes whose agent reads it: a task
@@ -1932,6 +1934,13 @@ fn eligible(
             < VM_VOLUMES
     {
         return Err("its agent is too old for VM disks or cloud-init (protocol 5)");
+    }
+    if s.spec.pod.uses_cluster_registry()
+        && legion_api::protocol::Protocol::said(n.status.protocol.speaks, n.status.protocol.oldest)
+            .speaks
+            < CLUSTER_REGISTRY
+    {
+        return Err("its agent is too old for local:// cluster registry images (protocol 7)");
     }
     let (os, arch, linux) = n.status.platform.runs();
     if s.refused.contains(&(os.to_owned(), arch.to_owned(), linux)) {
@@ -2491,5 +2500,42 @@ mod tests {
             legion_api::validate_name(name).unwrap();
             assert_eq!(task_number(name), Some(if *name == c { 12 } else { 1 }));
         }
+    }
+
+    #[test]
+    fn cluster_registry_image_requires_protocol_7() {
+        let make_node = |name: &str, speaks: u32| Node {
+            object: Object::new(Kind::Node, "", name, serde_json::json!({})),
+            spec: NodeSpec::default(),
+            status: NodeStatus {
+                state: NodeState::Ready,
+                protocol: legion_api::protocol::Protocol { speaks, oldest: 1 },
+                ..Default::default()
+            },
+        };
+        let make_svc = |image: &str| {
+            let spec_val = serde_json::json!({
+                "replicas": 1,
+                "pod": { "containers": [{ "name": "app", "image": image }] }
+            });
+            let spec: ServiceSpec = serde_json::from_value(spec_val.clone()).unwrap();
+            Service {
+                object: Object::new(Kind::Service, "default", "web", spec_val),
+                spec,
+                refused: BTreeSet::new(),
+                covered: false,
+            }
+        };
+        let n_old = make_node("n-old", 6);
+        let n_new = make_node("n-new", 7);
+        let local_svc = make_svc("local://default/app:v1");
+        let ext_svc = make_svc("docker.io/freebsd/freebsd-notoolchain:15.1");
+        let volumes = Volumes::new();
+
+        let err = eligible(&n_old, &local_svc, &volumes, &[]).unwrap_err();
+        assert!(err.contains("protocol 7"), "unexpected reason: {err}");
+        assert!(eligible(&n_new, &local_svc, &volumes, &[]).is_ok());
+        assert!(eligible(&n_old, &ext_svc, &volumes, &[]).is_ok());
+        assert!(eligible(&n_new, &ext_svc, &volumes, &[]).is_ok());
     }
 }

@@ -326,6 +326,14 @@ impl Credentials {
         (current.cert_pem.clone(), current.key_pem.clone())
     }
 
+    /// A dynamic client-certificate verifier trusting the cluster CA (and
+    /// rotating with [`Credentials::trust`]), allowing unauthenticated
+    /// handshakes so servers like the built-in registry can also accept
+    /// Bearer tokens.
+    pub fn client_cert_verifier(&self) -> Arc<dyn ClientCertVerifier> {
+        self.trust.clone()
+    }
+
     /// A channel to the manager at `endpoint` (`http://host:port`, with its
     /// settings made), which connects when first used and presents the
     /// certificate current at each connection.

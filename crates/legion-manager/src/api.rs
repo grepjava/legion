@@ -80,6 +80,7 @@ pub struct ApiService {
     pub(crate) builds: std::sync::Arc<crate::build::Logs>,
     pub(crate) registry_loopback: bool,
     pub(crate) insecure_registries: std::sync::Arc<[String]>,
+    pub(crate) registry: Option<std::sync::Arc<crate::registry::State>>,
     /// A witness: it votes, runs no tasks and never leads (docs/HA.md).
     pub(crate) witness: bool,
     /// Held while leadership is handed over ([`crate::lead::hand_over`]),
@@ -1460,6 +1461,7 @@ impl Objects for ApiService {
                 let mut namespace = o.namespace.clone();
                 default_namespace(kind, &mut namespace);
                 caller.check(&self.store, Verb::Write, kind, &namespace)?;
+                check_cluster_registry_refs(&self.store, &caller, kind, &namespace, &o.spec_json)?;
             }
             Ok(Response::new(self.apply_local(req.into_inner()).await?))
         }
@@ -3530,6 +3532,98 @@ impl Cluster for ApiService {
     ) -> Result<Response<pb::SupportBundleResponse>, Status> {
         crate::diagnostics::support_bundle(self, req).await
     }
+
+    async fn registry_status(
+        &self,
+        req: Request<pb::RegistryStatusRequest>,
+    ) -> Result<Response<pb::RegistryStatusResponse>, Status> {
+        crate::registry::rpc::status(self, req).await
+    }
+
+    async fn registry_list(
+        &self,
+        req: Request<pb::RegistryListRequest>,
+    ) -> Result<Response<pb::RegistryListResponse>, Status> {
+        crate::registry::rpc::list(self, req).await
+    }
+
+    async fn registry_delete(
+        &self,
+        req: Request<pb::RegistryDeleteRequest>,
+    ) -> Result<Response<pb::RegistryDeleteResponse>, Status> {
+        crate::registry::rpc::delete(self, req).await
+    }
+
+    async fn registry_gc(
+        &self,
+        req: Request<pb::RegistryGcRequest>,
+    ) -> Result<Response<pb::RegistryGcResponse>, Status> {
+        crate::registry::rpc::run_gc(self, req).await
+    }
+
+    async fn registry_token(
+        &self,
+        req: Request<pb::RegistryTokenRequest>,
+    ) -> Result<Response<pb::RegistryTokenResponse>, Status> {
+        crate::registry::rpc::token(self, req).await
+    }
+}
+
+/// Checks cross-namespace `local://<ns>/...` image references on `Objects.Apply`
+/// so a user cannot pull another namespace's private images via a Worker's
+/// pull-only cert or push a Build into a namespace they may not write to.
+fn check_cluster_registry_refs(
+    store: &Store,
+    caller: &Caller,
+    kind: Kind,
+    namespace: &str,
+    spec_json: &[u8],
+) -> Result<(), Status> {
+    if *caller == Caller::All || spec_json.is_empty() {
+        return Ok(());
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(spec_json) else {
+        return Ok(());
+    };
+    match kind {
+        Kind::Service => {
+            if let Ok(spec) = legion_api::parse::<legion_api::service::ServiceSpec>(&val) {
+                for img_ns in spec.pod.cluster_registry_namespaces() {
+                    if img_ns != namespace {
+                        caller.check(store, Verb::Read, Kind::Build, &img_ns)?;
+                    }
+                }
+            }
+        }
+        Kind::Job => {
+            if let Ok(spec) = legion_api::parse::<legion_api::job::JobSpec>(&val) {
+                for img_ns in spec.pod.cluster_registry_namespaces() {
+                    if img_ns != namespace {
+                        caller.check(store, Verb::Read, Kind::Build, &img_ns)?;
+                    }
+                }
+            }
+        }
+        Kind::CronJob => {
+            if let Ok(spec) = legion_api::parse::<legion_api::job::CronJobSpec>(&val) {
+                for img_ns in spec.job.pod.cluster_registry_namespaces() {
+                    if img_ns != namespace {
+                        caller.check(store, Verb::Read, Kind::Build, &img_ns)?;
+                    }
+                }
+            }
+        }
+        Kind::Build => {
+            if let Ok(spec) = legion_api::parse::<legion_api::build::BuildSpec>(&val)
+                && let Ok(parsed) = legion_api::registry::parse_local_ref(&spec.image)
+                && parsed.namespace != namespace
+            {
+                caller.check(store, Verb::Write, Kind::Build, parsed.namespace)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 impl ApiService {
