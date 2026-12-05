@@ -3,21 +3,23 @@
   import { fromAddress, keepInAddress } from '#lib/address.svelte.ts';
   import { api, follow, removal, type LObject } from '#lib/api.ts';
   import { ask } from '#lib/confirm.svelte.ts';
+  import RouteForm from '#lib/RouteForm.svelte';
   import RowDetail from '#lib/RowDetail.svelte';
   import Pager from '#lib/Pager.svelte';
   import { Table } from '#lib/table.svelte.ts';
   import { busyWhile, toast } from '#lib/toast.svelte.ts';
-  import { ChevronRight, RotateCw, Trash2, X } from '@lucide/svelte';
+  import { ChevronRight, Plus, RotateCw, Trash2, X } from '@lucide/svelte';
   import { listColumns, tone } from '#lib/columns.ts';
   import { matches, parse } from '#lib/filter.ts';
   import { EVENT_KINDS, plural } from '#lib/kinds.ts';
   import Ico from '#lib/Ico.svelte';
   import { kindIcon } from '#lib/icons.ts';
   import { t } from '#lib/i18n.svelte.ts';
-  import { cannotRead, cannotWrite, namespaces, session } from '#lib/session.svelte.ts';
+  import { cannotRead, cannotWrite, cannotWriteAnywhere, namespaces, session } from '#lib/session.svelte.ts';
 
   const kind = $derived(page.params.kind ?? '');
   const scoped = $derived(session.kinds.find((k) => k.kind === kind)?.clusterScoped ?? false);
+  let creatingRoute = $state(false);
   let objects: LObject[] = $state([]);
   let error = $state('');
   let filter = $state('');
@@ -40,6 +42,7 @@
   $effect(() => {
     void kind;
     filter = fromAddress('filter') ?? '';
+    creatingRoute = kind === 'Route' && fromAddress('new') === '1';
   });
   keepInAddress('filter', () => filter);
 
@@ -131,6 +134,9 @@
   const why = $derived(
     picked.map((o) => cannotWrite(scoped ? '' : (o.metadata.namespace ?? ''), kind)).find((w) => w) ?? null
   );
+  const whyCreateRoute = $derived(
+    session.namespace ? cannotWrite(session.namespace, 'Route') : cannotWriteAnywhere()
+  );
   let busy = $state(false);
   // Each chosen row in turn; what failed is said in one toast that stays.
   async function each(what: (o: LObject) => Promise<unknown>, done: string) {
@@ -191,7 +197,22 @@
 
 <header class="bar">
   <h1 class="with-icon"><Ico icon={kindIcon(kind)} size={22} />{plural(kind)}</h1>
+  {#if kind === 'Route'}
+    <button
+      type="button"
+      class="primary"
+      disabled={!!whyCreateRoute}
+      title={whyCreateRoute ?? ''}
+      onclick={() => (creatingRoute = !creatingRoute)}
+    >
+      <Ico icon={Plus} size={15} />{creatingRoute ? t('Hide form') : t('New Route')}
+    </button>
+  {/if}
 </header>
+
+{#if kind === 'Route' && creatingRoute}
+  <RouteForm onclose={() => (creatingRoute = false)} oncreated={() => (creatingRoute = false)} />
+{/if}
 
 <!-- One toolbar: the filter and the count, or what the chosen rows can do. -->
 <div class="toolbar" role="toolbar" aria-label={t('{kinds}: filter and actions', { kinds: plural(kind) })}>
@@ -305,7 +326,12 @@
   {:else}
     <p class="empty">
       {t('No {kinds} here yet.', { kinds: plural(kind) })}
-      {#if ['Service', 'Job', 'CronJob', 'Volume', 'Secret', 'Config', 'Route', 'NetworkPolicy'].includes(kind)}
+      {#if kind === 'Route'}
+        <button type="button" class="link" disabled={!!whyCreateRoute} onclick={() => (creatingRoute = true)}
+          >{t('Create one')}</button
+        >
+        {t('or')} <a href="/apply">{t('Write YAML')}</a>
+      {:else if ['Service', 'Job', 'CronJob', 'Volume', 'Secret', 'Config', 'NetworkPolicy'].includes(kind)}
         <a href={kind === 'Service' ? '/deploy' : '/apply'}
           >{kind === 'Service' ? t('Deploy one') : t('Write one')}</a
         >

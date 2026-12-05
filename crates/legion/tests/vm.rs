@@ -84,13 +84,7 @@ spec:
           readiness: { tcp: { port: 8080 }, period: 2s }
 "#;
 
-#[test]
-#[ignore = "needs root, ZFS, bhyve (vmm) on FreeBSD; see the module docs"]
-fn a_vm_pod_boots_and_serves() {
-    let mut lab = Lab::local();
-    let step = |what: &str| eprintln!("--- {what}");
-
-    step("the guest's disk, as an image");
+fn build_guest_archive(lab: &Lab) -> std::path::PathBuf {
     let disk = lab.dir.join("guest.img");
     let script = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -103,46 +97,20 @@ fn a_vm_pod_boots_and_serves() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let tar = lab.dir.join("guest.tar");
     archive(&std::fs::read(&disk).unwrap(), IMAGE, &tar);
+    tar
+}
 
-    step("a manager on this host, the image loaded");
-    lab.start_host(&[]);
-    lab.ok(&["init"]);
-    lab.load_image(tar.to_str().unwrap());
-    let file = lab.dir.join("guest.yaml");
-    let mut f = std::fs::File::create(&file).unwrap();
-    f.write_all(APP.as_bytes()).unwrap();
-    // A VM's bhyve runs on the host, outside any jail: refused until the
-    // cluster admin allows the namespace VMs.
-    let refused = lab.legion(&["apply", "-f", file.to_str().unwrap()], &[]);
-    assert!(
-        !refused.status.success() && text(&refused.stderr).contains("virtual machines (vm"),
-        "{}",
-        text(&refused.stderr)
-    );
-    let allow = lab.dir.join("allow-vm.yaml");
-    std::fs::write(
-        &allow,
-        "apiVersion: legion/v1
-kind: Namespace
-metadata: { name: default }
-spec: { security: { allow: [vm] } }
-",
-    )
-    .unwrap();
-    lab.ok(&["apply", "-f", allow.to_str().unwrap()]);
-    lab.ok(&["apply", "-f", file.to_str().unwrap()]);
-
-    step("the guest boots with the pod's address, and answers there");
+fn wait_ready_vm_task(lab: &Lab, skip_name: Option<&str>) -> serde_json::Value {
     let task = || {
-        lab.list("tasks", "default")
-            .into_iter()
-            .find(|t| t["status"]["state"] == "running" && t["status"]["ready"] == true)
+        lab.list("tasks", "default").into_iter().find(|t| {
+            t["status"]["state"] == "running"
+                && t["status"]["ready"] == true
+                && skip_name.is_none_or(|old| t["metadata"]["name"].as_str() != Some(old))
+        })
     };
     let started = std::time::Instant::now();
     while task().is_none() {
         if started.elapsed().as_secs() > 300 {
-            // What a failure leaves to read: the tasks, the VM, its
-            // console and the daemon's log.
             eprintln!(
                 "=== tasks\n{:#}",
                 serde_json::Value::from(lab.list("tasks", "default"))
@@ -173,7 +141,48 @@ spec: { security: { allow: [vm] } }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
     eprintln!("ready in {:.1} s", started.elapsed().as_secs_f64());
-    let t = task().unwrap();
+    task().unwrap()
+}
+
+#[test]
+#[ignore = "needs root, ZFS, bhyve (vmm) on FreeBSD; see the module docs"]
+fn a_vm_pod_boots_and_serves() {
+    let mut lab = Lab::local();
+    let step = |what: &str| eprintln!("--- {what}");
+
+    step("the guest's disk, as an image");
+    let tar = build_guest_archive(&lab);
+
+    step("a manager on this host, the image loaded");
+    lab.start_host(&[]);
+    lab.ok(&["init"]);
+    lab.load_image(tar.to_str().unwrap());
+    let file = lab.dir.join("guest.yaml");
+    let mut f = std::fs::File::create(&file).unwrap();
+    f.write_all(APP.as_bytes()).unwrap();
+    // A VM's bhyve runs on the host, outside any jail: refused until the
+    // cluster admin allows the namespace VMs.
+    let refused = lab.legion(&["apply", "-f", file.to_str().unwrap()], &[]);
+    assert!(
+        !refused.status.success() && text(&refused.stderr).contains("virtual machines (vm"),
+        "{}",
+        text(&refused.stderr)
+    );
+    let allow = lab.dir.join("allow-vm.yaml");
+    std::fs::write(
+        &allow,
+        "apiVersion: legion/v1
+kind: Namespace
+metadata: { name: default }
+spec: { security: { allow: [vm] } }
+",
+    )
+    .unwrap();
+    lab.ok(&["apply", "-f", allow.to_str().unwrap()]);
+    lab.ok(&["apply", "-f", file.to_str().unwrap()]);
+
+    step("the guest boots with the pod's address, and answers there");
+    let t = wait_ready_vm_task(&lab, None);
     let ip = t["status"]["ip"].as_str().unwrap().to_owned();
     let name = t["metadata"]["name"].as_str().unwrap().to_owned();
     // The guest answers one connection at a time, its readiness probe's
@@ -200,6 +209,134 @@ spec: { security: { allow: [vm] } }
 
     step("removed, the VM is destroyed");
     lab.ok(&["delete", "service", "guest", "-n", "default"]);
+    wait("no VM left", 120, || {
+        let out = std::process::Command::new("sh")
+            .args(["-c", "ls /dev/vmm 2>/dev/null | grep -c '^legion-' || true"])
+            .output()
+            .unwrap();
+        text(&out.stdout).trim() == "0"
+    });
+}
+
+const APP_ZVOL: &str = r#"
+apiVersion: legion/v1
+kind: Namespace
+metadata: { name: default }
+spec: { security: { allow: [vm] } }
+---
+apiVersion: legion/v1
+kind: Secret
+metadata: { name: vm-userdata, namespace: default }
+spec:
+  text: |
+    #cloud-config
+    hostname: vm-zvol-lab
+---
+apiVersion: legion/v1
+kind: Volume
+metadata: { name: vmdisk, namespace: default }
+spec:
+  driver: zfs
+  volumeMode: block
+  size: 64Mi
+  sparse: true
+---
+apiVersion: legion/v1
+kind: Service
+metadata: { name: guest-zvol, namespace: default }
+spec:
+  replicas: 1
+  pod:
+    stopGracePeriod: 5s
+    volumes:
+      - name: data
+        volume: { name: vmdisk }
+    containers:
+      - name: guest
+        image: localhost/vm/guest:1
+        pullPolicy: never
+        vm:
+          cpus: 1
+          memory: 256Mi
+          disks:
+            - volume: data
+              driver: virtio-blk
+              serial: DATA1
+          cloudInit:
+            userDataSecret: vm-userdata
+            sshAuthorizedKeys:
+              - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestLabKey lab@legion"
+        probes:
+          readiness: { tcp: { port: 8080 }, period: 2s }
+"#;
+
+#[test]
+#[ignore = "needs root, ZFS, bhyve (vmm) on FreeBSD; see the module docs"]
+fn a_vm_pod_keeps_its_zvol_and_cloud_init_across_restart_and_snapshot() {
+    let mut lab = Lab::local();
+    let step = |what: &str| eprintln!("--- {what}");
+
+    step("the guest's disk, as an image");
+    let tar = build_guest_archive(&lab);
+
+    step("a manager on this host, block Volume + Secret + VM Service applied");
+    lab.start_host(&[]);
+    lab.ok(&["init"]);
+    lab.load_image(tar.to_str().unwrap());
+    let file = lab.dir.join("guest-zvol.yaml");
+    std::fs::write(&file, APP_ZVOL).unwrap();
+    lab.ok(&["apply", "-f", file.to_str().unwrap()]);
+
+    let vol_table = lab.ok(&["list", "volume", "-n", "default"]);
+    assert!(
+        vol_table.contains("vmdisk") && vol_table.contains("block (thin)"),
+        "expected block (thin) mode in volume table:\n{vol_table}"
+    );
+
+    step("first boot mounts cloud-init seed ISO and writes marker to zvol (/dev/vtbd1)");
+    let t1 = wait_ready_vm_task(&lab, None);
+    let name1 = t1["metadata"]["name"].as_str().unwrap().to_owned();
+    wait("guest logs show cidata and zvol write", 60, || {
+        let logs = lab.ok(&["logs", &name1, "-n", "default"]);
+        logs.contains("legion-guest: cidata user-data=#cloud-config")
+            && logs.contains("legion-guest: disk-wrote legion-zvol-persisted-v1")
+    });
+
+    step("snapshot and clone the block zvol while preserving block/sparse metadata");
+    lab.ok(&["volume", "snapshot", "vmdisk", "snap1", "-n", "default"]);
+    lab.ok(&[
+        "volume",
+        "clone",
+        "vmdisk@snap1",
+        "vmdisk-clone",
+        "-n",
+        "default",
+    ]);
+    let clone_json: serde_json::Value = serde_json::from_str(&lab.ok(&[
+        "get",
+        "volume",
+        "vmdisk-clone",
+        "-n",
+        "default",
+        "-o",
+        "json",
+    ]))
+    .unwrap();
+    assert_eq!(clone_json["spec"]["volumeMode"], "block", "{clone_json}");
+    assert_eq!(clone_json["spec"]["sparse"], true, "{clone_json}");
+
+    step("restart VM and verify marker persists on /dev/vtbd1");
+    lab.ok(&["restart", "guest-zvol", "-n", "default"]);
+    let t2 = wait_ready_vm_task(&lab, Some(&name1));
+    let name2 = t2["metadata"]["name"].as_str().unwrap().to_owned();
+    wait("restarted guest reads persisted zvol marker", 60, || {
+        let logs = lab.ok(&["logs", &name2, "-n", "default"]);
+        logs.contains("legion-guest: disk-read legion-zvol-persisted-v1")
+            && logs.contains("legion-guest: cidata user-data=#cloud-config")
+    });
+
+    step("removed, the VM is destroyed cleanly");
+    lab.ok(&["delete", "service", "guest-zvol", "-n", "default"]);
     wait("no VM left", 120, || {
         let out = std::process::Command::new("sh")
             .args(["-c", "ls /dev/vmm 2>/dev/null | grep -c '^legion-' || true"])

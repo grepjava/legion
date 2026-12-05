@@ -9,6 +9,16 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
+- **Persistent ZFS block Volumes (`zvols`) and cloud-init seed ISOs for bhyve VM pods (protocol 5).** `Volume` and stateful claims now accept `volumeMode: block`, `sparse: true`, and `volblocksize` (`512B`..=`128Ki`) on ZFS, attached to VM containers via `vm.disks` (`virtio-blk` or `nvme`) and wired through scheduled snapshots, backups, Volume replicas, and staged migration/drain. `vm.cloudInit` (`userData` / `userDataSecret` / `userDataConfig`, `sshAuthorizedKeys`, `metaData`) stages a NoCloud `cidata` ISO in a private `0700` tmpfs so Secrets never touch ZFS disk. `legion list volume` and the console show a `MODE` column (`filesystem`, `block`, `block (thin)`).
+
+- **ZFS-native database replica seeding (`seedFromSnapshot`) and PITR fixes.** Replication plugins advertising `seedFromSnapshot: true` (`postgres`, `mysql`, `mariadb`) now seed new or replaced ZFS replicas via resumable `zfs send | recv` from a healthy streaming replica (falling back to the primary or native cloning after 3 failures), avoiding primary-side full dumps on large datasets. Fixed MariaDB PITR replay under `gtid_strict_mode = ON` with UTC normalization and O(1)-memory GTID filtering, and hardened MySQL restore cleanup.
+
+- **MySQL, MariaDB, and Redis/Valkey native replication plugins (SPI v1).** Added `legion-mysql` (MySQL 8.0/8.4 with `CLONE INSTANCE`, AFTER_SYNC semi-sync, binlog archiving and PITR), `legion-mariadb` (MariaDB 10.11/11.4+ with GTID streaming, semi-sync, archiving and PITR), and `legion-redis` (Redis/Valkey PSYNC2 replication and failover).
+
+- **Ingress upgrades: ACME DNS-01, HTTP/2 & gRPC backends, WebSocket over HTTP/2, and backend retries.** `RouteSpec.protocol` adds `h2c` (alias `grpc`) preserving HTTP/2 trailers; ingress advertises RFC 8441 Extended CONNECT for WebSocket over HTTP/2; `RouteSpec.retries` (`0..=5`) retries safe/idempotent pre-header connect/reset failures on another ready task; and `tls.acme.dns` unlocks `*.` wildcard and private routes via Cloudflare API v4, RFC 2136 TSIG, or HTTPS JSON webhook with pure-Rust DNS TXT propagation checks and guaranteed cleanup (`--acme-allow-private-dns` for private resolvers/webhooks).
+
+- **`legion top` TUI and web console polish.** `legion top` now surfaces Volume `MODE`, Route `h2c`/retries/ACME `DNS-01` & failing state, `(vm)` tags and ZFS `seeding (N)` progress, active sort column indicators (`▲`/`▼`), narrow-terminal column width capping, and non-F-key navigation (`Tab` for the action bar, `Backspace` to step back). The web console adds a Guided Route form on `/k/Route` (HTTP/1.1, `h2c`/gRPC, retries, TLS/ACME HTTP-01 & DNS-01), bhyve VM + Cloud-init + ZFS block disk support in Guided Deploy, Route `Protocol`/`Retries`/`ACME challenge` fields, a calmer default sidebar, a compact Overview Raft managers strip, and unified border-radius tokens.
+
 - **Applying a manifest no longer restarts a Service that `legion restart`
   restarted.** `apply` replaced the whole spec, dropping the
   `pod.restartedAt` the restart had written (a manifest never holds it), so

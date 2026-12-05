@@ -97,8 +97,8 @@ task stops, the last increment goes (`finishing`), and the next task
 starts on the new node (DESIGN.md, "Stateful migration";
 `a_volume_moves_where_it_is_asked_to_be_with_its_task`).
 
-What Sylve moves that Legion does not: whole VMs. Legion's VM tasks have
-no volumes yet (DESIGN.md §6.8), so there is nothing of theirs to move.
+Persistent ZFS `zvol` disks for bhyve VM pods (and their staged migration
+on drain or `legion volume move`) were added later in [item 10](#10-persistent-zfs-volumes-for-bhyve-vm-pods).
 
 ## 3. Setting up pf for Legion
 
