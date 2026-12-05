@@ -17,9 +17,8 @@ In order of priority:
 6. [Console polish](#6-console-polish): built
 7. [Console gaps found writing its documentation](#7-console-gaps-found-writing-its-documentation): built
 8. [Ingress upgrades: ACME DNS-01, HTTP/2 & gRPC backends, and retries](#8-ingress-upgrades-acme-dns-01-http2--grpc-backends-and-retries): built
-9. [ZFS-native database replication (`seedFromSnapshot`) and PITR verification](#9-zfs-native-database-replication-seedfromsnapshot-and-pitr-verification): planned
-10. [Persistent ZFS Volumes for bhyve VM pods](#10-persistent-zfs-volumes-for-bhyve-vm-pods): planned
-11. [Control-plane and PF scaling](#11-control-plane-and-pf-scaling): planned
+9. [ZFS-native database replication (`seedFromSnapshot`) and PITR verification](#9-zfs-native-database-replication-seedfromsnapshot-and-pitr-verification): built
+10. [Persistent ZFS Volumes for bhyve VM pods](#10-persistent-zfs-volumes-for-bhyve-vm-pods): built
 
 ## 1. Scheduled Volume snapshots and backups
 
@@ -417,41 +416,3 @@ restore cleanly (lab).
 - *Cloud-init NoCloud seed ISO*: `files::stage_vm_seed` builds `cidata` (`meta-data`, `user-data`, `network-config`) via `makefs` inside a private `0700` tmpfs at `<files dir>/<task uid>/vm-seed` so `Secret` contents never touch ZFS disk, attached at `-s 4,ahci-cd,<seed.iso>` for both `uefi` and `freebsd` boots.
 - *CLI & Web Console*: added `MODE` (`filesystem`, `block`, `block (thin)`) to `legion get volume`; updated Volumes table, Create Volume dialog (`volumeMode`, required `size`, `sparse`, `volblocksize`), Volume detail columns, VM Service/Task details (attached disks & cloud-init summary, hiding jail-only `Files` tab), and built-in console docs (`storage/volumes.md`).
 - *Tests*: unit coverage across `legion-api`, `legion-runtime`, `legion-sys`, `legion-jail`, `legion-agent`, `legion-manager`, `legion` CLI, and `legion-console`, plus isolated live FreeBSD ZFS zvol + `makefs` verification on `ryzenbsd`.
-
-## 11. Control-plane and PF scaling
-
-**Today.** Scaling past the v0.1.19 measured baseline (`docs/MEASURE.md`)
-is parked in `ROADMAP.MD` (P3). Two known bottlenecks dominate at higher
-service and task counts: `legion/svc` reloads as one flat PF anchor
-(~4.2 s at 2,000 services), and the scheduler/planner scans every Node
-per Task (`on_node` in `controller/plan.rs`, `plan/jobs.rs`,
-`held_by_orphans`) and clones all tasks in `orphan()` even when no node
-is down.
-
-**Proposed.**
-- *Benchmark harness first*: drive a simulated 200-node / 20,000-task
-  cluster on the fake runtime to measure planner pass time, Raft write
-  rate, store snapshot size, endpoint fan-out and console list latency.
-- *Planner indexing & allocation cleanup*: index Nodes by name once per
-  reconcile pass (`O(tasks + nodes)` instead of `O(tasks × nodes)`),
-  borrow tasks in `orphan()` when no node is down/removed, and replace
-  JSON-string status diffing with typed comparisons.
-- *Per-`/24` PF VIP anchors*: split `legion/svc` by the VIP's `/24`
-  (`vip-<b>`, plus its IPv6 twin) so adding or updating a service
-  reloads at most 254 services (~100 ms instead of ~4.2 s), with clean
-  upgrade migration and crash recovery.
-- *Console server-side pagination* on large list endpoints (Tasks,
-  Services, Events, Volumes) so the UI stays responsive at thousands of
-  objects.
-
-**To settle first.**
-- Upgrade path for PF anchor layout so live services do not drop traffic
-  while transitioning from flat `legion/svc` to per-`/24` anchors.
-- Whether `controller/mod.rs` also needs a watch-backed in-memory cache
-  based on benchmark results (avoiding the complexity if indexing alone
-  hits the target).
-
-**Done when** the benchmark harness records before/after numbers showing
-sub-200 ms PF updates at 2,000 services and linear planner pass times at
-200 nodes / 20,000 tasks, with zero regressions in the existing lab
-suite.
