@@ -129,6 +129,7 @@ async fn raise(store: &Store, to: u32) {
     let spec = DataSpec {
         data: None,
         text: Some(to.to_string()),
+        external: None,
     };
     let (object, precondition) = match store.get(&key()) {
         Ok(Some(mut o)) => {

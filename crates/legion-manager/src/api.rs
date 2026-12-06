@@ -1485,6 +1485,23 @@ impl Objects for ApiService {
                 default_namespace(kind, &mut namespace);
                 caller.check(&self.store, Verb::Write, kind, &namespace)?;
                 check_cluster_registry_refs(&self.store, &caller, kind, &namespace, &o.spec_json)?;
+                if kind == Kind::Secret {
+                    let spec: serde_json::Value =
+                        serde_json::from_slice(&o.spec_json).unwrap_or_default();
+                    if spec
+                        .get("external")
+                        .and_then(|e| e.get("s3"))
+                        .and_then(|s| s.get("target"))
+                        .is_some()
+                    {
+                        caller.check(
+                            &self.store,
+                            Verb::Read,
+                            Kind::BackupTarget,
+                            legion_api::CLUSTER_SCOPE,
+                        )?;
+                    }
+                }
             }
             Ok(Response::new(self.apply_local(req.into_inner()).await?))
         }
@@ -3967,6 +3984,27 @@ fn keep_markers(current: &Object, desired: &mut Object) {
                 && let Some(obj) = desired.spec.as_object_mut()
             {
                 obj.entry("syncRequestedAt").or_insert_with(|| kept.clone());
+            }
+        }
+        // Preserve leader-materialized `data` and `external.syncRequestedAt`
+        // across `legion apply` / GitOps re-applies of an external Secret.
+        Kind::Secret
+            if desired.spec.get("external").is_some()
+                && current.spec.get("external").is_some() =>
+        {
+            if let Some(kept_data) = current.spec.get("data")
+                && let Some(obj) = desired.spec.as_object_mut()
+            {
+                obj.entry("data").or_insert_with(|| kept_data.clone());
+            }
+            if let Some(kept_sync) = current
+                .spec
+                .get("external")
+                .and_then(|e| e.get("syncRequestedAt"))
+                && let Some(ext) = desired.spec.get_mut("external").and_then(|e| e.as_object_mut())
+            {
+                ext.entry("syncRequestedAt")
+                    .or_insert_with(|| kept_sync.clone());
             }
         }
         _ => {}

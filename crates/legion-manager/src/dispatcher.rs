@@ -1948,7 +1948,7 @@ impl DispatcherService {
         let value = match self.get(&ObjectKey::new(kind, &r.namespace, &r.name))? {
             Some(o) => {
                 let spec: DataSpec = serde_json::from_value(o.spec).map_err(internal)?;
-                Some(spec.bytes().map_err(internal)?)
+                spec.synced_bytes().map_err(internal)?
             }
             None => None,
         };

@@ -624,7 +624,12 @@ fn resolve_auth(api: &ApiService, ns: &str, spec: &GitRepoSpec) -> Result<Resolv
 fn diff_yaml(o: &Object) -> String {
     if o.kind == Kind::Secret {
         let mut redacted = o.clone();
-        redacted.spec = serde_json::json!({ "data": "<redacted>" });
+        let mut spec = serde_json::Map::new();
+        spec.insert("data".to_owned(), serde_json::json!("<redacted>"));
+        if let Some(ext) = o.spec.get("external") {
+            spec.insert("external".to_owned(), ext.clone());
+        }
+        redacted.spec = serde_json::Value::Object(spec);
         return legion_api::manifest::yaml(&redacted);
     }
     legion_api::manifest::yaml(o)

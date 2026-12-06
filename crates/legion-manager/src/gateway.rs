@@ -261,6 +261,7 @@ fn router(gateway: Gateway) -> axum::Router {
         .route("/api/rollback", post(rollback))
         .route("/api/restart", post(restart))
         .route("/api/gitrepo-sync", post(gitrepo_sync))
+        .route("/api/secret-sync", post(secret_sync))
         .route(
             "/api/gitops/webhook/{namespace}/{name}",
             post(gitops_webhook),
@@ -2659,6 +2660,20 @@ async fn gitrepo_sync(
     let channel = g.writer(&headers, &uri, None).await?;
     let message =
         crate::actions::sync_git_repo(&mut objects_client(channel), body.namespace, body.name)
+            .await?;
+    Ok(Json(serde_json::json!({ "message": message })).into_response())
+}
+
+/// `legion secret sync`: request an immediate external-secret refresh.
+async fn secret_sync(
+    State(g): State<Gateway>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(body): Json<GitRepoSyncBody>,
+) -> Result<Response, Refused> {
+    let channel = g.writer(&headers, &uri, None).await?;
+    let message =
+        crate::actions::sync_secret(&mut objects_client(channel), body.namespace, body.name)
             .await?;
     Ok(Json(serde_json::json!({ "message": message })).into_response())
 }

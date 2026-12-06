@@ -2017,6 +2017,7 @@ mod tests {
             serde_json::to_value(DataSpec {
                 text: Some("super-secret-s3-key".into()),
                 data: None,
+                external: None,
             })
             .unwrap(),
         );

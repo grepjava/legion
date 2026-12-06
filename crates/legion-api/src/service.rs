@@ -666,7 +666,7 @@ impl PodSpec {
                         ),
                     ));
                 }
-                if u.contains(' ') {
+                if u.contains('\0') {
                     return Err(Invalid::new(
                         field(&cp, "userData"),
                         "must not contain NUL bytes",
@@ -684,7 +684,7 @@ impl PodSpec {
                         ),
                     ));
                 }
-                if m.contains(' ') {
+                if m.contains('\0') {
                     return Err(Invalid::new(
                         field(&cp, "metaData"),
                         "must not contain NUL bytes",
@@ -2169,6 +2169,10 @@ pub struct UpdateConfig {
     /// to that snapshot.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub snapshot: bool,
+    /// When `true`, changing any `Config` or `Secret` referenced by the pod's
+    /// containers triggers a normal rolling update automatically (DESIGN.md §6.12).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub roll_on_data_change: bool,
 }
 
 impl Default for UpdateConfig {
@@ -2180,6 +2184,7 @@ impl Default for UpdateConfig {
             failure_action: FailureAction::default(),
             monitor: default_monitor(),
             snapshot: false,
+            roll_on_data_change: false,
         }
     }
 }
@@ -2264,6 +2269,10 @@ pub struct ServiceStatus {
     /// What the autoscaler decided, for a service with `autoscale`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autoscale: Option<AutoscaleStatus>,
+    /// Content digest of referenced `Config` and `Secret` objects when
+    /// `update.rollOnDataChange` is `true` (DESIGN.md §6.12).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub data_digest: String,
     /// The pod's images for the generation being run, as resolved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<crate::image::ImageStatus>,

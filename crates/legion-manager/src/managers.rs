@@ -65,6 +65,7 @@ async fn write(
     let spec = DataSpec {
         data: None,
         text: Some(serde_json::to_string(managers).expect("serializes")),
+        external: None,
     };
     let object = Object::new(
         Kind::Config,

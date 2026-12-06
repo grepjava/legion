@@ -234,6 +234,7 @@ pub(crate) async fn write(api: &ApiService, batch: &[AuditEvent]) -> Result<(), 
     let spec = DataSpec {
         data: None,
         text: Some(text),
+        external: None,
     };
     let name = format!("{PREFIX}{}-{}-{seq}", now_ms(), api.id % 1_000_000);
     let mut object = Object::new(

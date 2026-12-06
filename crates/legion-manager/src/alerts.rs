@@ -156,12 +156,13 @@ pub(crate) fn current(api: &ApiService) -> Vec<(Alert, i64)> {
             .map(|l| l.objects)
             .unwrap_or_default()
     };
-    let (nodes, tasks, volumes, services, git_repos) = (
+    let (nodes, tasks, volumes, services, git_repos, secrets) = (
         objects(Kind::Node),
         objects(Kind::Task),
         objects(Kind::Volume),
         objects(Kind::Service),
         objects(Kind::GitRepo),
+        objects(Kind::Secret),
     );
     // Each node's spec and status as read; a node down says nothing of
     // its pools or build that is current.
@@ -269,6 +270,18 @@ pub(crate) fn current(api: &ApiService) -> Vec<(Alert, i64)> {
                 name: &gr.metadata.name,
                 failed: true,
                 message: gr.status["message"].as_str().unwrap_or(""),
+            });
+        }
+    }
+    for sec in &secrets {
+        if sec.spec.get("external").is_some()
+            && sec.status["state"].as_str() == Some("error")
+        {
+            inputs.external_secrets.push(alert::ExternalSecretInput {
+                namespace: &sec.metadata.namespace,
+                name: &sec.metadata.name,
+                failed: true,
+                message: sec.status["message"].as_str().unwrap_or(""),
             });
         }
     }

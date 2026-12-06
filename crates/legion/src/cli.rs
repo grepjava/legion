@@ -1509,6 +1509,9 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
         Command::Gitrepo { command } => {
             gitrepo(&mut objects, command).await?;
         }
+        Command::Secret { command } => {
+            secret_cmd(&mut objects, command).await?;
+        }
         Command::Replication {
             command:
                 crate::ReplicationCommand::Check {
@@ -3122,6 +3125,45 @@ fn print_objects(
                     &rows,
                 );
             }
+            Kind::Secret => {
+                let rows: Vec<[String; 5]> = objects
+                    .iter()
+                    .map(|o| {
+                        let source = o
+                            .spec
+                            .get("external")
+                            .and_then(|e| serde_json::from_value::<legion_api::data::ExternalSecret>(e.clone()).ok())
+                            .map(|ext| ext.provider_name().to_owned())
+                            .unwrap_or_else(|| "static".to_owned());
+                        let state = if source == "static" {
+                            "-".to_owned()
+                        } else {
+                            o.status["state"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("pending")
+                                .to_owned()
+                        };
+                        let last_sync = if source == "static" {
+                            "-".to_owned()
+                        } else {
+                            o.status["lastSync"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("never")
+                                .to_owned()
+                        };
+                        [
+                            o.metadata.namespace.clone(),
+                            o.metadata.name.clone(),
+                            source,
+                            state,
+                            last_sync,
+                        ]
+                    })
+                    .collect();
+                print_table(["NAMESPACE", "NAME", "SOURCE", "STATE", "LAST SYNC"], &rows);
+            }
             Kind::Route => {
                 let rows: Vec<[String; 7]> = objects
                     .iter()
@@ -4151,6 +4193,66 @@ async fn stop(
 
 /// `legion pause` (`pause`) or `legion resume`: the service's `paused` set;
 /// what was done, for the user.
+async fn secret_cmd(objects: &mut Objects, command: crate::SecretCommand) -> anyhow::Result<()> {
+    match command {
+        crate::SecretCommand::Sync {
+            name,
+            namespace,
+            wait,
+            timeout,
+        } => {
+            let ns = namespace.unwrap_or_else(|| "default".into());
+            let r#ref = ObjectRef {
+                kind: Kind::Secret.to_string(),
+                namespace: ns.clone(),
+                name: name.clone(),
+            };
+            let before_attempt = objects
+                .get(r#ref.clone())
+                .await
+                .ok()
+                .and_then(|r| Object::try_from(r.into_inner()).ok())
+                .and_then(|o| o.status["lastAttempt"].as_str().map(str::to_owned));
+            let done = legion_manager::actions::sync_secret(objects, ns.clone(), name.clone())
+                .await
+                .map_err(|s| anyhow::anyhow!("{}", s.message()))?;
+            println!("{done}");
+            if !wait {
+                return Ok(());
+            }
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout.millis());
+            loop {
+                let obj = Object::try_from(objects.get(r#ref.clone()).await?.into_inner())?;
+                let st: legion_api::data::ExternalSecretStatus =
+                    serde_json::from_value(obj.status).unwrap_or_default();
+                let updated = st.last_attempt.is_some() && st.last_attempt != before_attempt;
+                if updated {
+                    match st.state {
+                        legion_api::data::ExternalSecretState::Synced => {
+                            println!(
+                                "{ns}/{name}: synced ({}, {})",
+                                st.provider, st.digest
+                            );
+                            return Ok(());
+                        }
+                        legion_api::data::ExternalSecretState::Error => {
+                            bail!("Secret {ns}/{name} sync failed: {}", st.message);
+                        }
+                        legion_api::data::ExternalSecretState::Pending => {}
+                    }
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    bail!("timed out waiting for Secret {ns}/{name} to finish syncing");
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+        crate::SecretCommand::AgeKeygen { .. } | crate::SecretCommand::Encrypt { .. } => {
+            unreachable!("handled offline in main::run")
+        }
+    }
+}
+
 async fn gitrepo(objects: &mut Objects, command: crate::GitRepoCommand) -> anyhow::Result<()> {
     use legion_api::git_repo::{GitRepoPhase, GitRepoSpec, GitRepoStatus, short_commit};
     match command {

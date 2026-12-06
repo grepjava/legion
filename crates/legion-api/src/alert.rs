@@ -71,6 +71,7 @@ pub enum AlertKind {
     ArchiveLate,
     ManagerSilent,
     GitRepoSyncFailed,
+    ExternalSecretSyncFailed,
 }
 
 impl AlertKind {
@@ -98,6 +99,7 @@ impl AlertKind {
             AlertKind::ArchiveLate => "archive-late",
             AlertKind::ManagerSilent => "manager-silent",
             AlertKind::GitRepoSyncFailed => "git-repo-sync-failed",
+            AlertKind::ExternalSecretSyncFailed => "external-secret-sync-failed",
         }
     }
 }
@@ -256,11 +258,20 @@ pub struct Inputs<'a> {
     pub voters: usize,
     /// Failed GitOps repositories (`phase == failed`, not suspended).
     pub git_repos: Vec<GitRepoInput<'a>>,
+    /// Failed external Secrets (`status.state == error`).
+    pub external_secrets: Vec<ExternalSecretInput<'a>>,
     /// Now, in milliseconds since the epoch.
     pub now_ms: i64,
 }
 
 pub struct GitRepoInput<'a> {
+    pub namespace: &'a str,
+    pub name: &'a str,
+    pub failed: bool,
+    pub message: &'a str,
+}
+
+pub struct ExternalSecretInput<'a> {
     pub namespace: &'a str,
     pub name: &'a str,
     pub failed: bool,
@@ -681,6 +692,22 @@ pub fn alerts(i: &Inputs) -> Vec<Alert> {
             });
         }
     }
+    for es in &i.external_secrets {
+        if es.failed {
+            let msg = if es.message.is_empty() {
+                "external secret sync failed".to_owned()
+            } else {
+                format!("external secret sync failed: {}", es.message)
+            };
+            out.push(Alert {
+                kind: AlertKind::ExternalSecretSyncFailed,
+                severity: Severity::Warning,
+                namespace: es.namespace.to_owned(),
+                object: format!("Secret/{}", es.name),
+                message: msg,
+            });
+        }
+    }
     if let Some(left) = i.ca_left.filter(|l| *l < CA_WARNING) {
         let severity = if left < CA_CRITICAL {
             Severity::Critical
@@ -835,7 +862,7 @@ impl ReceiverSpec {
 }
 
 /// The kinds of alert there are, as receivers name them.
-pub const KINDS: [AlertKind; 22] = [
+pub const KINDS: [AlertKind; 23] = [
     AlertKind::NoLeader,
     AlertKind::NoQuorum,
     AlertKind::NodeDown,
@@ -858,6 +885,7 @@ pub const KINDS: [AlertKind; 22] = [
     AlertKind::ArchiveLate,
     AlertKind::ManagerSilent,
     AlertKind::GitRepoSyncFailed,
+    AlertKind::ExternalSecretSyncFailed,
 ];
 
 fn http_url(url: &str) -> bool {

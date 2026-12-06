@@ -163,6 +163,8 @@ fn read(store: &Store) -> Result<State, legion_store::Error> {
             Kind::Node,
             Kind::Volume,
             Kind::Namespace,
+            Kind::Config,
+            Kind::Secret,
         ],
         None,
     )?;
@@ -175,7 +177,16 @@ fn read(store: &Store) -> Result<State, legion_store::Error> {
         nodes,
         volumes,
         namespace_objects,
-    ]: [Vec<Object>; 8] = lists.try_into().expect("a list for each kind");
+        configs,
+        secrets,
+    ]: [Vec<Object>; 10] = lists.try_into().expect("a list for each kind");
+    let mut data_map = std::collections::BTreeMap::new();
+    for o in configs.into_iter().chain(secrets) {
+        let bytes = serde_json::from_value::<legion_api::data::DataSpec>(o.spec)
+            .ok()
+            .and_then(|d| d.synced_bytes().ok().flatten());
+        data_map.insert((o.kind, o.metadata.namespace, o.metadata.name), bytes);
+    }
     // The patterns of every ImagePolicy: a pod they cover waits for the
     // resolver's check of its signatures.
     let patterns: Vec<String> = policies
@@ -188,11 +199,17 @@ fn read(store: &Store) -> Result<State, legion_store::Error> {
         .filter_map(|o| {
             let spec: legion_api::service::ServiceSpec = parsed(&o)?;
             let covered = crate::images::covered(&spec.pod, &patterns);
+            let data_digest = if spec.update.roll_on_data_change {
+                plan::compute_data_digest(&o.metadata.namespace, &spec.pod, &data_map)
+            } else {
+                String::new()
+            };
             Some(Service {
                 object: o,
                 spec,
                 refused: Default::default(),
                 covered,
+                data_digest,
             })
         })
         .collect();

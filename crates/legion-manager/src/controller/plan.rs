@@ -68,6 +68,65 @@ pub struct Service {
     /// An `ImagePolicy` covers one of its images: no task is made until the
     /// resolver has checked them, though it has nothing to resolve.
     pub covered: bool,
+    /// Content digest of referenced `Config` and `Secret` objects when
+    /// `spec.update.roll_on_data_change` is `true` (DESIGN.md §6.12); empty otherwise.
+    pub data_digest: String,
+}
+
+/// Deterministic 32-hex-char SHA-256 digest of all `Config` and `Secret`
+/// objects referenced by `pod.container_data_refs()`. Empty when the pod
+/// references no runtime data objects.
+pub fn compute_data_digest(
+    namespace: &str,
+    pod: &PodSpec,
+    data: &BTreeMap<(Kind, String, String), Option<Vec<u8>>>,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let refs = pod.container_data_refs();
+    if refs.is_empty() {
+        return String::new();
+    }
+    let mut h = Sha256::new();
+    for (kind, name) in refs {
+        h.update(kind.as_str().as_bytes());
+        h.update(b"\0");
+        h.update(name.as_bytes());
+        h.update(b"\0");
+        match data.get(&(kind, namespace.to_owned(), name)) {
+            Some(Some(bytes)) => {
+                h.update(b"present\0");
+                h.update((bytes.len() as u64).to_le_bytes());
+                h.update(bytes);
+            }
+            Some(None) => {
+                h.update(b"unsynced\0");
+            }
+            None => {
+                h.update(b"missing\0");
+            }
+        }
+    }
+    let digest = h.finalize();
+    let mut out = String::with_capacity(32);
+    for b in &digest[..16] {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// True when `t` runs `s`'s current pod and (when `rollOnDataChange` is on)
+/// matches `s.data_digest`.
+fn task_current(t: &Task, s: &Service) -> bool {
+    t.spec.pod == s.spec.pod
+        && (!s.spec.update.roll_on_data_change
+            || t.object
+                .metadata
+                .labels
+                .get(legion_api::data::LABEL_DATA_DIGEST)
+                .map(String::as_str)
+                .unwrap_or("")
+                == s.data_digest.as_str())
 }
 
 #[derive(Debug, Clone)]
@@ -793,7 +852,7 @@ fn service(
             for t in list.iter().filter(|t| t.active() && !t.placed()) {
                 plan.actions.push(stop(t));
             }
-            let current = |t: &Task| t.active() && t.placed() && t.spec.pod == s.spec.pod;
+            let current = |t: &Task| t.active() && t.placed() && task_current(t, s);
             if list
                 .iter()
                 .any(|t| current(t) && t.status.state == TaskState::Running && t.status.ready)
@@ -868,7 +927,7 @@ fn service(
     // A task is current if it runs the service's pod as it is now. Other
     // spec changes (replicas, placement, update settings) bump the
     // generation too, but replace nothing.
-    let current_pod = |t: &Task| t.spec.pod == s.spec.pod;
+    let current_pod = |t: &Task| task_current(t, s);
 
     // Rolling update budget: slots mid-update count against parallelism,
     // until their new task is ready and has run for the update's delay.
@@ -1252,6 +1311,11 @@ fn service(
         spec: Some(s.spec.clone()),
         update,
         autoscale,
+        data_digest: if s.spec.update.roll_on_data_change {
+            s.data_digest.clone()
+        } else {
+            String::new()
+        },
         // Written by the resolver, not by this pass.
         images,
         linux_images: running
@@ -1498,18 +1562,21 @@ fn track_update(
 ) -> Option<Option<UpdateStatus>> {
     let mut update = previous.update.clone();
     if let Some(old) = previous.spec.as_ref()
-        && old.pod != s.spec.pod
+        && (old.pod != s.spec.pod
+            || (s.spec.update.roll_on_data_change && previous.data_digest != s.data_digest))
     {
+        let pod_changed = old.pod != s.spec.pod;
         // Back to the spec before a forward update. Going to the spec a
         // rollback undoes, under way or done, is a new update: the
         // rollback's tasks have returned to its snapshot, or drop it.
-        let back = update.as_ref().is_some_and(|u| {
-            u.previous == s.spec
-                && matches!(
-                    u.state,
-                    UpdateState::Updating | UpdateState::Paused | UpdateState::Completed
-                )
-        });
+        let back = pod_changed
+            && update.as_ref().is_some_and(|u| {
+                u.previous == s.spec
+                    && matches!(
+                        u.state,
+                        UpdateState::Updating | UpdateState::Paused | UpdateState::Completed
+                    )
+            });
         // A rollback returns to the snapshot of the update it undoes.
         let snapshot = match &update {
             Some(u) if back => u.snapshot.clone(),
@@ -1522,7 +1589,11 @@ fn track_update(
             } else {
                 UpdateState::Updating
             },
-            message: String::new(),
+            message: if pod_changed {
+                String::new()
+            } else {
+                "data changed".to_owned()
+            },
             generation: s.object.metadata.generation,
             previous: old.clone(),
             // From the tasks that ran it: the status has the new pod's
@@ -1541,7 +1612,7 @@ fn track_update(
     let monitor = s.spec.update.monitor.as_std();
     let failed = tasks.iter().find(|t| {
         t.spec.service_generation >= u.generation
-            && t.spec.pod == s.spec.pod
+            && task_current(t, s)
             && t.failed()
             && match (
                 memory.running_at.get(t.uid()),
@@ -1569,6 +1640,11 @@ fn track_update(
         (_, FailureAction::Pause) => {
             u.state = UpdateState::Paused;
             u.message = format!("update paused: {why}");
+        }
+        (_, FailureAction::Rollback) if u.previous.pod == s.spec.pod => {
+            // A data-only rollout cannot roll back the Config/Secret object itself.
+            u.state = UpdateState::Paused;
+            u.message = format!("update paused (data change cannot roll back): {why}");
         }
         (_, FailureAction::Rollback) => {
             // The spec goes back as it was, and the status with it: the
@@ -1745,6 +1821,12 @@ fn new_task(
         .metadata
         .labels
         .insert(LABEL_SERVICE.to_owned(), svc.clone());
+    if s.spec.update.roll_on_data_change && !s.data_digest.is_empty() {
+        object.metadata.labels.insert(
+            legion_api::data::LABEL_DATA_DIGEST.to_owned(),
+            s.data_digest.clone(),
+        );
+    }
     Task {
         object,
         spec,
@@ -2533,6 +2615,7 @@ mod tests {
                 spec,
                 refused: BTreeSet::new(),
                 covered: false,
+                data_digest: String::new(),
             }
         };
         let n_old = make_node("n-old", 6);
@@ -2572,6 +2655,7 @@ mod tests {
             spec,
             refused: BTreeSet::new(),
             covered: false,
+            data_digest: String::new(),
         };
         let volumes = Volumes::new();
         let err = eligible(&make_node("n7", 7), &svc, &volumes, &[]).unwrap_err();

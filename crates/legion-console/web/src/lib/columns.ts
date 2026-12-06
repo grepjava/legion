@@ -168,6 +168,17 @@ export function columns(kind: string): Column[] {
             const lb = o.spec?.endpoint?.loadBalancer;
             return lb ? `${lb.address} (vhid ${lb.vhid})` : s(o.status?.virtualIp);
           }
+        },
+        {
+          label: t('Roll on data change'),
+          only: 'details',
+          value: (o) => (o.spec?.update?.rollOnDataChange ? t('yes') : '')
+        },
+        {
+          label: t('Data digest'),
+          only: 'details',
+          quiet: true,
+          value: (o) => s(o.status?.dataDigest)
         }
       ];
     case 'Job':
@@ -442,6 +453,32 @@ export function columns(kind: string): Column[] {
         },
         { label: t('Message'), value: (o) => s(o.status?.message), only: 'details' }
       ];
+    case 'Secret':
+      return [
+        {
+          label: t('Source'),
+          value: (o) => {
+            const ext = o.spec?.external as Record<string, unknown> | undefined;
+            if (!ext) return t('static');
+            if (ext.vault) return 'vault';
+            if (ext.aws) return 'aws';
+            if (ext.s3) return 's3';
+            if (ext.age) return 'age';
+            return t('external');
+          }
+        },
+        {
+          label: t('State'),
+          value: (o) => (o.spec?.external ? s(o.status?.state ?? 'pending') : ''),
+          state: true
+        },
+        {
+          label: t('Last sync'),
+          value: (o) => (o.status?.lastSync ? new Date(o.status.lastSync).toLocaleString() : '')
+        },
+        { label: t('Digest'), only: 'details', quiet: true, value: (o) => s(o.status?.digest) },
+        { label: t('Message'), only: 'details', value: (o) => s(o.status?.message) }
+      ];
     case 'RoleBinding':
       return [
         { label: t('User'), value: (o) => s(o.spec?.user) },
@@ -479,6 +516,7 @@ export function tone(state: string): string {
     case 'drifted':
     case 'suspended':
       return 'wait';
+    case 'error':
     case 'failed':
     case 'failing':
     case 'rejected':

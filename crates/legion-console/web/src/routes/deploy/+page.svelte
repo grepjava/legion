@@ -255,6 +255,10 @@
             </label>
           {/if}
         {/if}
+        <label class="inline-check">
+          <input type="checkbox" bind:checked={form.rollOnDataChange} />
+          <span>{t('Roll out automatically when a referenced Config or Secret changes')}</span>
+        </label>
       {:else if step === 'storage'}
         {#if isVm}
           <label

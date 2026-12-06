@@ -89,6 +89,7 @@ impl Job {
             },
             refused: Default::default(),
             covered: self.covered,
+            data_digest: String::new(),
         }
     }
 }

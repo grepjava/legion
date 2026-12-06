@@ -108,7 +108,14 @@ pub fn admit(obj: &mut Object) -> Result<(), Error> {
             s.check_names(&obj.metadata.name)?;
             Ok(v)
         }),
-        Kind::Secret | Kind::Config => normalise::<DataSpec>(spec),
+        Kind::Secret => parse::<DataSpec>(&spec).and_then(|mut d| {
+            d.admit_secret()?;
+            Ok(serde_json::to_value(d).expect("spec serialises"))
+        }),
+        Kind::Config => parse::<DataSpec>(&spec).and_then(|mut d| {
+            d.admit_config()?;
+            Ok(serde_json::to_value(d).expect("spec serialises"))
+        }),
         Kind::Volume => normalise::<VolumeSpec>(spec),
         Kind::Task => return Err(Error::Managed(obj.kind)),
         Kind::RoleBinding => normalise::<crate::rbac::RoleBindingSpec>(spec),

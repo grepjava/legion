@@ -226,6 +226,47 @@ pub async fn sync_git_repo(
     }
 }
 
+/// `legion secret sync`: request an immediate re-sync of an external or
+/// `age`-encrypted `Secret` by bumping `spec.external.syncRequestedAt`.
+pub async fn sync_secret(
+    api: &mut impl ObjectsApi,
+    namespace: String,
+    name: String,
+) -> Result<String, Status> {
+    let r#ref = ObjectRef {
+        kind: Kind::Secret.to_string(),
+        namespace,
+        name,
+    };
+    loop {
+        let mut object = read(api.get(r#ref.clone()).await?)?;
+        let Some(ext) = object.spec.get_mut("external").and_then(|v| v.as_object_mut()) else {
+            return Err(Status::failed_precondition(format!(
+                "{} is a static Secret (no spec.external configured)",
+                object.key()
+            )));
+        };
+        let last = ext
+            .get("syncRequestedAt")
+            .and_then(|v| v.as_str())
+            .and_then(legion_api::clock::parse);
+        let at = last.map_or(legion_api::clock::now(), |l| {
+            legion_api::clock::now().max(l + 1)
+        });
+        ext.insert(
+            "syncRequestedAt".to_owned(),
+            legion_api::clock::format(at).into(),
+        );
+        if let Some(resp) = write_over(api, &object).await? {
+            return Ok(format!(
+                "{} sync requested (version {})",
+                object.key(),
+                resp.object.unwrap_or_default().version
+            ));
+        }
+    }
+}
+
 /// `legion replication switchover` and `failover`: a replicated Service's
 /// request for a new primary (`to`, or for a switchover the replica
 /// furthest ahead), which the leader acts on once (DESIGN.md §6.9); what
