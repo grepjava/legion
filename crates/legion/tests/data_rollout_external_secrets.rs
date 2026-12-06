@@ -29,12 +29,12 @@ mod common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{Lab, text, wait};
-use serde_json::Value;
 
 const IMAGE: &str = "docker.io/freebsd/freebsd-notoolchain:15.1";
 const NS: &str = "extsec";
@@ -165,31 +165,37 @@ fn apply_yaml(lab: &Lab, file_name: &str, yaml: &str) {
     lab.ok(&["apply", "-f", p.to_str().unwrap()]);
 }
 
-fn running_task(lab: &Lab, service: &str) -> Option<(String, Option<String>)> {
-    let raw = lab.ok(&["list", "task", "-n", NS, "-o", "json"]);
-    let tasks: Vec<Value> = serde_json::from_str(&raw).unwrap_or_default();
-    tasks.into_iter().find_map(|t| {
+fn running_task(lab: &Lab, service: &str) -> Option<(String, String, Option<String>)> {
+    lab.list("tasks", NS).into_iter().find_map(|t| {
         let svc = t["spec"]["service"].as_str()?;
         let state = t["status"]["state"].as_str()?;
         if svc == service && state == "running" {
             let name = t["metadata"]["name"].as_str()?.to_owned();
+            let uid = t["metadata"]["uid"].as_str()?.to_owned();
             let digest = t["metadata"]["labels"]["legion.data-digest"]
                 .as_str()
                 .map(str::to_owned);
-            Some((name, digest))
+            Some((name, uid, digest))
         } else {
             None
         }
     })
 }
 
-fn wait_running_task(lab: &Lab, service: &str, exclude: Option<&str>) -> (String, Option<String>) {
+fn wait_running_task(
+    lab: &Lab,
+    service: &str,
+    exclude: Option<&str>,
+) -> (String, String, Option<String>) {
     let mut found = None;
-    wait(&format!("running task for {service} (excluding {exclude:?})"), 120, || {
-            if let Some((name, digest)) = running_task(lab, service)
+    wait(
+        &format!("running task for {service} (excluding {exclude:?})"),
+        120,
+        || {
+            if let Some((name, uid, digest)) = running_task(lab, service)
                 && exclude != Some(name.as_str())
             {
-                found = Some((name, digest));
+                found = Some((name, uid, digest));
                 return true;
             }
             false
@@ -333,9 +339,9 @@ spec:\n\
     apply_yaml(&lab, "svc-auto.yaml", &make_svc("svc-auto", true));
     apply_yaml(&lab, "svc-static.yaml", &make_svc("svc-static", false));
 
-    let (auto_t1, d1) = wait_running_task(&lab, "svc-auto", None);
+    let (auto_t1, auto_uid1, d1) = wait_running_task(&lab, "svc-auto", None);
     let d1 = d1.expect("svc-auto task carries legion.data-digest");
-    let (static_t1, static_d) = wait_running_task(&lab, "svc-static", None);
+    let (static_t1, _, static_d) = wait_running_task(&lab, "svc-static", None);
     assert!(
         static_d.is_none(),
         "svc-static must not stamp legion.data-digest"
@@ -351,10 +357,12 @@ spec:\n\
         exec_read(&lab, &static_t1, read_all),
         "cfg-v1|age-v1|vault-v1"
     );
-    let fs_type = exec_read(&lab, &auto_t1, "df -T /run/secrets | tail -n 1");
+    let host_mounts = text(&Command::new("mount").output().unwrap().stdout);
     assert!(
-        fs_type.contains("tmpfs"),
-        "secrets mount must be tmpfs, got: {fs_type}"
+        host_mounts
+            .lines()
+            .any(|l| l.contains(&auto_uid1) && l.contains("tmpfs")),
+        "task secrets must live on host tmpfs for uid {auto_uid1}; mounts:\n{host_mounts}"
     );
 
     step("edit Config app-cfg -> cfg-v2: svc-auto rolls automatically, svc-static stays untouched");
@@ -365,7 +373,7 @@ spec:\n\
             "apiVersion: legion/v1\nkind: Config\nmetadata: {{ name: app-cfg, namespace: {NS} }}\nspec:\n  text: cfg-v2\n"
         ),
     );
-    let (auto_t2, d2) = wait_running_task(&lab, "svc-auto", Some(&auto_t1));
+    let (auto_t2, _, d2) = wait_running_task(&lab, "svc-auto", Some(&auto_t1));
     let d2 = d2.expect("new svc-auto task carries updated digest");
     assert_ne!(d1, d2, "digest must change after Config edit");
     assert_eq!(
@@ -373,7 +381,9 @@ spec:\n\
         "cfg-v2|age-v1|vault-v1"
     );
     assert_eq!(
-        running_task(&lab, "svc-static").map(|(n, _)| n).as_deref(),
+        running_task(&lab, "svc-static")
+            .map(|(n, _, _)| n)
+            .as_deref(),
         Some(static_t1.as_str()),
         "svc-static must not roll on Config edit"
     );
@@ -400,13 +410,12 @@ spec:\n\
         text(&failed_sync.stderr)
     );
     wait("external-secret-sync-failed alert raised", 20, || {
-            let out = lab.ok(&["alerts", "-n", NS]);
-            out.contains("external-secret-sync-failed") && out.contains("vault-secret")
-        },
-    );
+        let out = lab.ok(&["alerts", "-n", NS]);
+        out.contains("external-secret-sync-failed") && out.contains("vault-secret")
+    });
     // Task still running untouched with retained value!
     assert_eq!(
-        running_task(&lab, "svc-auto").map(|(n, _)| n).as_deref(),
+        running_task(&lab, "svc-auto").map(|(n, _, _)| n).as_deref(),
         Some(auto_t2.as_str())
     );
     assert_eq!(
@@ -427,11 +436,10 @@ spec:\n\
         "15s",
     ]);
     wait("external-secret-sync-failed alert cleared", 20, || {
-            let out = lab.ok(&["alerts", "-n", NS]);
-            !out.contains("external-secret-sync-failed")
-        },
-    );
-    let (auto_t3, d3) = wait_running_task(&lab, "svc-auto", Some(&auto_t2));
+        let out = lab.ok(&["alerts", "-n", NS]);
+        !out.contains("external-secret-sync-failed")
+    });
+    let (auto_t3, _, d3) = wait_running_task(&lab, "svc-auto", Some(&auto_t2));
     let d3 = d3.expect("digest present after Vault rotation");
     assert_ne!(d2, d3);
     assert_eq!(
@@ -455,7 +463,7 @@ spec:\n\
         "age-key",
     ]);
     apply_yaml(&lab, "age-v2.yaml", &age_yaml_v2);
-    let (auto_t4, d4) = wait_running_task(&lab, "svc-auto", Some(&auto_t3));
+    let (auto_t4, _, d4) = wait_running_task(&lab, "svc-auto", Some(&auto_t3));
     let d4 = d4.expect("digest present after age rotation");
     assert_ne!(d3, d4);
     assert_eq!(
@@ -463,15 +471,16 @@ spec:\n\
         "cfg-v2|age-v2|vault-v2"
     );
     assert_eq!(
-        running_task(&lab, "svc-static").map(|(n, _)| n).as_deref(),
+        running_task(&lab, "svc-static")
+            .map(|(n, _, _)| n)
+            .as_deref(),
         Some(static_t1.as_str()),
         "svc-static remained on its initial task throughout"
     );
 
     step("clean up namespace and verify zero leftover tasks");
-    lab.ok(&["delete", "namespace", NS]);
+    lab.ok(&["delete", "namespace", NS, "--with-contents"]);
     wait("all extsec tasks removed", 60, || {
-        let raw = lab.ok(&["list", "task", "-n", NS, "-o", "json"]);
-        serde_json::from_str::<Vec<Value>>(&raw).is_ok_and(|v| v.is_empty())
+        lab.list("tasks", NS).is_empty()
     });
 }

@@ -1875,6 +1875,7 @@ fn secret_encrypt(
             anyhow::anyhow!("--key-secret is required when emitting a Secret YAML manifest (--name)")
         })?;
         let mut out = String::new();
+        out.push_str("apiVersion: legion/v1\n");
         out.push_str("kind: Secret\n");
         out.push_str("metadata:\n");
         out.push_str(&format!("  name: {secret_name}\n"));
