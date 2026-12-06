@@ -3401,9 +3401,9 @@ fn autoscale_admission() {
     let ok = admit(SCALED).unwrap();
     assert_eq!(ok.replicas, Some(1), "starts at min");
     for (bad, why) in [
-        (SCALED.replace("min: 1", "min: 0"), "at least 1"),
+        (SCALED.replace("min: 1", "min: 0"), "scale-to-zero"),
         (SCALED.replace("max: 5", "max: 0"), "min at most max"),
-        (SCALED.replace("cpu: 50, ", ""), "cpu or memory"),
+        (SCALED.replace("cpu: 50, ", ""), "at least one target"),
         (
             SCALED
                 .replace("cpu: 50, ", "memory: 80, ")
@@ -6708,3 +6708,196 @@ pod:
     assert_ne!(d1, d2);
 }
 
+
+#[test]
+fn autoscale_by_rps_concurrency_and_p95_latency() {
+    let mut w = World::new();
+    w.node("n1", &[]);
+    w.node("n2", &[]);
+    w.node("n3", &[]);
+    w.service(
+        "web",
+        "autoscale: { min: 1, max: 5, rps: 10, concurrency: 5, p95Latency: 100ms, downDelay: 30s }
+pod:
+  containers:
+    - name: app
+      image: app:1",
+    );
+    w.settle();
+    assert_eq!(w.running().len(), 1);
+
+    // 1. RPS spike (35 RPS with target 10 -> 4 replicas) even at zero CPU.
+    w.memory.ingress.insert(
+        ("shop".into(), "web".into()),
+        crate::usage::AggregatedIngress {
+            rps: 35.0,
+            in_flight: 2,
+            p95_latency_ms: Some(20),
+        },
+    );
+    w.settle();
+    assert_eq!(w.running().len(), 4);
+    let st = w.scaled("web");
+    assert_eq!(st.replicas, 4);
+    assert_eq!(st.rps, Some(35.0));
+    assert_eq!(st.in_flight, Some(2));
+    assert_eq!(st.p95_latency_ms, Some(20));
+    assert!(!st.scaled_to_zero);
+
+    // 2. Within +/-10% deadband (37 RPS on 4 replicas = 9.25 vs 10) keeps 4.
+    w.memory.ingress.insert(
+        ("shop".into(), "web".into()),
+        crate::usage::AggregatedIngress {
+            rps: 37.0,
+            in_flight: 1,
+            p95_latency_ms: Some(20),
+        },
+    );
+    w.advance(40);
+    w.settle();
+    assert_eq!(w.running().len(), 4);
+
+    // 3. Concurrency spike (25 in-flight with target 5 -> 5 replicas, capped at max).
+    w.memory.ingress.insert(
+        ("shop".into(), "web".into()),
+        crate::usage::AggregatedIngress {
+            rps: 5.0,
+            in_flight: 25,
+            p95_latency_ms: Some(20),
+        },
+    );
+    w.settle();
+    assert_eq!(w.running().len(), 5);
+
+    // 4. Low traffic waits for downDelay (30s) before shrinking to min=1.
+    w.memory.ingress.clear();
+    w.advance(15);
+    w.settle();
+    assert_eq!(w.running().len(), 5);
+    w.advance(20);
+    w.settle();
+    assert_eq!(w.running().len(), 1);
+
+    // 5. p95 latency spike (250ms vs 100ms target on 1 replica -> ceil(1 * 2.5) = 3).
+    w.memory.ingress.insert(
+        ("shop".into(), "web".into()),
+        crate::usage::AggregatedIngress {
+            rps: 2.0,
+            in_flight: 1,
+            p95_latency_ms: Some(250),
+        },
+    );
+    let p = w.plan();
+    w.apply(p.actions);
+    assert_eq!(w.scaled("web").replicas, 3);
+    assert_eq!(w.tasks.len(), 3);
+}
+
+#[test]
+fn scale_to_zero_idles_down_and_wakes_on_request_without_flapping() {
+    let mut w = World::new();
+    w.node("n1", &[]);
+    w.service(
+        "api",
+        "replicas: 1
+autoscale: { min: 0, max: 4, rps: 10, concurrency: 2, downDelay: 10s, idleTimeout: 15s }
+pod:
+  containers:
+    - name: app
+      image: app:1",
+    );
+    w.settle();
+    assert_eq!(w.running().len(), 1);
+    assert!(!w.scaled("api").scaled_to_zero);
+
+    // Stays at 1 while idle < idleTimeout (15s), even past downDelay (10s).
+    w.advance(12);
+    w.settle();
+    assert_eq!(w.running().len(), 1);
+
+    // Once idle >= idleTimeout (15s), scales down to 0 and marks scaledToZero.
+    w.advance(4);
+    w.settle();
+    assert_eq!(w.running().len(), 0);
+    let st = w.scaled("api");
+    assert_eq!(st.replicas, 0);
+    assert!(st.scaled_to_zero);
+
+    // Stale wake timestamp from BEFORE it scaled to 0 does NOT wake it.
+    let stale_wake = w.now - Duration::from_secs(5);
+    w.memory.wakes.insert(("shop".into(), "api".into()), stale_wake);
+    w.settle();
+    assert_eq!(w.running().len(), 0);
+
+    // Fresh WakeService timestamp wakes 0 -> 1 immediately.
+    let fresh_wake = w.now;
+    w.memory.wakes.insert(("shop".into(), "api".into()), fresh_wake);
+    w.settle();
+    assert_eq!(w.running().len(), 1);
+    assert!(!w.scaled("api").scaled_to_zero);
+
+    // Stays warm for a full idleTimeout (15s) after waking, then returns to 0.
+    w.advance(10);
+    w.settle();
+    assert_eq!(w.running().len(), 1);
+    w.advance(6);
+    w.settle();
+    assert_eq!(w.running().len(), 0);
+    assert!(w.scaled("api").scaled_to_zero);
+
+    // Burst wake with 6 queued in-flight requests (concurrency target 2) wakes directly to 3!
+    let burst_wake = w.now;
+    w.memory.wakes.insert(("shop".into(), "api".into()), burst_wake);
+    w.memory.ingress.insert(
+        ("shop".into(), "api".into()),
+        crate::usage::AggregatedIngress {
+            rps: 0.0,
+            in_flight: 6,
+            p95_latency_ms: None,
+        },
+    );
+    w.settle();
+    assert_eq!(w.running().len(), 3);
+}
+
+#[test]
+fn scale_to_zero_does_not_abort_slow_image_pull_before_ready() {
+    let mut w = World::new();
+    w.node("n1", &[]);
+    w.service(
+        "api",
+        "replicas: 1
+autoscale: { min: 0, max: 3, rps: 10, downDelay: 5s, idleTimeout: 10s }
+pod:
+  containers:
+    - name: app
+      image: app:1",
+    );
+    let p = w.plan();
+    w.apply(p.actions);
+    assert_eq!(w.tasks.len(), 1);
+
+    // Simulate a 25-second image pull (longer than idleTimeout=10s): task is Preparing.
+    w.tasks[0].status.state = TaskState::Preparing;
+    w.tasks[0].status.ready = false;
+    w.tasks[0].object.status = serde_json::to_value(&w.tasks[0].status).unwrap();
+    for _ in 0..5 {
+        w.advance(5);
+        let p = w.plan();
+        w.apply(p.actions);
+        assert_eq!(w.scaled("api").replicas, 1, "must not scale to 0 while Preparing");
+        assert!(!w.scaled("api").scaled_to_zero);
+    }
+
+    // Once the task becomes Running + ready, idleTimeout starts ticking from now.
+    w.tasks[0].status.state = TaskState::Running;
+    w.tasks[0].status.ready = true;
+    w.tasks[0].object.status = serde_json::to_value(&w.tasks[0].status).unwrap();
+    w.advance(6);
+    w.settle();
+    assert_eq!(w.running().len(), 1);
+    w.advance(6);
+    w.settle();
+    assert_eq!(w.running().len(), 0);
+    assert!(w.scaled("api").scaled_to_zero);
+}

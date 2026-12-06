@@ -257,6 +257,18 @@ pub struct Memory {
     pub usage: BTreeMap<String, (String, legion_api::dispatch::TaskUsage)>,
     /// The autoscaler's recent recommendations, by service uid.
     pub recommended: BTreeMap<String, Vec<(Instant, u32)>>,
+    /// Aggregated cluster-wide HTTP ingress metrics by `(namespace, service)`;
+    /// set before each controller pass (DESIGN.md §6.13).
+    pub ingress: BTreeMap<(String, String), crate::usage::AggregatedIngress>,
+    /// Recent `Dispatcher.WakeService` timestamps by `(namespace, service)`;
+    /// set before each controller pass (DESIGN.md §6.13).
+    pub wakes: BTreeMap<(String, String), Instant>,
+    /// Last moment this leader saw HTTP traffic, a wake request, or a running
+    /// replica for each autoscaled Service (by uid), for `idleTimeout`.
+    pub last_traffic: BTreeMap<String, Instant>,
+    /// Moment each scale-to-zero Service (by uid) transitioned to 0 replicas,
+    /// so stale wake timestamps from before scale-down never re-wake it.
+    pub scaled_to_zero_at: BTreeMap<String, Instant>,
     /// This leader's first pass: tasks failed by then were judged by the
     /// leader before, which knew how long they ran.
     pub began: Option<Instant>,
@@ -783,7 +795,7 @@ fn service(
         list.sort_by(|a, b| a.uid().cmp(b.uid()));
     }
 
-    let (replicas, autoscale) = autoscale::replicas(s, tasks, &previous, memory, now);
+    let (replicas, autoscale) = autoscale::replicas(s, tasks, &previous, memory, now, plan);
     let wanted: Vec<Slot> = match s.spec.mode {
         // Stopped: every slot goes, as for a scale to 0.
         _ if s.spec.stopped => Vec::new(),

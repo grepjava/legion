@@ -37,6 +37,7 @@ mod identity;
 mod image_ops;
 pub mod ingress;
 mod ingress_controls;
+mod ingress_metrics;
 mod logins;
 mod memory;
 pub mod metrics;
@@ -397,6 +398,7 @@ impl<R: Runtime, C: Control> Agent<R, C> {
                 host_reads(sys.clone(), control.clone(), hosted.clone())
             })
         };
+        let ingress_metrics = Arc::new(ingress::IngressMetrics::new());
         let heartbeats = {
             let (heard, lease, control, node) = (
                 heard.clone(),
@@ -405,6 +407,7 @@ impl<R: Runtime, C: Control> Agent<R, C> {
                 ctx.node.clone(),
             );
             let (members, every) = (ctx.members.clone(), self.usage_period);
+            let ingress_metrics = ingress_metrics.clone();
             let metrics = metrics::AgentMetrics {
                 runtime: ctx.runtime.clone(),
                 sys: ctx.sys.clone(),
@@ -419,6 +422,7 @@ impl<R: Runtime, C: Control> Agent<R, C> {
                     node.clone(),
                     carp_states.clone(),
                     (lacks.clone(), hosted.clone(), members.clone()),
+                    ingress_metrics.clone(),
                     metrics.clone(),
                     every,
                 )
@@ -479,6 +483,18 @@ impl<R: Runtime, C: Control> Agent<R, C> {
         let mut ingress = Vec::new();
         if self.ingress.is_some() || self.ingress_tls.is_some() {
             let routes = ctx.control.routes();
+            let wake_control = ctx.control.clone();
+            let wake_node = ctx.node.clone();
+            let wake = Arc::new(ingress::WakeCoordinator::new(Arc::new(move |ns, svc| {
+                let control = wake_control.clone();
+                let node = wake_node.clone();
+                Box::pin(async move {
+                    control
+                        .wake_service(&node, &ns, &svc)
+                        .await
+                        .map_err(|e| e.to_string())
+                })
+            })));
             for (addr, https) in [(self.ingress, false), (self.ingress_tls, true)] {
                 let Some(addr) = addr else { continue };
                 let listener = match tokio::net::TcpListener::bind(addr).await {
@@ -492,7 +508,13 @@ impl<R: Runtime, C: Control> Agent<R, C> {
                 if !https {
                     ingress.push(watched(
                         "ingress",
-                        ingress::serve(listener, routes.clone(), endpoints.clone()),
+                        ingress::serve_with(
+                            listener,
+                            routes.clone(),
+                            endpoints.clone(),
+                            ingress_metrics.clone(),
+                            Some(wake.clone()),
+                        ),
                     ));
                     continue;
                 }
@@ -516,7 +538,14 @@ impl<R: Runtime, C: Control> Agent<R, C> {
                 ));
                 ingress.push(watched(
                     "ingress-tls",
-                    ingress::serve_tls(listener, routes.clone(), endpoints.clone(), certificates),
+                    ingress::serve_tls_with(
+                        listener,
+                        routes.clone(),
+                        endpoints.clone(),
+                        certificates,
+                        ingress_metrics.clone(),
+                        Some(wake.clone()),
+                    ),
                 ));
             }
         }
@@ -1375,6 +1404,7 @@ async fn host_checks(sys: Arc<dyn Sys>, zfs_root: Option<String>, lacks: Lacks) 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn heartbeats<R: Runtime, C: Control>(
     (heard, lease): (
         Arc<std::sync::Mutex<(tokio::time::Instant, Duration)>>,
@@ -1384,6 +1414,7 @@ async fn heartbeats<R: Runtime, C: Control>(
     node: String,
     carp: CarpStates,
     (lacks, hosted, members): (Lacks, Hosted, task::Members),
+    ingress_metrics: Arc<ingress::IngressMetrics>,
     metrics: metrics::AgentMetrics<R>,
     usage_period: Duration,
 ) {
@@ -1395,6 +1426,7 @@ async fn heartbeats<R: Runtime, C: Control>(
     let mut usage_due = tokio::time::Instant::now();
     let mut prev_net = None;
     let mut prev_io = None;
+    let mut had_ingress = false;
     loop {
         let (usage, telemetry) = if tokio::time::Instant::now() >= usage_due {
             usage_due = tokio::time::Instant::now() + usage_period;
@@ -1417,6 +1449,16 @@ async fn heartbeats<R: Runtime, C: Control>(
             .values()
             .cloned()
             .collect();
+        let ingress_snap = ingress_metrics.snapshot();
+        let ingress_payload = if !ingress_snap.is_empty() {
+            had_ingress = true;
+            Some(ingress_snap)
+        } else if had_ingress {
+            had_ingress = false;
+            Some(Vec::new())
+        } else {
+            None
+        };
         match control
             .heartbeat(
                 &node,
@@ -1426,6 +1468,7 @@ async fn heartbeats<R: Runtime, C: Control>(
                 sending,
                 read.clone(),
                 reports,
+                ingress_payload,
             )
             .await
         {
@@ -1885,6 +1928,7 @@ mod tests {
             ordinals: BTreeMap::new(),
             job,
             load_balancer: None,
+            scale_to_zero: None,
         };
         let zone = zone(&vec![
             entry(false, Some(ip("10.201.0.1")), &["10.200.0.2"]),

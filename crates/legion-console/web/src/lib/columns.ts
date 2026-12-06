@@ -64,6 +64,7 @@ const s = (v: unknown) => (v === undefined || v === null ? '' : String(v));
 export function serviceState(o: LObject): string {
   if (o.spec?.stopped) return 'stopped';
   if (o.spec?.paused) return 'paused';
+  if (o.status?.autoscale?.scaledToZero && !Number(o.status?.desired ?? 0)) return 'idle';
   const want = Number(o.status?.desired ?? o.spec?.replicas ?? 0);
   const ready = Number(o.status?.ready ?? 0);
   return !want ? '' : ready >= want ? 'ready' : ready ? 'pending' : 'failed';
@@ -157,9 +158,11 @@ export function columns(kind: string): Column[] {
               ? t('stopped')
               : o.spec?.paused
                 ? t('paused {n}/{of}', { n: o.status?.paused ?? 0, of: o.status?.running ?? 0 })
-                : o.status
-                ? `${o.status.ready ?? 0}/${o.status.desired ?? 0}`
-                : '',
+                : o.status?.autoscale?.scaledToZero && !Number(o.status?.desired ?? 0)
+                  ? t('0/0 (idle)')
+                  : o.status
+                    ? `${o.status.ready ?? 0}/${o.status.desired ?? 0}`
+                    : '',
           tone: (o) => tone(serviceState(o))
         },
         {
@@ -167,6 +170,37 @@ export function columns(kind: string): Column[] {
           value: (o) => {
             const lb = o.spec?.endpoint?.loadBalancer;
             return lb ? `${lb.address} (vhid ${lb.vhid})` : s(o.status?.virtualIp);
+          }
+        },
+        {
+          label: t('Autoscale'),
+          only: 'details',
+          value: (o) => {
+            const a = o.spec?.autoscale;
+            if (!a) return '';
+            const targets: string[] = [];
+            if (a.cpu) targets.push(`${a.cpu}% CPU`);
+            if (a.memory) targets.push(`${a.memory}% mem`);
+            if (a.rps) targets.push(`${a.rps} rps`);
+            if (a.concurrency) targets.push(`${a.concurrency} in-flight`);
+            if (a.p95Latency) targets.push(`${a.p95Latency} p95`);
+            const range = `${a.min ?? 1}–${a.max}`;
+            const suffix = a.min === 0 ? ` (${t('scale to zero')})` : '';
+            return targets.length ? `${range}: ${targets.join(', ')}${suffix}` : `${range}${suffix}`;
+          }
+        },
+        {
+          label: t('Traffic'),
+          only: 'details',
+          value: (o) => {
+            const a = o.status?.autoscale;
+            if (!a) return '';
+            const parts: string[] = [];
+            if (a.rps !== undefined && a.rps !== null) parts.push(`${Number(a.rps).toFixed(1)} rps`);
+            if (a.inFlight !== undefined && a.inFlight !== null) parts.push(`${a.inFlight} in-flight`);
+            if (a.p95LatencyMs !== undefined && a.p95LatencyMs !== null) parts.push(`${a.p95LatencyMs}ms p95`);
+            if (a.scaledToZero) parts.push(t('scaled to zero'));
+            return parts.join(' · ');
           }
         },
         {

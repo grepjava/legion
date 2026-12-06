@@ -34,11 +34,14 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
-use legion_api::dispatch::{Endpoints, NamespacedRoute, Routes};
+use legion_api::dispatch::{Endpoints, NamespacedRoute, Routes, ScaleToZeroEndpoint};
 use legion_api::route::{BackendProtocol, RouteBackend, RouteCors, RouteHeaders};
 use crate::ingress_controls::{
     RateLimiter, WeightedPicker, apply_cors_preflight, apply_response_controls,
     apply_route_headers, cors_origin_allowed, match_rule_applies,
+};
+pub use crate::ingress_metrics::{
+    IngressMetrics, RequestGuard, WakeCoordinator, WakeError, WakeFn,
 };
 use legion_api::service::Protocol;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -82,9 +85,16 @@ struct Proxy {
     rng: SystemRandom,
     weights: Mutex<WeightedPicker>,
     rate_limiter: Mutex<RateLimiter>,
+    metrics: Arc<IngressMetrics>,
+    wake: Option<Arc<WakeCoordinator>>,
 }
 
 /// A matched route and its candidate backend addresses in round-robin order.
+enum ServiceLookup {
+    Ready(Vec<SocketAddr>, usize),
+    Zero(Option<ScaleToZeroEndpoint>),
+}
+
 struct ResolvedRoute {
     protocol: BackendProtocol,
     retries: Option<u32>,
@@ -92,6 +102,7 @@ struct ResolvedRoute {
     start: usize,
     headers: Option<RouteHeaders>,
     cors: Option<RouteCors>,
+    wake_deadline: Option<Instant>,
 }
 
 impl ResolvedRoute {
@@ -106,7 +117,19 @@ pub async fn serve(
     routes: watch::Receiver<Routes>,
     endpoints: watch::Receiver<Endpoints>,
 ) {
-    run(listener, routes, endpoints, None).await
+    serve_with(listener, routes, endpoints, Arc::new(IngressMetrics::new()), None).await
+}
+
+/// Serves HTTP on `listener`, reporting traffic into `metrics` and holding
+/// requests for scaled-to-zero Services via `wake`.
+pub async fn serve_with(
+    listener: TcpListener,
+    routes: watch::Receiver<Routes>,
+    endpoints: watch::Receiver<Endpoints>,
+    metrics: Arc<IngressMetrics>,
+    wake: Option<Arc<WakeCoordinator>>,
+) {
+    run(listener, routes, endpoints, None, metrics, wake).await
 }
 
 /// Serves HTTPS on `listener`, with the certificates `certificates` holds.
@@ -116,12 +139,33 @@ pub async fn serve_tls(
     endpoints: watch::Receiver<Endpoints>,
     certificates: Arc<Certificates>,
 ) {
+    serve_tls_with(
+        listener,
+        routes,
+        endpoints,
+        certificates,
+        Arc::new(IngressMetrics::new()),
+        None,
+    )
+    .await
+}
+
+/// Serves HTTPS on `listener`, reporting traffic into `metrics` and holding
+/// requests for scaled-to-zero Services via `wake`.
+pub async fn serve_tls_with(
+    listener: TcpListener,
+    routes: watch::Receiver<Routes>,
+    endpoints: watch::Receiver<Endpoints>,
+    certificates: Arc<Certificates>,
+    metrics: Arc<IngressMetrics>,
+    wake: Option<Arc<WakeCoordinator>>,
+) {
     let mut config = ServerConfig::builder()
         .with_no_client_auth()
         .with_cert_resolver(certificates);
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let acceptor = TlsAcceptor::from(Arc::new(config));
-    run(listener, routes, endpoints, Some(acceptor)).await
+    run(listener, routes, endpoints, Some(acceptor), metrics, wake).await
 }
 
 async fn run(
@@ -129,6 +173,8 @@ async fn run(
     routes: watch::Receiver<Routes>,
     endpoints: watch::Receiver<Endpoints>,
     tls: Option<TlsAcceptor>,
+    metrics: Arc<IngressMetrics>,
+    wake: Option<Arc<WakeCoordinator>>,
 ) {
     let make_connector = || {
         let mut connector = HttpConnector::new();
@@ -153,6 +199,8 @@ async fn run(
         rng: SystemRandom::new(),
         weights: Mutex::new(WeightedPicker::default()),
         rate_limiter: Mutex::new(RateLimiter::new()),
+        metrics,
+        wake,
     });
     loop {
         let (stream, client) = match listener.accept().await {
@@ -340,43 +388,48 @@ impl Proxy {
             .map(|(_, r)| r.clone())
     }
 
-    /// Chooses the target `(service, port)` for `route` (first matching canary
-    /// rule, else weighted backend via SWRR) and resolves its ready tasks.
-    fn resolve_backend(
+    fn select_service(
         &self,
         route: &NamespacedRoute,
         req_headers: &HeaderMap,
-    ) -> Result<ResolvedRoute, (StatusCode, String)> {
-        let (svc_name, svc_port): (String, Option<u16>) = if let Some(m) = route
+    ) -> Result<(String, Option<u16>), Box<Response<Body>>> {
+        if let Some(m) = route
             .spec
             .matches
             .iter()
             .find(|m| match_rule_applies(m, req_headers))
         {
-            (m.service.clone(), m.port)
-        } else {
-            let backends = route.spec.effective_backends();
-            let active: Vec<&RouteBackend> = backends.iter().filter(|b| b.weight > 0).collect();
-            if active.is_empty() {
-                return Err((
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    format!("route {}/{}: no active backend", route.namespace, route.name),
-                ));
-            }
-            let picked = self
-                .weights
-                .lock()
-                .unwrap()
-                .pick(&route.namespace, &route.name, &active);
-            (picked.service.clone(), picked.port)
-        };
+            return Ok((m.service.clone(), m.port));
+        }
+        let backends = route.spec.effective_backends();
+        let active: Vec<&RouteBackend> = backends.iter().filter(|b| b.weight > 0).collect();
+        if active.is_empty() {
+            return Err(Box::new(reply(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &format!("route {}/{}: no active backend", route.namespace, route.name),
+            )));
+        }
+        let picked = self
+            .weights
+            .lock()
+            .unwrap()
+            .pick(&route.namespace, &route.name, &active);
+        Ok((picked.service.clone(), picked.port))
+    }
+
+    fn lookup_service(
+        &self,
+        route: &NamespacedRoute,
+        svc_name: &str,
+        svc_port: Option<u16>,
+    ) -> Result<ServiceLookup, Box<Response<Body>>> {
         let endpoints = self.endpoints.borrow();
         let service = endpoints
             .iter()
             .find(|s| !s.job && s.namespace == route.namespace && s.name == svc_name)
             .ok_or_else(|| {
                 let what = format!("service {}/{svc_name}", route.namespace);
-                (StatusCode::SERVICE_UNAVAILABLE, format!("no {what}"))
+                Box::new(reply(StatusCode::SERVICE_UNAVAILABLE, &format!("no {what}")))
             })?;
         let tcp: Vec<_> = service
             .ports
@@ -393,13 +446,10 @@ impl Proxy {
                 "route {}/{}: service {svc_name} has no such port",
                 route.namespace, route.name
             );
-            (StatusCode::BAD_GATEWAY, why)
+            Box::new(reply(StatusCode::BAD_GATEWAY, &why))
         })?;
         if service.ready.is_empty() {
-            return Err((
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!("no ready task of {svc_name}"),
-            ));
+            return Ok(ServiceLookup::Zero(service.scale_to_zero));
         }
         let start = self.turn.fetch_add(1, Ordering::Relaxed) % service.ready.len();
         let addrs = service
@@ -407,14 +457,84 @@ impl Proxy {
             .iter()
             .map(|&ip: &Ipv4Addr| SocketAddr::from((ip, port.target)))
             .collect();
-        Ok(ResolvedRoute {
-            protocol: route.spec.protocol,
-            retries: route.spec.retries,
-            addrs,
-            start,
-            headers: route.spec.headers.clone(),
-            cors: route.spec.cors.clone(),
-        })
+        Ok(ServiceLookup::Ready(addrs, start))
+    }
+
+    async fn resolve_backend(
+        &self,
+        route: &NamespacedRoute,
+        req_headers: &HeaderMap,
+    ) -> Result<(ResolvedRoute, RequestGuard), Box<Response<Body>>> {
+        let (svc_name, svc_port) = self.select_service(route, req_headers)?;
+        let initial = self.lookup_service(route, &svc_name, svc_port)?;
+        let mut guard = self.metrics.begin_request(&route.namespace, &svc_name);
+        let (addrs, start, wake_deadline) = match initial {
+            ServiceLookup::Ready(addrs, start) => (addrs, start, None),
+            ServiceLookup::Zero(Some(cfg)) => {
+                let Some(wake) = &self.wake else {
+                    return Err(Box::new(reply(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        &format!("no ready task of {svc_name}"),
+                    )));
+                };
+                let mut eps = self.endpoints.clone();
+                let deadline = match wake
+                    .wait_for_ready(&route.namespace, &svc_name, &cfg, &mut eps)
+                    .await
+                {
+                    Ok(deadline) => deadline,
+                    Err(WakeError::QueueFull) => {
+                        let mut resp = reply(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            &format!("service {svc_name} wake queue full"),
+                        );
+                        resp.headers_mut()
+                            .insert(hyper::header::RETRY_AFTER, HeaderValue::from_static("1"));
+                        return Err(Box::new(resp));
+                    }
+                    Err(WakeError::Timeout) => {
+                        return Err(Box::new(reply(
+                            StatusCode::GATEWAY_TIMEOUT,
+                            &format!("timed out waking service {svc_name}"),
+                        )));
+                    }
+                    Err(WakeError::CannotWake) => {
+                        return Err(Box::new(reply(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            &format!("no ready task of {svc_name}"),
+                        )));
+                    }
+                };
+                guard.reset_latency_timer();
+                match self.lookup_service(route, &svc_name, svc_port)? {
+                    ServiceLookup::Ready(addrs, start) => (addrs, start, Some(deadline)),
+                    ServiceLookup::Zero(_) => {
+                        return Err(Box::new(reply(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            &format!("no ready task of {svc_name}"),
+                        )));
+                    }
+                }
+            }
+            ServiceLookup::Zero(None) => {
+                return Err(Box::new(reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &format!("no ready task of {svc_name}"),
+                )));
+            }
+        };
+        Ok((
+            ResolvedRoute {
+                protocol: route.spec.protocol,
+                retries: route.spec.retries,
+                addrs,
+                start,
+                headers: route.spec.headers.clone(),
+                cors: route.spec.cors.clone(),
+                wake_deadline,
+            },
+            guard,
+        ))
     }
 
     fn apply_forwarded_headers(
@@ -530,9 +650,9 @@ impl Proxy {
             return resp;
         }
 
-        let resolved = match self.resolve_backend(&route, req.headers()) {
+        let (resolved, mut metric_guard) = match self.resolve_backend(&route, req.headers()).await {
             Ok(b) => b,
-            Err((status, why)) => return reply(status, &why),
+            Err(resp) => return *resp,
         };
 
         let raw_pq = req.uri().path_and_query().map_or("/", |pq| pq.as_str());
@@ -543,7 +663,7 @@ impl Proxy {
             && let Some(ext_proto) = req.extensions().get::<hyper::ext::Protocol>().cloned()
         {
             return self
-                .handle_h2_connect(req, client, &host, &pq, &resolved, ext_proto)
+                .handle_h2_connect(req, client, &host, &pq, &resolved, ext_proto, &mut metric_guard)
                 .await;
         }
 
@@ -589,7 +709,10 @@ impl Proxy {
             let upgrade = hyper::upgrade::on(&mut req);
             let out_req = req.map(BodyExt::boxed);
             let mut resp = match self.client.request(out_req).await {
-                Ok(r) => r,
+                Ok(r) => {
+                    metric_guard.record_response();
+                    r
+                }
                 Err(e) => return format_error(backend, &e),
             };
             if resp.status() == StatusCode::SWITCHING_PROTOCOLS {
@@ -614,12 +737,12 @@ impl Proxy {
         }
 
         let max_retries = retry_budget(req.method(), resolved.retries, resolved.addrs.len());
+        let woke = resolved.wake_deadline.is_some();
         let (parts, incoming) = req.into_parts();
         let hint = incoming.size_hint();
-        let buffered_body = if max_retries > 0 && hint.exact() == Some(0) {
+        let buffered_body = if (max_retries > 0 || woke) && hint.exact() == Some(0) {
             Some(Bytes::new())
-        } else if max_retries > 0
-            && resolved.retries.is_some()
+        } else if (max_retries > 0 && resolved.retries.is_some() || woke)
             && hint.upper().is_some_and(|u| u <= MAX_RETRY_BODY)
         {
             match Limited::new(incoming, MAX_RETRY_BODY as usize)
@@ -636,12 +759,15 @@ impl Proxy {
             if let Err(e) = set_backend_target(&mut out, backend, &pq, resolved.protocol) {
                 return reply(StatusCode::BAD_REQUEST, &e);
             }
-            return self.send_once(out, backend, &resolved, origin.as_deref()).await;
+            return self
+                .send_once(out, backend, &resolved, origin.as_deref(), &mut metric_guard)
+                .await;
         };
 
         let body_bytes = buffered_body.expect("checked above");
         let attempts = (max_retries as usize) + 1;
-        for attempt in 0..attempts {
+        let mut attempt = 0usize;
+        loop {
             let backend = resolved.addr(attempt);
             let mut builder = Request::builder().method(parts.method.clone());
             if let Some(headers) = builder.headers_mut() {
@@ -660,6 +786,7 @@ impl Proxy {
             };
             match res {
                 Ok(mut resp) => {
+                    metric_guard.record_response();
                     clean_response_headers(resp.headers_mut(), resolved.protocol);
                     apply_response_controls(
                         resp.headers_mut(),
@@ -669,10 +796,21 @@ impl Proxy {
                     );
                     return resp.map(BodyExt::boxed);
                 }
+                Err(e)
+                    if e.is_connect()
+                        && resolved
+                            .wake_deadline
+                            .is_some_and(|d| Instant::now() < d) =>
+                {
+                    tracing::debug!(%backend, "woken backend still binding; retrying: {e}");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
                 Err(e) if attempt + 1 < attempts && is_retryable_error(&e) => {
+                    attempt += 1;
                     tracing::debug!(
                         %backend,
-                        attempt = attempt + 1,
+                        attempt,
                         "ingress retrying request on next backend: {e}"
                     );
                     continue;
@@ -680,7 +818,6 @@ impl Proxy {
                 Err(e) => return format_error(backend, &e),
             }
         }
-        reply(StatusCode::BAD_GATEWAY, "no backend answered")
     }
 
     async fn send_once(
@@ -689,6 +826,7 @@ impl Proxy {
         backend: SocketAddr,
         resolved: &ResolvedRoute,
         origin: Option<&str>,
+        metric_guard: &mut RequestGuard,
     ) -> Response<Body> {
         let res = match resolved.protocol {
             BackendProtocol::Http1 => self.client.request(req).await,
@@ -696,6 +834,7 @@ impl Proxy {
         };
         match res {
             Ok(mut resp) => {
+                metric_guard.record_response();
                 clean_response_headers(resp.headers_mut(), resolved.protocol);
                 apply_response_controls(
                     resp.headers_mut(),
@@ -713,6 +852,7 @@ impl Proxy {
     /// - Against an HTTP/1.1 backend: translates `:protocol = websocket` into
     ///   an HTTP/1.1 WebSocket upgrade (`101 Switching Protocols` → HTTP/2 `200 OK`).
     /// - Against an `h2c` backend: forwards the Extended CONNECT directly.
+    #[allow(clippy::too_many_arguments)]
     async fn handle_h2_connect(
         &self,
         mut req: Request<Incoming>,
@@ -721,6 +861,7 @@ impl Proxy {
         pq: &str,
         resolved: &ResolvedRoute,
         ext_proto: hyper::ext::Protocol,
+        metric_guard: &mut RequestGuard,
     ) -> Response<Body> {
         let backend = resolved.addr(0);
         let authority = req.uri().authority().map(|a| a.as_str().to_owned());
@@ -778,7 +919,10 @@ impl Proxy {
                     Err(e) => return reply(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
                 };
                 let mut resp = match self.client.request(out_req).await {
-                    Ok(r) => r,
+                    Ok(r) => {
+                        metric_guard.record_response();
+                        r
+                    }
                     Err(e) => return format_error(backend, &e),
                 };
                 if resp.status() != StatusCode::SWITCHING_PROTOCOLS {
@@ -824,7 +968,10 @@ impl Proxy {
                     Err(e) => return reply(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
                 };
                 let mut resp = match self.h2_client.request(out_req).await {
-                    Ok(r) => r,
+                    Ok(r) => {
+                        metric_guard.record_response();
+                        r
+                    }
                     Err(e) => return format_error(backend, &e),
                 };
                 if resp.status().is_success() {
@@ -1081,6 +1228,7 @@ mod tests {
             ordinals: Default::default(),
             job: false,
             load_balancer: None,
+            scale_to_zero: None,
         }
     }
 
@@ -2186,5 +2334,106 @@ mod tests {
         .await;
         assert_eq!(st_acme, StatusCode::OK);
         assert_eq!(body_acme, "tok123.thumb");
+    }
+
+    #[tokio::test]
+    async fn scale_to_zero_holds_request_wakes_and_forwards_transparently() {
+        use std::sync::atomic::AtomicUsize;
+
+        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let cfg = ScaleToZeroEndpoint {
+            wake_timeout_ms: 5_000,
+            max_wake_queue: 16,
+        };
+        let mut svc_zero = service("api", port, Vec::new());
+        svc_zero.scale_to_zero = Some(cfg);
+        let mut svc_ready = service("api", port, vec![Ipv4Addr::LOCALHOST]);
+        svc_ready.scale_to_zero = Some(cfg);
+
+        let (_routes_tx, routes) = watch::channel(vec![route("api", "api.example.org", "/", "api")]);
+        let (endpoints_tx, endpoints) = watch::channel(vec![svc_zero]);
+        let metrics = Arc::new(IngressMetrics::new());
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes2 = wakes.clone();
+        let eps_tx = endpoints_tx.clone();
+        let wake = Arc::new(WakeCoordinator::new(Arc::new(move |ns, svc| {
+            let wakes = wakes2.clone();
+            let eps_tx = eps_tx.clone();
+            let svc_ready = svc_ready.clone();
+            Box::pin(async move {
+                assert_eq!(ns, "shop");
+                assert_eq!(svc, "api");
+                wakes.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    eps_tx.send_replace(vec![svc_ready]);
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+                    loop {
+                        let (stream, _) = listener.accept().await.unwrap();
+                        tokio::spawn(async move {
+                            let svc = hyper::service::service_fn(|_| async move {
+                                Ok::<_, Infallible>(Response::new(Full::new(Bytes::from("awake"))))
+                            });
+                            let _ = hyper::server::conn::http1::Builder::new()
+                                .serve_connection(TokioIo::new(stream), svc)
+                                .await;
+                        });
+                    }
+                });
+                Ok(true)
+            })
+        })));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = listener.local_addr().unwrap();
+        tokio::spawn(serve_with(listener, routes, endpoints, metrics.clone(), Some(wake)));
+
+        let (r1, r2) = tokio::join!(
+            get(proxy, "api.example.org", "/hello"),
+            get(proxy, "api.example.org", "/world"),
+        );
+        assert_eq!(r1, (StatusCode::OK, "awake".into()));
+        assert_eq!(r2, (StatusCode::OK, "awake".into()));
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+
+        let snap = metrics.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].service, "api");
+        assert!(snap[0].rps >= 2.0, "expected rps >= 2.0, got {}", snap[0].rps);
+        assert_eq!(snap[0].in_flight, 0);
+    }
+
+    #[tokio::test]
+    async fn scale_to_zero_queue_full_and_timeout_responses() {
+        let cfg = ScaleToZeroEndpoint {
+            wake_timeout_ms: 500,
+            max_wake_queue: 1,
+        };
+        let mut svc_zero = service("api", 8080, Vec::new());
+        svc_zero.scale_to_zero = Some(cfg);
+
+        let (_routes_tx, routes) = watch::channel(vec![route("api", "api.example.org", "/", "api")]);
+        let (_endpoints_tx, endpoints) = watch::channel(vec![svc_zero]);
+        let metrics = Arc::new(IngressMetrics::new());
+        let wake = Arc::new(WakeCoordinator::new(Arc::new(|_, _| {
+            Box::pin(async { Ok(true) })
+        })));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = listener.local_addr().unwrap();
+        tokio::spawn(serve_with(listener, routes, endpoints, metrics, Some(wake)));
+
+        let req1 = tokio::spawn(send_req(proxy, Method::GET, "api.example.org", "/", &[]));
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let (st2, hdrs2, _) = send_req(proxy, Method::GET, "api.example.org", "/", &[]).await;
+        assert_eq!(st2, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(hdrs2["retry-after"], "1");
+
+        let (st1, _, _) = req1.await.unwrap();
+        assert_eq!(st1, StatusCode::GATEWAY_TIMEOUT);
     }
 }

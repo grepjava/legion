@@ -21,8 +21,11 @@ use serde::{Deserialize, Serialize};
 /// may use the built-in cluster OCI registry (`local://<ns>/<name>:<tag>`),
 /// which an agent before would not know how to reach or trust. 8: a pod may
 /// request a short-lived workload identity (`pod.identity`, DESIGN.md §6.11),
-/// which an agent before would not mount or rotate.
-pub const SPEAKS: u32 = 8;
+/// which an agent before would not mount or rotate. 9: agents report
+/// per-Service HTTP ingress metrics (RPS, in-flight, latency histogram) with
+/// heartbeats and hold/wake scale-to-zero Services via
+/// `Dispatcher.WakeService` (DESIGN.md §6.13).
+pub const SPEAKS: u32 = 9;
 /// The oldest protocol this build works with.
 pub const OLDEST: u32 = 1;
 

@@ -100,6 +100,7 @@ impl ManagerMetrics {
                 Err(e) => tracing::warn!("reading the store for metrics: {e}"),
             }
             storage(store, &self.usage, &mut m);
+            ingress_metrics(&self.usage, &mut m);
         }
         if let Some(reg) = self.registry.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
             let (stats, last_gc) = reg.metrics_snapshot();
@@ -127,6 +128,52 @@ impl ManagerMetrics {
             }
         }
         m
+    }
+}
+
+/// Aggregated per-Service HTTP ingress metrics from all reporting nodes.
+fn ingress_metrics(usage: &crate::usage::Usage, m: &mut Metrics) {
+    let agg = usage.ingress();
+    if agg.is_empty() {
+        return;
+    }
+    {
+        let mut rps = m.gauge(
+            "legion_ingress_requests_per_second",
+            "Cluster-wide HTTP requests per second routed to each service by ingress proxies.",
+        );
+        for ((ns, svc), a) in &agg {
+            rps.sample(
+                &[("namespace", ns.as_str()), ("service", svc.as_str())],
+                (a.rps * 10.0).round() / 10.0,
+            );
+        }
+    }
+    {
+        let mut inflight = m.gauge(
+            "legion_ingress_in_flight",
+            "Cluster-wide concurrent in-flight HTTP requests routed to each service.",
+        );
+        for ((ns, svc), a) in &agg {
+            inflight.sample(
+                &[("namespace", ns.as_str()), ("service", svc.as_str())],
+                f64::from(a.in_flight),
+            );
+        }
+    }
+    {
+        let mut p95 = m.gauge(
+            "legion_ingress_p95_latency_ms",
+            "Cluster-wide approximate p95 HTTP response latency in milliseconds.",
+        );
+        for ((ns, svc), a) in &agg {
+            if let Some(ms) = a.p95_latency_ms {
+                p95.sample(
+                    &[("namespace", ns.as_str()), ("service", svc.as_str())],
+                    f64::from(ms),
+                );
+            }
+        }
     }
 }
 
@@ -435,6 +482,24 @@ fn cluster(store: &Store, m: &mut Metrics) -> Result<(), legion_store::Error> {
     }
 
     replication(&services.iter().map(|(o, _)| *o).collect::<Vec<_>>(), m);
+    let mut sz = m.gauge(
+        "legion_service_scaled_to_zero",
+        "1 when a scale-to-zero service (autoscale.min == 0) is currently at 0 replicas, else 0.",
+    );
+    for (o, spec) in &services {
+        if spec.autoscale.as_ref().is_some_and(|a| a.min == 0) {
+            let st: legion_api::service::ServiceStatus =
+                serde_json::from_value(o.status.clone()).unwrap_or_default();
+            let zero = st.autoscale.as_ref().is_some_and(|a| a.scaled_to_zero);
+            sz.sample(
+                &[
+                    ("namespace", o.metadata.namespace.as_str()),
+                    ("service", o.metadata.name.as_str()),
+                ],
+                f64::from(u8::from(zero)),
+            );
+        }
+    }
 
     let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
     let mut f = m.gauge("legion_node_ready", "1 if the node is ready, else 0.");

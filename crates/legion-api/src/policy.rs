@@ -389,6 +389,7 @@ mod tests {
             ordinals: BTreeMap::new(),
             job: false,
             load_balancer: None,
+            scale_to_zero: None,
         };
         let policy = |name: &str, spec: serde_json::Value| NamespacedPolicy {
             namespace: "shop".into(),

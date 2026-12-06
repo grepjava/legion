@@ -517,7 +517,7 @@ binary (no CRDs, admission webhooks or Helm). Actionable proposals live in
   `age`-encrypted GitOps files.
   *Starting points:* `crates/legion-manager/src/controller/plan.rs`,
   `crates/legion-api/src/service.rs`, `crates/legion-api/src/data.rs`.
-- **P4.6 — Request-based autoscaling & scale-to-zero** ([TODO.MD #16](TODO.MD#16-request-based-autoscaling-and-scale-to-zero)):
+- **P4.6 — Request-based autoscaling & scale-to-zero** ([TODO.MD #16](TODO.MD#16-request-based-autoscaling-and-scale-to-zero)) — *built*:
   feed `Route` RPS, in-flight request counts and latency directly into the
   autoscaler alongside `rctl` CPU/memory, and support scale-to-zero with
   fast HTTP wake-up leveraging millisecond ZFS-cloned jail startups.

@@ -2915,11 +2915,17 @@ fn print_objects(
                                     count(&o.status, "running")
                                 )
                             } else {
-                                format!(
-                                    "{}/{}",
-                                    count(&o.status, "ready"),
-                                    count(&o.status, "desired")
-                                )
+                                if o.status["autoscale"]["scaledToZero"].as_bool() == Some(true)
+                                    && count(&o.status, "desired") == 0
+                                {
+                                    "0/0 (idle)".to_owned()
+                                } else {
+                                    format!(
+                                        "{}/{}",
+                                        count(&o.status, "ready"),
+                                        count(&o.status, "desired")
+                                    )
+                                }
                             },
                             images.join(","),
                             field(&o.status, &["update", "state"]),

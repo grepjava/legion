@@ -63,6 +63,18 @@ fn is_zero(n: &i32) -> bool {
 /// Autoscaling (DESIGN.md §3.3, Autoscaler): the replica count that brings
 /// the tasks' average use to the targets, which are percentages of what
 /// the pod's containers request.
+/// Default time an ingress proxy holds a request while waking a scaled-to-zero Service.
+pub const DEFAULT_WAKE_TIMEOUT_SECS: u64 = 30;
+/// Bounds for `autoscale.wakeTimeout`.
+pub const MIN_WAKE_TIMEOUT_SECS: u64 = 1;
+pub const MAX_WAKE_TIMEOUT_SECS: u64 = 120;
+/// Default and maximum concurrent HTTP requests queued per node while waking a Service.
+pub const DEFAULT_MAX_WAKE_QUEUE: u32 = 256;
+pub const MAX_WAKE_QUEUE: u32 = 4096;
+/// Bounds for `autoscale.p95Latency` (in milliseconds).
+pub const MIN_P95_LATENCY_MS: u64 = 1;
+pub const MAX_P95_LATENCY_MS: u64 = 60_000;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Autoscale {
@@ -74,10 +86,32 @@ pub struct Autoscale {
     /// Average memory use, in percent of `requests.memory`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<u32>,
+    /// Target HTTP requests per second per ready replica (from `Route` ingress
+    /// proxies, DESIGN.md §6.13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rps: Option<u32>,
+    /// Target concurrent in-flight HTTP requests per ready replica (DESIGN.md §6.13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<u32>,
+    /// Target cluster-wide p95 HTTP response latency (1ms..=60s, DESIGN.md §6.13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p95_latency: Option<Duration>,
     /// How long use must stay low before the service shrinks; it grows
     /// at once.
     #[serde(default = "default_down_delay")]
     pub down_delay: Duration,
+    /// When `min == 0`, how long zero HTTP traffic must persist before scaling
+    /// down to zero replicas. Defaults to `downDelay` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout: Option<Duration>,
+    /// When `min == 0`, how long an ingress proxy holds an incoming HTTP request
+    /// while waking a cold-started replica (1s..=120s, default 30s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_timeout: Option<Duration>,
+    /// When `min == 0`, maximum concurrent HTTP requests held per node while
+    /// waking this service (1..=4096, default 256).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_wake_queue: Option<u32>,
 }
 
 fn default_down_delay() -> Duration {
@@ -85,19 +119,52 @@ fn default_down_delay() -> Duration {
 }
 
 impl Autoscale {
+    /// True if any HTTP ingress traffic target (`rps`, `concurrency`, or
+    /// `p95Latency`) is configured.
+    pub fn has_traffic_target(&self) -> bool {
+        self.rps.is_some() || self.concurrency.is_some() || self.p95_latency.is_some()
+    }
+
+    /// Idle period before scaling from 1 to 0 when `min == 0`.
+    pub fn effective_idle_timeout(&self) -> std::time::Duration {
+        self.idle_timeout.unwrap_or(self.down_delay).as_std()
+    }
+
+    /// How long ingress proxies hold a request while waking a scaled-to-zero service.
+    pub fn effective_wake_timeout(&self) -> std::time::Duration {
+        self.wake_timeout
+            .map_or(std::time::Duration::from_secs(DEFAULT_WAKE_TIMEOUT_SECS), |d| {
+                d.as_std()
+            })
+    }
+
+    /// Per-node wake request queue cap when `min == 0`.
+    pub fn effective_max_wake_queue(&self) -> u32 {
+        self.max_wake_queue.unwrap_or(DEFAULT_MAX_WAKE_QUEUE)
+    }
+
     fn admit(&self, path: &str, pod: &PodSpec) -> Result<(), Invalid> {
-        if self.min == 0 || self.min > self.max {
+        if self.max == 0 || self.min > self.max {
             return Err(Invalid::new(
                 path,
                 format!(
-                    "min {} and max {}: at least 1, and min at most max",
+                    "min {} and max {}: max at least 1, and min at most max",
                     self.min, self.max
                 ),
             ));
         }
         check_count(&field(path, "max"), self.max)?;
-        if self.cpu.is_none() && self.memory.is_none() {
-            return Err(Invalid::new(path, "set a cpu or memory target"));
+        if self.cpu.is_none() && self.memory.is_none() && !self.has_traffic_target() {
+            return Err(Invalid::new(
+                path,
+                "set at least one target (cpu, memory, rps, concurrency, or p95Latency)",
+            ));
+        }
+        if self.min == 0 && !self.has_traffic_target() {
+            return Err(Invalid::new(
+                field(path, "min"),
+                "min: 0 (scale-to-zero) requires at least one HTTP traffic target (rps, concurrency, or p95Latency)",
+            ));
         }
         for (target, name) in [(self.cpu, "cpu"), (self.memory, "memory")] {
             let Some(target) = target else { continue };
@@ -119,6 +186,68 @@ impl Autoscale {
                         ),
                     ));
                 }
+            }
+        }
+        if let Some(rps) = self.rps
+            && rps == 0
+        {
+            return Err(Invalid::new(field(path, "rps"), "a target above 0"));
+        }
+        if let Some(conc) = self.concurrency
+            && conc == 0
+        {
+            return Err(Invalid::new(field(path, "concurrency"), "a target above 0"));
+        }
+        if let Some(lat) = self.p95_latency {
+            let ms = lat.as_std().as_millis();
+            if !(u128::from(MIN_P95_LATENCY_MS)..=u128::from(MAX_P95_LATENCY_MS)).contains(&ms) {
+                return Err(Invalid::new(
+                    field(path, "p95Latency"),
+                    "must be between 1ms and 60s",
+                ));
+            }
+        }
+        if let Some(idle) = self.idle_timeout {
+            if self.min != 0 {
+                return Err(Invalid::new(
+                    field(path, "idleTimeout"),
+                    "only applies when min is 0",
+                ));
+            }
+            if idle.as_std().as_secs() < 1 {
+                return Err(Invalid::new(
+                    field(path, "idleTimeout"),
+                    "must be at least 1s",
+                ));
+            }
+        }
+        if let Some(wake) = self.wake_timeout {
+            if self.min != 0 {
+                return Err(Invalid::new(
+                    field(path, "wakeTimeout"),
+                    "only applies when min is 0",
+                ));
+            }
+            let secs = wake.as_std().as_secs();
+            if !(MIN_WAKE_TIMEOUT_SECS..=MAX_WAKE_TIMEOUT_SECS).contains(&secs) {
+                return Err(Invalid::new(
+                    field(path, "wakeTimeout"),
+                    "must be between 1s and 120s",
+                ));
+            }
+        }
+        if let Some(q) = self.max_wake_queue {
+            if self.min != 0 {
+                return Err(Invalid::new(
+                    field(path, "maxWakeQueue"),
+                    "only applies when min is 0",
+                ));
+            }
+            if !(1..=MAX_WAKE_QUEUE).contains(&q) {
+                return Err(Invalid::new(
+                    field(path, "maxWakeQueue"),
+                    format!("must be between 1 and {MAX_WAKE_QUEUE}"),
+                ));
             }
         }
         Ok(())
@@ -2315,6 +2444,18 @@ pub struct AutoscaleStatus {
     pub cpu: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<u32>,
+    /// Cluster-wide HTTP requests per second routed to this service (rounded to tenths).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rps: Option<f64>,
+    /// Cluster-wide concurrent in-flight HTTP requests to this service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_flight: Option<u32>,
+    /// Cluster-wide approximate p95 HTTP response latency in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p95_latency_ms: Option<u32>,
+    /// True while a scale-to-zero service (`min: 0`) is resting at 0 replicas.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scaled_to_zero: bool,
     /// Why it does not scale, when it cannot tell.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub message: String,
@@ -2459,5 +2600,70 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(clash.admit().unwrap_err().path, "pod.identity.mountPath");
+    }
+
+    #[test]
+    fn traffic_autoscale_and_scale_to_zero_admission() {
+        // Pure RPS scaling without CPU/memory requests is valid and supports min: 0.
+        let mut s: ServiceSpec = serde_json::from_value(serde_json::json!({
+            "autoscale": {
+                "min": 0,
+                "max": 5,
+                "rps": 20,
+                "concurrency": 10,
+                "p95Latency": "150ms",
+                "idleTimeout": "30s",
+                "wakeTimeout": "15s",
+                "maxWakeQueue": 64
+            },
+            "pod": { "containers": [{ "name": "app", "image": "app:1" }] }
+        }))
+        .unwrap();
+        s.admit().unwrap();
+        assert_eq!(s.replicas, Some(0));
+        let a = s.autoscale.as_ref().unwrap();
+        assert!(a.has_traffic_target());
+        assert_eq!(a.effective_idle_timeout(), std::time::Duration::from_secs(30));
+        assert_eq!(a.effective_wake_timeout(), std::time::Duration::from_secs(15));
+        assert_eq!(a.effective_max_wake_queue(), 64);
+
+        // min: 0 with only cpu target is rejected (needs an HTTP traffic target).
+        let mut cpu_only: ServiceSpec = serde_json::from_value(serde_json::json!({
+            "autoscale": { "min": 0, "max": 3, "cpu": 50 },
+            "pod": {
+                "containers": [{
+                    "name": "app",
+                    "image": "app:1",
+                    "resources": { "requests": { "cpu": "100m" } }
+                }]
+            }
+        }))
+        .unwrap();
+        assert_eq!(cpu_only.admit().unwrap_err().path, "autoscale.min");
+
+        // idleTimeout / wakeTimeout / maxWakeQueue rejected when min > 0.
+        let mut idle_bad: ServiceSpec = serde_json::from_value(serde_json::json!({
+            "autoscale": { "min": 1, "max": 3, "rps": 10, "idleTimeout": "30s" },
+            "pod": { "containers": [{ "name": "app", "image": "app:1" }] }
+        }))
+        .unwrap();
+        assert_eq!(idle_bad.admit().unwrap_err().path, "autoscale.idleTimeout");
+
+        // Stateful services cannot scale-to-zero.
+        let mut stateful: ServiceSpec = serde_json::from_value(serde_json::json!({
+            "mode": "stateful",
+            "autoscale": { "min": 0, "max": 3, "rps": 10 },
+            "pod": { "containers": [{ "name": "app", "image": "app:1" }] }
+        }))
+        .unwrap();
+        assert_eq!(stateful.admit().unwrap_err().path, "autoscale");
+
+        // p95Latency out of bounds is rejected.
+        let mut bad_lat: ServiceSpec = serde_json::from_value(serde_json::json!({
+            "autoscale": { "min": 1, "max": 3, "p95Latency": "120s" },
+            "pod": { "containers": [{ "name": "app", "image": "app:1" }] }
+        }))
+        .unwrap();
+        assert_eq!(bad_lat.admit().unwrap_err().path, "autoscale.p95Latency");
     }
 }

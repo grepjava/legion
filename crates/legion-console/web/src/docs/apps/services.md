@@ -115,6 +115,38 @@ spec:
   update: { parallelism: 1, order: start-first, failureAction: rollback, monitor: 10s }
 ```
 
+## Autoscaling and scale-to-zero
+
+A `replicated` Service can set `spec.autoscale` to adjust its replica count automatically between `min` and `max` using CPU, memory, and/or HTTP ingress traffic targets observed by Legion's built-in `Route` proxy:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `min`, `max` | required | Replica bounds (`min: 0` enables scale-to-zero on stateless Services with an HTTP traffic target). |
+| `cpu`, `memory` | — | Target average utilisation percentage (1–100) across tasks requesting that resource. |
+| `rps` | — | Target HTTP requests per second per replica. |
+| `concurrency` | — | Target concurrent in-flight HTTP requests per replica. |
+| `p95Latency` | — | Target p95 HTTP response latency (for example `100ms` or `250ms`). |
+| `downDelay` | `5m` | Wait before shrinking after load drops. |
+| `idleTimeout` | `downDelay` | Idle window with zero HTTP traffic before scaling `1 → 0`. |
+| `wakeTimeout` | `30s` | Maximum time the ingress proxy holds a request while waking a scaled-to-zero Service (`504` on timeout). |
+| `maxWakeQueue` | `256` | Maximum held requests per ingress node while waking (`503` with `Retry-After: 1` when full). |
+
+```yaml
+spec:
+  mode: replicated
+  replicas: 1
+  autoscale:
+    min: 0
+    max: 10
+    rps: 50
+    concurrency: 20
+    p95Latency: 100ms
+    idleTimeout: 5m
+    wakeTimeout: 30s
+```
+
+When a Service scales to zero (`0/0 (idle)`), incoming HTTP/HTTPS requests to its `Route` are held transparently by the ingress proxy while a fast-path wake RPC signals the leader to start replicas and forward the first request as soon as a task is ready.
+
 ## Updates
 
 Any change to the spec is an update. The `update` part of the spec decides how tasks are replaced:
