@@ -25,7 +25,7 @@ In order of priority:
 14. [Workload identities (auto-rotated pod certificates and tokens)](#14-workload-identities-auto-rotated-pod-certificates-and-tokens): built
 15. [Auto-rollout on `Config`/`Secret` change and external secrets](#15-auto-rollout-on-configsecret-change-and-external-secrets): built
 16. [Request-based autoscaling and scale-to-zero](#16-request-based-autoscaling-and-scale-to-zero): built
-17. [Imperative one-liner CLI (`legion run` and `legion expose`)](#17-imperative-one-liner-cli-legion-run-and-legion-expose): proposed (Tier 2)
+17. [Imperative one-liner CLI (`legion run` and `legion expose`)](#17-imperative-one-liner-cli-legion-run-and-legion-expose): built
 18. [Multiplexed Service logs and log shipping (`LogSink`)](#18-multiplexed-service-logs-and-log-shipping-logsink): proposed (Tier 3)
 19. [Multi-cluster CLI contexts, `maxReplicasPerNode`, `aarch64` and FreeBSD port](#19-multi-cluster-cli-contexts-maxreplicaspernode-aarch64-and-freebsd-port): proposed (Tier 3)
 
@@ -652,6 +652,11 @@ deploy`).
 **Done when** a single `legion run` command deploys a reachable HTTPS
 Service (or emits clean YAML with `--dry-run -o yaml`), covered by CLI
 unit tests.
+
+**Built** (6 December 2026), settled in DESIGN.md §6.14 (no agent protocol bump):
+- *`legion run <name> --image <img[:tag]>`* (`crates/legion/src/imperative.rs`): compact flag surface aligned with Guided Deploy (`-n/--namespace`, `--replicas`, repeatable `-p/--port` accepting `<container>[/tcp|/udp]` or `<published>:<container>[/tcp|/udp]`, `-e/--env KEY=VALUE`, `-v/--volume` accepting `<name>:<path>[:<size>][:ro]` with automatic `Volume` declaration when `<size>` is given plus `tmpfs:<path>[:<size>]`, `--memory`, `--cpu`, `--probe-http`, `--route` / `--route-path` / `--acme` / `--acme-email` / `--tls-secret`, `-l/--label`, and trailing `-- <command>...`). Validates every object locally via `legion_api::admit::admit`, runs `--dry-run` (`-o yaml` default or `-o json`) completely offline emitting canonical multi-doc manifests via `legion_api::manifest::yaml`, and on live apply ensures missing non-`default` namespaces exist before applying `Volume` -> `Service` -> `Route`.
+- *`legion expose <service> --host <host>`*: creates or updates a matching `Route` (`--name`, `-n/--namespace`, `--path`, `-p/--port`, `--protocol http1|h2c|grpc`, `--strip-prefix` / `--rewrite-path`, `--retries`, `--acme`, `--acme-email`, `--tls-secret`, `-l/--label`, and offline `--dry-run -o yaml|json`).
+- *Tests*: `legion` binary unit tests (125/125 including `imperative::tests`), offline binary integration test (`tests/imperative_cli.rs::imperative_dry_run_emits_valid_yaml_without_cluster`), FreeBSD workspace `clippy --workspace --all-targets -- -D warnings`, and live FreeBSD 15.1 lab qualification (`tests/imperative_cli.rs::imperative_run_and_expose_deploy_https_service_live` passed in 99s on `lab1`, `15.1-RELEASE-p7`: single `legion run` deployed ZFS Volume + Service + verified HTTPS Route, `legion expose` attached a `/v2` `stripPrefix` HTTP Route, 0 leftovers / 0 foreign).
 
 ## 18. Multiplexed Service logs and log shipping (`LogSink`)
 
