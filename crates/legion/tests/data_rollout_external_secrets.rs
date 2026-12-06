@@ -480,7 +480,7 @@ spec:
     );
 
     step("clean up namespace and verify zero leftover tasks");
-    lab.ok(&["delete", "namespace", NS, "--with-contents"]);
+    lab.ok(&["delete", "namespace", NS, "--with-contents", "--yes"]);
     wait("all extsec tasks removed", 60, || {
         lab.list("tasks", NS).is_empty()
     });
