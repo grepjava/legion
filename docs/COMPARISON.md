@@ -120,8 +120,9 @@ Linux hosts, an ecosystem of tools and charts, or proven production use.
 
 | Feature | Legion | Docker Swarm | Kubernetes |
 |---|---|---|---|
-| Secrets | Files on a tmpfs per task, or environment variables | Files on a tmpfs | Files or environment variables |
+| Secrets | Files on a tmpfs per task, or environment variables; optional leader-side external sync (`vault`, `aws`, `s3`) and `age` decryption (`Secret.spec.external`, `legion secret age-keygen|encrypt|sync`) | Files on a tmpfs (static) | Files or environment variables (external/encrypted secrets via add-ons: External Secrets Operator, Sealed Secrets, SOPS) |
 | Configs | Yes | Yes | ConfigMaps |
+| Auto-rollout on Config/Secret change | Opt-in per Service (`update.rollOnDataChange: true`), rolling through the normal update strategy | Immutable configs/secrets (rotate by creating a new name) | No built-in rollout on edit (hash annotations, Reloader add-on, or immutable ConfigMaps/Secrets) |
 | Compose files | `legion stack deploy`; `stack convert` writes native YAML | `docker stack deploy` | No (Kompose converts) |
 | Server-side diff | `legion diff` | No | `kubectl diff` |
 

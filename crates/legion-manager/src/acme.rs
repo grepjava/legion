@@ -874,7 +874,7 @@ async fn put_secret(
     let spec = serde_json::to_value(DataSpec {
         data: Some(STANDARD.encode(value)),
         text: None,
-    })
+    external: None, })
     .expect("serializes");
     let (object, precondition) = match (seen, store.get(&key).map_err(|e| e.to_string())?) {
         (Some(version), Some(mut o)) if o.metadata.version == version => {

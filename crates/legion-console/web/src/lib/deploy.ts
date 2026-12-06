@@ -65,6 +65,8 @@ export interface DeployForm {
   identityTtl: string;
   /** Also write a signed ES256 OIDC JWT to `<mountPath>/token`. */
   identityToken: boolean;
+  /** Automatically roll tasks when a referenced Config or Secret changes. */
+  rollOnDataChange: boolean;
 }
 
 export function blank(namespace: string): DeployForm {
@@ -97,7 +99,8 @@ export function blank(namespace: string): DeployForm {
     cpu: '',
     workloadIdentity: false,
     identityTtl: '',
-    identityToken: false
+    identityToken: false,
+    rollOnDataChange: false
   };
 }
 
@@ -207,6 +210,7 @@ export function objects(f: DeployForm): object[] | string {
   if (automatic) pod.onPartition = 'stop';
   if (hasVolume) pod.volumes = [{ name: 'data', volume: { name: volume } }];
   const spec: Record<string, unknown> = { mode: 'replicated', replicas: f.replicas, pod };
+  if (f.rollOnDataChange) spec.update = { rollOnDataChange: true };
   if (f.port) {
     const port: Record<string, unknown> = { name: 'main', port: f.port, targetPort: 'main' };
     if (f.publishedPort) {

@@ -577,6 +577,11 @@ enum Command {
         #[command(subcommand)]
         command: GitRepoCommand,
     },
+    /// External and `age`-encrypted Secrets: generate keys, encrypt, or sync now.
+    Secret {
+        #[command(subcommand)]
+        command: SecretCommand,
+    },
     /// A replicated database's members (DESIGN.md §6.9): where each stands,
     /// and a new primary by switchover or failover.
     Replication {
@@ -1102,6 +1107,52 @@ pub enum GitRepoCommand {
         /// Print the unified diff recorded by the last reconciliation.
         #[arg(long)]
         diff: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SecretCommand {
+    /// Trigger an immediate refresh of an external or `age`-encrypted Secret.
+    Sync {
+        name: String,
+        #[arg(short, long)]
+        namespace: Option<String>,
+        /// Wait for the leader to record a new sync attempt and print the result.
+        #[arg(long)]
+        wait: bool,
+        /// How long to wait with --wait (default 30s).
+        #[arg(long, default_value = "30s")]
+        timeout: legion_api::quantity::Duration,
+    },
+    /// Generate an `age` X25519 keypair locally (offline; no cluster required).
+    /// Store the private key in a namespace Secret referenced by `spec.external.age.keySecret`.
+    AgeKeygen {
+        /// Write the private key to FILE (mode 0600 on Unix) instead of stdout;
+        /// the public key is printed to stderr.
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Encrypt a secret value to an `age1...` recipient locally (offline).
+    /// With `--name` and `--key-secret`, outputs a ready-to-apply Secret YAML manifest.
+    Encrypt {
+        /// `age1...` X25519 public key (from `legion secret age-keygen`).
+        #[arg(short, long)]
+        recipient: String,
+        /// Plaintext value to encrypt (otherwise reads `--file` or stdin).
+        #[arg(long, conflicts_with = "file")]
+        text: Option<String>,
+        /// File whose bytes to encrypt.
+        #[arg(short = 'f', long)]
+        file: Option<PathBuf>,
+        /// Emit a full `kind: Secret` YAML manifest with this name (requires `--key-secret`).
+        #[arg(long)]
+        name: Option<String>,
+        /// Namespace for the emitted Secret YAML manifest (default: `default`).
+        #[arg(short, long, default_value = "default")]
+        namespace: String,
+        /// Same-namespace Secret holding the `age` private key (for YAML output).
+        #[arg(long)]
+        key_secret: Option<String>,
     },
 }
 
@@ -1679,6 +1730,27 @@ async fn run(args: Args) -> anyhow::Result<()> {
         Command::App {
             command: AppCommand::List { category, catalog },
         } => app::list(&catalog, category.as_deref()).await,
+        Command::Secret {
+            command: SecretCommand::AgeKeygen { out },
+        } => secret_age_keygen(out.as_deref()),
+        Command::Secret {
+            command:
+                SecretCommand::Encrypt {
+                    recipient,
+                    text,
+                    file,
+                    name,
+                    namespace,
+                    key_secret,
+                },
+        } => secret_encrypt(
+            &recipient,
+            text.as_deref(),
+            file.as_deref(),
+            name.as_deref(),
+            &namespace,
+            key_secret.as_deref(),
+        ),
         Command::App {
             command: AppCommand::Show { app, catalog },
         } => app::show(&catalog, &app).await,
@@ -1734,6 +1806,97 @@ async fn run(args: Args) -> anyhow::Result<()> {
 }
 
 /// SIGTERM (rc.d stop) or Ctrl-C.
+fn secret_age_keygen(out: Option<&std::path::Path>) -> anyhow::Result<()> {
+    use age::secrecy::ExposeSecret;
+    let id = age::x25519::Identity::generate();
+    let pubkey = id.to_public().to_string();
+    let privkey = id.to_string();
+    let content = format!("# public key: {pubkey}\n{}\n", privkey.expose_secret());
+    if let Some(path) = out {
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .mode(0o600)
+                .open(path)?;
+            f.write_all(content.as_bytes())?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(path, content.as_bytes())?;
+        }
+        eprintln!("Public key: {pubkey}");
+        eprintln!("Wrote private key to {}", path.display());
+    } else {
+        print!("{content}");
+    }
+    Ok(())
+}
+
+fn secret_encrypt(
+    recipient_str: &str,
+    text: Option<&str>,
+    file: Option<&std::path::Path>,
+    name: Option<&str>,
+    namespace: &str,
+    key_secret: Option<&str>,
+) -> anyhow::Result<()> {
+    use std::io::{Read, Write};
+    let recipient: age::x25519::Recipient = recipient_str
+        .trim()
+        .parse()
+        .map_err(|e| anyhow::anyhow!("invalid age recipient: {e}"))?;
+    let plaintext: Vec<u8> = if let Some(t) = text {
+        t.as_bytes().to_vec()
+    } else if let Some(p) = file {
+        std::fs::read(p)?
+    } else {
+        let mut buf = Vec::new();
+        std::io::stdin().read_to_end(&mut buf)?;
+        buf
+    };
+    let encryptor =
+        age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+            .map_err(|e| anyhow::anyhow!("age encryptor: {e}"))?;
+    let mut armored = Vec::new();
+    let armor =
+        age::armor::ArmoredWriter::wrap_output(&mut armored, age::armor::Format::AsciiArmor)?;
+    let mut writer = encryptor.wrap_output(armor)?;
+    writer.write_all(&plaintext)?;
+    writer.finish()?.finish()?;
+    let ciphertext = String::from_utf8(armored)?;
+
+    if let Some(secret_name) = name {
+        let ks = key_secret.ok_or_else(|| {
+            anyhow::anyhow!("--key-secret is required when emitting a Secret YAML manifest (--name)")
+        })?;
+        let mut out = String::new();
+        out.push_str("apiVersion: legion/v1\n");
+        out.push_str("kind: Secret\n");
+        out.push_str("metadata:\n");
+        out.push_str(&format!("  name: {secret_name}\n"));
+        out.push_str(&format!("  namespace: {namespace}\n"));
+        out.push_str("spec:\n");
+        out.push_str("  external:\n");
+        out.push_str("    age:\n");
+        out.push_str(&format!("      keySecret: {ks}\n"));
+        out.push_str("      ciphertext: |\n");
+        for line in ciphertext.lines() {
+            out.push_str("        ");
+            out.push_str(line);
+            out.push('\n');
+        }
+        print!("{out}");
+    } else {
+        print!("{ciphertext}");
+    }
+    Ok(())
+}
+
 pub(crate) async fn shutdown_signal() {
     #[cfg(unix)]
     {

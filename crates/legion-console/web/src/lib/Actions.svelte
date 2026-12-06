@@ -318,6 +318,12 @@
           : set('suspend', true, t('{name} suspended', { name }), t('{name} already suspended', { name }))}
       ><Ico icon={object.spec?.suspend ? CirclePlay : CirclePause} size={14} />{object.spec?.suspend ? t('Resume') : t('Suspend')}</button
     >
+  {:else if kind === 'Secret' && object.spec?.external}
+    <button
+      disabled={!!why || busy}
+      title={why ?? t('Fetch or re-decrypt this external Secret immediately')}
+      onclick={() => act(async () => (await api.syncSecret(ns, name)).message)}><Ico icon={RotateCw} size={14} />{t('Sync now')}</button
+    >
   {:else if kind === 'GitRepo'}
     <button
       disabled={!!why || busy}

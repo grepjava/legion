@@ -60,6 +60,7 @@ With a namespace chosen in the top bar, the page shows that namespace's alerts a
 | `database-stalled` | critical | A change of primary has been under way too long, with no primary taking writes. |
 | `archive-late` | warning | A replicated database's log has not been archived for its last runs. |
 | `ca-expiring` | warning or critical | The cluster's CA expires soon. Rotate it with `legion ca rotate`. |
+| `external-secret-sync-failed` | warning | An external or `age`-encrypted Secret failed to sync; the last known good value is kept until it recovers. |
 
 For replicated databases, see [Database replication](/docs/concepts/replication). For Volume replicas, snapshots and backups, see [Volume protection](/docs/storage/volume-protection).
 

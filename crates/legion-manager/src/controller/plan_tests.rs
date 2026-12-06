@@ -172,6 +172,7 @@ impl World {
                     spec,
                     refused: Default::default(),
                     covered: false,
+                    data_digest: String::new(),
                 });
             }
         }
@@ -6450,3 +6451,260 @@ pod:
         .expect("draining n2 starts staged migration of VM block volume");
     assert_eq!(mig.to, "n1");
 }
+
+#[test]
+fn roll_on_data_change_is_opt_in_and_rolls_when_enabled() {
+    let mut w = World::new();
+    w.node("n1", &[]);
+    w.node("n2", &[]);
+
+    // Default: rollOnDataChange is false -> data_digest changes never roll tasks.
+    let spec_off = r#"
+replicas: 2
+pod:
+  containers:
+    - name: app
+      image: app:v1
+      configs:
+        - name: app-cfg
+          target: /etc/app.conf
+"#;
+    w.service("static", spec_off);
+    w.services
+        .iter_mut()
+        .find(|s| s.object.metadata.name == "static")
+        .unwrap()
+        .data_digest = "aaaa1111aaaa1111aaaa1111aaaa1111".into();
+    w.settle();
+    let initial_static: Vec<String> = w
+        .tasks
+        .iter()
+        .filter(|t| t.spec.service == "static" && t.status.state == TaskState::Running)
+        .map(|t| t.object.metadata.name.clone())
+        .collect();
+    assert_eq!(initial_static.len(), 2);
+    for t in w.tasks.iter().filter(|t| t.spec.service == "static") {
+        assert!(!t.object.metadata.labels.contains_key(legion_api::data::LABEL_DATA_DIGEST));
+    }
+    w.services
+        .iter_mut()
+        .find(|s| s.object.metadata.name == "static")
+        .unwrap()
+        .data_digest = "bbbb2222bbbb2222bbbb2222bbbb2222".into();
+    w.settle();
+    let after_static: Vec<String> = w
+        .tasks
+        .iter()
+        .filter(|t| t.spec.service == "static" && t.status.state == TaskState::Running)
+        .map(|t| t.object.metadata.name.clone())
+        .collect();
+    assert_eq!(initial_static, after_static, "opt-out service must not roll on data change");
+
+    // Opt-in: rollOnDataChange: true stamps digest and rolls when it changes.
+    let spec_on = r#"
+replicas: 2
+update:
+  parallelism: 1
+  delay: 0s
+  monitor: 0s
+  order: stop-first
+  rollOnDataChange: true
+pod:
+  containers:
+    - name: app
+      image: app:v1
+      configs:
+        - name: app-cfg
+          target: /etc/app.conf
+"#;
+    w.service("auto", spec_on);
+    let d1 = "11111111111111111111111111111111";
+    let d2 = "22222222222222222222222222222222";
+    w.services
+        .iter_mut()
+        .find(|s| s.object.metadata.name == "auto")
+        .unwrap()
+        .data_digest = d1.into();
+    w.settle();
+    let before_auto: Vec<String> = w
+        .tasks
+        .iter()
+        .filter(|t| t.spec.service == "auto" && t.status.state == TaskState::Running)
+        .map(|t| {
+            assert_eq!(
+                t.object.metadata.labels.get(legion_api::data::LABEL_DATA_DIGEST).map(String::as_str),
+                Some(d1)
+            );
+            t.object.metadata.name.clone()
+        })
+        .collect();
+    assert_eq!(before_auto.len(), 2);
+    let st_before: ServiceStatus = serde_json::from_value(
+        w.services
+            .iter()
+            .find(|s| s.object.metadata.name == "auto")
+            .unwrap()
+            .object
+            .status
+            .clone(),
+    )
+    .unwrap();
+    assert_eq!(st_before.data_digest, d1);
+
+    // Mutate digest without changing Service.spec or generation: triggers rolling update!
+    w.services
+        .iter_mut()
+        .find(|s| s.object.metadata.name == "auto")
+        .unwrap()
+        .data_digest = d2.into();
+    w.settle();
+    let after_auto: Vec<String> = w
+        .tasks
+        .iter()
+        .filter(|t| t.spec.service == "auto" && t.status.state == TaskState::Running)
+        .map(|t| {
+            assert_eq!(
+                t.object.metadata.labels.get(legion_api::data::LABEL_DATA_DIGEST).map(String::as_str),
+                Some(d2)
+            );
+            t.object.metadata.name.clone()
+        })
+        .collect();
+    assert_eq!(after_auto.len(), 2);
+    assert_ne!(before_auto, after_auto, "opt-in service must replace tasks on data change");
+    let st_after: ServiceStatus = serde_json::from_value(
+        w.services
+            .iter()
+            .find(|s| s.object.metadata.name == "auto")
+            .unwrap()
+            .object
+            .status
+            .clone(),
+    )
+    .unwrap();
+    assert_eq!(st_after.data_digest, d2);
+    assert_eq!(
+        st_after.update.as_ref().map(|u| u.state),
+        Some(legion_api::service::UpdateState::Completed)
+    );
+}
+
+#[test]
+fn roll_on_data_change_rollback_action_pauses_instead_of_looping() {
+    let mut w = World::new();
+    w.node("n1", &[]);
+    let spec = r#"
+replicas: 1
+update:
+  parallelism: 1
+  delay: 0s
+  monitor: 5s
+  failureAction: rollback
+  rollOnDataChange: true
+pod:
+  containers:
+    - name: app
+      image: app:v1
+      configs:
+        - name: cfg
+          target: /etc/cfg
+"#;
+    w.service("web", spec);
+    w.services[0].data_digest = "aaaa0000aaaa0000aaaa0000aaaa0000".into();
+    w.settle();
+    assert_eq!(w.running().len(), 1);
+
+    // Change data digest -> new task starts, then fails during monitor window.
+    w.services[0].data_digest = "bbbb1111bbbb1111bbbb1111bbbb1111".into();
+    w.step(); // stops old task (stop-first)
+    w.agents();
+    w.step(); // creates new task with new digest
+    let new_task = w
+        .tasks
+        .iter()
+        .find(|t| {
+            t.object
+                .metadata
+                .labels
+                .get(legion_api::data::LABEL_DATA_DIGEST)
+                .map(String::as_str)
+                == Some("bbbb1111bbbb1111bbbb1111bbbb1111")
+        })
+        .unwrap()
+        .object
+        .metadata
+        .name
+        .clone();
+    w.advance(1);
+    w.fail(&new_task);
+    w.step();
+
+    let st: ServiceStatus = serde_json::from_value(w.services[0].object.status.clone()).unwrap();
+    let upd = st.update.expect("update status present");
+    assert_eq!(
+        upd.state,
+        legion_api::service::UpdateState::Paused,
+        "data-only rollback must pause instead of looping: {upd:?}"
+    );
+    assert!(
+        upd.message.contains("cannot roll back") || upd.message.contains("paused"),
+        "expected explanatory pause message, got: {:?}",
+        upd.message
+    );
+}
+
+#[test]
+fn compute_data_digest_hashes_runtime_refs_and_ignores_pull_secrets() {
+    use std::collections::BTreeMap;
+    use crate::controller::plan::compute_data_digest;
+    let spec: ServiceSpec = serde_yaml_ng::from_str(
+        r#"
+replicas: 1
+update:
+  rollOnDataChange: true
+pod:
+  imagePullSecrets:
+    - reg-cred
+  containers:
+    - name: app
+      image: app:v1
+      configs:
+        - name: cfg-a
+          target: /etc/a
+      secrets:
+        - name: sec-b
+          target: /run/b
+      env:
+        - name: TOKEN
+          secret: sec-env
+"#,
+    )
+    .unwrap();
+
+    let mut data: BTreeMap<(Kind, String, String), Option<Vec<u8>>> = BTreeMap::new();
+    data.insert((Kind::Config, "shop".into(), "cfg-a".into()), Some(b"v1".to_vec()));
+    data.insert((Kind::Secret, "shop".into(), "sec-b".into()), Some(b"s1".to_vec()));
+    data.insert((Kind::Secret, "shop".into(), "sec-env".into()), Some(b"e1".to_vec()));
+    data.insert((Kind::Secret, "shop".into(), "reg-cred".into()), Some(b"pull-1".to_vec()));
+    data.insert((Kind::Config, "shop".into(), "unrelated".into()), Some(b"u1".to_vec()));
+
+    let d0 = compute_data_digest("shop", &spec.pod, &data);
+    assert_eq!(d0.len(), 32);
+    assert_eq!(d0, compute_data_digest("shop", &spec.pod, &data));
+
+    // Mutating imagePullSecrets or unrelated Config does not change digest.
+    data.insert((Kind::Secret, "shop".into(), "reg-cred".into()), Some(b"pull-2".to_vec()));
+    data.insert((Kind::Config, "shop".into(), "unrelated".into()), Some(b"u2".to_vec()));
+    assert_eq!(d0, compute_data_digest("shop", &spec.pod, &data));
+
+    // Mutating referenced Config changes digest.
+    data.insert((Kind::Config, "shop".into(), "cfg-a".into()), Some(b"v2".to_vec()));
+    let d1 = compute_data_digest("shop", &spec.pod, &data);
+    assert_ne!(d0, d1);
+
+    // Mutating referenced env Secret changes digest.
+    data.insert((Kind::Secret, "shop".into(), "sec-env".into()), Some(b"e2".to_vec()));
+    let d2 = compute_data_digest("shop", &spec.pod, &data);
+    assert_ne!(d1, d2);
+}
+

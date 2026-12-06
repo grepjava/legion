@@ -511,7 +511,7 @@ binary (no CRDs, admission webhooks or Helm). Actionable proposals live in
 
 #### Tier 2 — Developer ergonomics & Swarm-level velocity
 
-- **P4.5 — Auto-rollout on `Config`/`Secret` change & external secrets** ([TODO.MD #15](TODO.MD#15-auto-rollout-on-configsecret-change-and-external-secrets)):
+- **P4.5 — Auto-rollout on `Config`/`Secret` change & external secrets** ([TODO.MD #15](TODO.MD#15-auto-rollout-on-configsecret-change-and-external-secrets)) — *built*:
   optionally trigger a rolling update when a referenced `Config` or
   `Secret` changes, and add optional secret sync from Vault, S3 or
   `age`-encrypted GitOps files.

@@ -2378,6 +2378,119 @@ static user certificates, and optional OIDC JWT federation.
   `GET /.well-known/openid-configuration` and `GET /.well-known/jwks.json` so
   external verifiers and cloud IAM providers can validate workload JWTs.
 
+### 6.12 Auto-rollout on data change and external secrets
+
+Two complementary capabilities close the loop between configuration/secret
+updates and running workloads without introducing external operators:
+
+#### Automatic rollout on `Config`/`Secret` change
+
+- **Opt-in `Service.spec.update.rollOnDataChange`** (boolean, default `false`):
+  when `true`, the leader's Service controller includes `Kind::Config` and
+  `Kind::Secret` in its atomic store snapshot and hashes every runtime data
+  object referenced by the pod (`PodSpec::container_data_refs()`: container
+  file mounts `secrets`/`configs`, `env[].secret`/`env[].config`, and VM
+  `cloudInit.userDataSecret`/`userDataConfig`; `imagePullSecrets` are excluded
+  so rotating registry credentials does not restart running containers).
+- **Digest format and wire compatibility**:
+  - The controller computes a deterministic SHA-256 over sorted `(kind, name,
+    state, len, bytes)` entries and truncates to 32 lowercase hex characters
+    (128 bits). If the pod references no Configs or Secrets, or if
+    `rollOnDataChange` is `false`, the digest is empty.
+  - Each newly created `Task` carries the digest in its metadata label
+    `legion.data-digest`, and `Service.status.dataDigest` records the last
+    observed digest. Because labels and optional status fields are ignored by
+    older agents, no agent protocol bump is required and existing Services
+    never spuriously roll on cluster upgrade.
+- **Rolling-update integration**:
+  - A task is considered current only when `task.spec.pod == service.spec.pod`
+    and (when `rollOnDataChange` is `true`) its `legion.data-digest` label
+    equals the current digest.
+  - When a referenced `Config` or `Secret` changes (by manual apply, GitOps,
+    or external-secret sync), the controller starts a normal rolling update
+    respecting `parallelism`, `delay`, `order` (`stop-first` / `start-first`),
+    `monitor`, `failureAction`, and `snapshot`.
+  - If a data-only rollout fails under `failureAction: rollback`, the update
+    pauses instead of looping (since reverting `Service.spec` cannot revert
+    the `Config` or `Secret` object).
+
+#### External and `age`-encrypted `Secret`s
+
+`Secret.spec` accepts an optional `external` block (mutually exclusive with
+user-supplied `data`/`text` on `Objects.Apply`, and forbidden on `Kind::Config`):
+
+```yaml
+apiVersion: legion/v1
+kind: Secret
+metadata:
+  name: db-password
+  namespace: shop
+spec:
+  external:
+    refreshInterval: 5m         # default 5m for remote providers; 10s..=24h
+    # Exactly one provider:
+    vault:
+      addr: https://vault.internal:8200
+      path: secret/data/shop/db # KV v2 (`data.data.<key>`) or KV v1 (`data.<key>`)
+      key: password             # optional JSON field; omit for raw JSON
+      namespace: ""             # optional X-Vault-Namespace
+      authSecret: vault-token   # Secret in same namespace with Vault token
+      caSecret: vault-ca        # optional PEM CA bundle Secret in same namespace
+    aws:
+      region: us-east-1
+      secretId: prod/shop/db
+      versionStage: AWSCURRENT  # optional
+      key: password             # optional JSON field from SecretString
+      endpoint: ""              # optional custom endpoint (VPC / LocalStack)
+      authSecret: aws-creds     # Secret in same namespace (JSON or KEY\nSECRET)
+      caSecret: aws-ca          # optional PEM CA bundle Secret
+    s3:
+      target: prod-backups      # existing cluster BackupTarget (admin-only on Apply)
+      # OR inline namespace-scoped S3 settings:
+      endpoint: https://s3.internal:9000
+      region: us-east-1
+      bucket: shop-secrets
+      authSecret: s3-creds      # Secret in same namespace
+      caSecret: s3-ca           # optional PEM CA bundle Secret
+      key: shop/db-password
+      jsonKey: password         # optional JSON field extraction
+    age:
+      ciphertext: |             # ASCII-armored or base64 binary age v1 ciphertext
+        -----BEGIN AGE ENCRYPTED FILE-----
+        ...
+        -----END AGE ENCRYPTED FILE-----
+      keySecret: gitops-age-key # Secret in same namespace holding AGE-SECRET-KEY-1...
+```
+
+- **Leader-side reconciler (`external_secrets.rs`)**: runs only on the Raft
+  leader (`while_leading`), watches store changes (waking immediately when an
+  external `Secret`, its `authSecret`/`keySecret`/`caSecret`, or
+  `syncRequestedAt` changes), and refreshes remote providers on
+  `refreshInterval` (with exponential backoff `10s`..=`5m` on consecutive
+  errors). `age` secrets decrypt on demand without periodic network polling.
+- **Materialization & failure retention**:
+  - On successful fetch/decryption (enforcing the existing 500 KiB `MAX_DATA`
+    cap), the leader writes the base64 plaintext into `Secret.spec.data` (only
+    when bytes actually changed, avoiding unnecessary Raft writes and
+    rollouts) and updates `Secret.status` (`state`, `provider`, `lastSync`,
+    `lastAttempt`, `digest` `sha256:<16-hex>`, `message`, `consecutiveFailures`).
+  - On failure, the previous `Secret.spec.data` is retained untouched so
+    running and newly scheduled pods keep working with the last known good
+    value, `Secret.status.state` transitions to `error`, and
+    `AlertKind::ExternalSecretSyncFailed` fires until the next successful sync.
+  - While an external `Secret` has never succeeded yet (`spec.data` absent),
+    `Dispatcher::data` returns `None` so agents wait cleanly in `preparing`.
+- **Idempotency, multi-tenancy & redaction**:
+  - On `Objects.Apply`, `keep_markers` preserves the leader-populated
+    `Secret.spec.data` and `syncRequestedAt` whenever `spec.external` matches
+    the stored source, so `legion apply` and GitOps re-syncs are no-ops.
+  - All `authSecret`, `keySecret`, and `caSecret` references are strictly
+    same-namespace; referencing a cluster `BackupTarget` via `s3.target`
+    requires `Verb::Read` on `Kind::BackupTarget` at `Objects.Apply` time.
+  - `Secret.status`, `GitRepo.status.diff`, and `audit` events never include
+    plaintext values, auth tokens, AWS keys, or `age` private keys; error
+    messages are truncated and scrubbed.
+
 ## 7. Object model
 
 Every object has the same envelope:

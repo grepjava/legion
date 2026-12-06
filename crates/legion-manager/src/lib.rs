@@ -22,6 +22,7 @@ pub mod ca;
 mod connections;
 pub mod console;
 mod gateway;
+pub mod external_secrets;
 mod gitops;
 mod lead;
 pub use gateway::Console;
@@ -614,6 +615,12 @@ impl Manager {
                 gitops::run(api.clone(), api.closing.clone())
             })
         });
+        let external_secrets = self.controllers.then(|| {
+            let api = api.clone();
+            supervised("external-secrets", stop.clone(), move || {
+                external_secrets::run(api.clone(), api.closing.clone())
+            })
+        });
         let alerting = {
             let api = api.clone();
             supervised("alerting", stop.clone(), move || {
@@ -796,6 +803,9 @@ impl Manager {
         }
         if let Some(gitops) = gitops {
             ended("gitops", gitops).await;
+        }
+        if let Some(external_secrets) = external_secrets {
+            ended("external-secrets", external_secrets).await;
         }
         if let Some(migrator) = migrator {
             ended("migrator", migrator).await;

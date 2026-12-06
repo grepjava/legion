@@ -140,6 +140,7 @@ async fn pass(api: &ApiService, heard: &Heard, leading_since: Instant) -> Result
     let spec = DataSpec {
         data: None,
         text: Some(serde_json::to_string(&next).expect("serializes")),
+        external: None,
     };
     let object = Object::new(
         Kind::Config,

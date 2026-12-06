@@ -188,6 +188,8 @@ export const api = {
     call<{ message: string }>('POST', '/api/run-now', { namespace, cronJob }),
   syncGitRepo: (namespace: string, name: string) =>
     call<{ message: string }>('POST', '/api/gitrepo-sync', { namespace, name }),
+  syncSecret: (namespace: string, name: string) =>
+    call<{ message: string }>('POST', '/api/secret-sync', { namespace, name }),
   /** Leadership handed to the manager `node`, nothing brought down (`legion node lead`). */
   lead: (node: string) => call<{ leader: string; tookMs: number }>('POST', '/api/lead', { node }),
   nodeRole: (node: string, role: 'manager' | 'worker') =>

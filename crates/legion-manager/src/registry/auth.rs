@@ -108,6 +108,7 @@ pub(crate) async fn ensure_token_key(api: &ApiService) -> Result<Vec<u8>, String
     let spec = serde_json::to_value(DataSpec {
         text: Some(secret_hex),
         data: None,
+        external: None,
     })
     .map_err(|e| e.to_string())?;
     let mut obj = Object::new(Kind::Config, SYSTEM_NAMESPACE, TOKEN_KEY_NAME, spec);

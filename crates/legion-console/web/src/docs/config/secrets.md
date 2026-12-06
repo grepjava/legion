@@ -25,8 +25,9 @@ The list follows the namespace chosen at the top of the page. With **All I can s
 |---|---|
 | **Name** | The Secret's name. Select it to open the Secret's page. |
 | **Namespace** | The namespace it belongs to. |
-
-Secrets have no other columns. The count beside the filter (for example `3 of 3, live`) says how many rows pass the filter. The list is live: a Secret made or deleted elsewhere appears or goes at once.
+| **Source** | `static`, or the external provider (`vault`, `aws`, `s3`, `age`). |
+| **State** | For external Secrets: `synced`, `pending`, or `error`. |
+| **Last sync** | When the leader last synced the value from its source. | The count beside the filter (for example `3 of 3, live`) says how many rows pass the filter. The list is live: a Secret made or deleted elsewhere appears or goes at once.
 
 
 
@@ -91,7 +92,18 @@ The file is mounted read-only. Without `target`, it is at `/run/secrets/<name>`.
 
 The change is written only over the version you opened. If someone changed the Secret meanwhile, nothing is written and you are told.
 
-A running task keeps the value it started with. The node reads Secrets once, as a pod starts, so restart the Service to hand out the new value. On the node, the files are kept on a memory file system of the task's own, never on disk.
+A running task keeps the value it started with. The node reads Secrets once, as a pod starts, so restart the Service—or set `spec.update.rollOnDataChange: true` on the Service to roll tasks automatically whenever a referenced Config or Secret changes. On the node, the files are kept on a memory file system of the task's own, never on disk.
+
+### External and `age`-encrypted Secrets
+
+Instead of storing static plaintext in `spec.text` or `spec.data`, a Secret can set `spec.external` so the Raft leader keeps `spec.data` synced from an upstream provider or decrypts an `age` v1 ciphertext committed in Git:
+
+- **Vault / OpenBao** (`spec.external.vault`): `addr`, `path`, optional `key`, `authSecret`, optional `namespace` and `caSecret`.
+- **AWS Secrets Manager** (`spec.external.aws`): `region`, `secretId`, optional `key`, `versionStage`, `authSecret`, optional `endpoint`.
+- **S3-compatible object** (`spec.external.s3`): cluster `BackupTarget` via `target` (requires `BackupTarget` read RBAC) or inline `endpoint`/`bucket`/`authSecret`, plus object `key`.
+- **`age` decryption** (`spec.external.age`): `keySecret` (same-namespace Secret holding the X25519 private key) and `ciphertext` (ASCII-armored or base64 binary).
+
+Use `legion secret age-keygen`, `legion secret encrypt --recipient age1... --name NAME -n NS --key-secret KEY`, and `legion secret sync NAME [-n NS] [--wait]` (or **Sync now** on the Secret's page) to manage them. If a remote provider is unreachable, Legion retains the last successfully synced value, raises the `external-secret-sync-failed` alert, and retries with exponential backoff.
 
 ### How to add or remove a label
 

@@ -127,6 +127,7 @@ Any change to the spec is an update. The `update` part of the spec decides how t
 | `failureAction` | `pause` | What a failed new task does: `pause`, `continue` or `rollback`. |
 | `monitor` | 5s | How long a new task must stay running to count as updated. |
 | `snapshot` | false | Stateful only: snapshot each task's claimed Volumes before its new task runs; a rollback returns them to it. |
+| `rollOnDataChange` | false | Automatically roll tasks when any referenced Config or Secret changes (mounts, `env`, or VM cloud-init; ignores `imagePullSecrets`). |
 
 `maxUnavailable` limits how many slots may lack a ready task during an update or a drain.
 
