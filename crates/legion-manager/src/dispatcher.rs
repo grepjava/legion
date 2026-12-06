@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use legion_api::data::DataSpec;
 use legion_api::dispatch::{
     Assignment, Assignments, EndpointPort, Endpoints, NamespacedPolicy, NamespacedRoute, Peer,
-    Peers, Policies, Routes, ServiceEndpoints, VolumeClaim,
+    Peers, Policies, Routes, ScaleToZeroEndpoint, ServiceEndpoints, VolumeClaim,
 };
 use legion_api::node::{NodeSpec, NodeState, NodeStatus, Role as NodeRole};
 use legion_api::protocol::Protocol;
@@ -38,7 +38,7 @@ use legion_proto::v1::{
     DataResponse, EndpointsRequest, EndpointsUpdate, HeartbeatRequest, HeartbeatResponse,
     PeersRequest, PeersUpdate, PoliciesRequest, PoliciesUpdate, RegisterRequest, RegisterResponse,
     RenewRequest, RenewResponse, ReportRequest, ReportResponse, RoutesRequest, RoutesUpdate,
-    SessionFrame, SessionOffer, SessionsRequest,
+    SessionFrame, SessionOffer, SessionsRequest, WakeServiceRequest, WakeServiceResponse,
 };
 use legion_store::{Command, Event, Outcome, Precondition, Store, WatchError};
 use tokio::sync::watch;
@@ -1320,6 +1320,48 @@ impl Dispatcher for DispatcherService {
         }))
     }
 
+    async fn wake_service(
+        &self,
+        req: Request<WakeServiceRequest>,
+    ) -> Result<Response<WakeServiceResponse>, Status> {
+        let node = self.node(&req, &req.get_ref().node)?;
+        if let Some(mut leader) = self.leader(&req)? {
+            let worker = self.worker(&req)?;
+            let WakeServiceRequest {
+                namespace, service, ..
+            } = req.into_inner();
+            let forwarded = to_leader(
+                WakeServiceRequest {
+                    node,
+                    namespace,
+                    service,
+                },
+                &worker,
+            )?;
+            return leader.wake_service(forwarded).await;
+        }
+        let WakeServiceRequest {
+            namespace, service, ..
+        } = req.into_inner();
+        let key = ObjectKey::new(Kind::Service, &namespace, &service);
+        let eligible = self
+            .get(&key)
+            .ok()
+            .flatten()
+            .and_then(|o| legion_api::parse::<ServiceSpec>(&o.spec).ok())
+            .is_some_and(|spec| {
+                spec.mode == legion_api::service::ServiceMode::Replicated
+                    && !spec.stopped
+                    && !spec.paused
+                    && spec.autoscale.as_ref().is_some_and(|a| a.min == 0)
+            });
+        if eligible {
+            tracing::debug!(%node, %namespace, %service, "waking scale-to-zero service");
+            self.api.usage.record_wake(&namespace, &service);
+        }
+        Ok(Response::new(WakeServiceResponse { accepted: eligible }))
+    }
+
     async fn standing(
         &self,
         req: Request<legion_proto::v1::StandingRequest>,
@@ -1550,6 +1592,7 @@ impl Dispatcher for DispatcherService {
                 lacks_json,
                 host_json,
                 members_json,
+                ingress_json,
                 ..
             } = req.into_inner();
             let mut forwarded = to_leader(
@@ -1561,6 +1604,7 @@ impl Dispatcher for DispatcherService {
                     lacks_json,
                     host_json,
                     members_json,
+                    ingress_json,
                 },
                 &worker,
             )?;
@@ -1586,6 +1630,7 @@ impl Dispatcher for DispatcherService {
             lacks_json,
             host_json,
             members_json,
+            ingress_json,
             ..
         } = req.into_inner();
         if let Some(json) = host_json {
@@ -1677,6 +1722,12 @@ impl Dispatcher for DispatcherService {
             match serde_json::from_slice::<Vec<legion_api::replication::MemberReport>>(&json) {
                 Ok(reports) => self.api.usage.record_members(&node, reports, runs_on),
                 Err(e) => tracing::warn!(%node, "its members' reports, unread: {e}"),
+            }
+        }
+        if let Some(json) = ingress_json {
+            match serde_json::from_slice::<Vec<legion_api::dispatch::ServiceIngressMetrics>>(&json) {
+                Ok(metrics) => self.api.usage.record_ingress(&node, metrics),
+                Err(e) => tracing::warn!(%node, "its ingress metrics, unread: {e}"),
             }
         }
         self.api.usage.record(
@@ -2301,6 +2352,19 @@ pub(crate) fn endpoints(
                 .as_ref()
                 .and_then(|spec| spec.endpoint.as_ref()?.load_balancer.as_ref())
                 .map(|lb| load_balancer_holders(&s.metadata.uid, lb, &holders));
+            let scale_to_zero = spec
+                .as_ref()
+                .filter(|spec| {
+                    spec.mode == legion_api::service::ServiceMode::Replicated
+                        && !spec.stopped
+                        && !spec.paused
+                })
+                .and_then(|spec| spec.autoscale.as_ref())
+                .filter(|a| a.min == 0)
+                .map(|a| ScaleToZeroEndpoint {
+                    wake_timeout_ms: a.effective_wake_timeout().as_millis() as u64,
+                    max_wake_queue: a.effective_max_wake_queue(),
+                });
             let ports: Vec<EndpointPort> = spec
                 .and_then(|spec| {
                     let pod = spec.pod;
@@ -2356,6 +2420,7 @@ pub(crate) fn endpoints(
                     ordinals: BTreeMap::new(),
                     job: false,
                     load_balancer: None,
+                    scale_to_zero: None,
                 });
             std::iter::once(ServiceEndpoints {
                 namespace: s.metadata.namespace.clone(),
@@ -2369,6 +2434,7 @@ pub(crate) fn endpoints(
                 ordinals,
                 job: false,
                 load_balancer,
+                scale_to_zero,
             })
             .chain(read)
         })
@@ -2388,6 +2454,7 @@ pub(crate) fn endpoints(
                         ordinals: BTreeMap::new(),
                         job: true,
                         load_balancer: None,
+                        scale_to_zero: None,
                     }
                 }),
         )

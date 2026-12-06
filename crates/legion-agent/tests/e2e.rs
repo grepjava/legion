@@ -291,6 +291,7 @@ async fn apply_to_running_pods() {
                 ordinals: Default::default(),
                 job: false,
                 load_balancer: None,
+                scale_to_zero: None,
             }]
     })
     .await;

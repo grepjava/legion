@@ -67,6 +67,20 @@ export interface DeployForm {
   identityToken: boolean;
   /** Automatically roll tasks when a referenced Config or Secret changes. */
   rollOnDataChange: boolean;
+  /** Enable automatic replica scaling. */
+  autoscale: boolean;
+  /** Minimum replicas when autoscaling (0 enables scale-to-zero). */
+  autoscaleMin: number;
+  /** Maximum replicas when autoscaling. */
+  autoscaleMax: number;
+  /** Optional target HTTP requests per second per replica; 0 for unset. */
+  autoscaleRps: number;
+  /** Optional target concurrent in-flight HTTP requests per replica; 0 for unset. */
+  autoscaleConcurrency: number;
+  /** Optional target p95 HTTP response latency (e.g. `100ms`); empty for unset. */
+  autoscaleP95Latency: string;
+  /** Optional scale-to-zero idle timeout (e.g. `5m`); empty uses `downDelay`. */
+  autoscaleIdleTimeout: string;
 }
 
 export function blank(namespace: string): DeployForm {
@@ -100,7 +114,14 @@ export function blank(namespace: string): DeployForm {
     workloadIdentity: false,
     identityTtl: '',
     identityToken: false,
-    rollOnDataChange: false
+    rollOnDataChange: false,
+    autoscale: false,
+    autoscaleMin: 1,
+    autoscaleMax: 4,
+    autoscaleRps: 0,
+    autoscaleConcurrency: 0,
+    autoscaleP95Latency: '',
+    autoscaleIdleTimeout: ''
   };
 }
 
@@ -210,6 +231,28 @@ export function objects(f: DeployForm): object[] | string {
   if (automatic) pod.onPartition = 'stop';
   if (hasVolume) pod.volumes = [{ name: 'data', volume: { name: volume } }];
   const spec: Record<string, unknown> = { mode: 'replicated', replicas: f.replicas, pod };
+  if (f.autoscale) {
+    if (f.autoscaleMin < 0) return t('autoscale minimum must be at least 0');
+    if (f.autoscaleMax < 1 || f.autoscaleMin > f.autoscaleMax) {
+      return t('autoscale minimum must be at most maximum');
+    }
+    const hasTraffic =
+      f.autoscaleRps > 0 || f.autoscaleConcurrency > 0 || !!f.autoscaleP95Latency.trim();
+    if (!hasTraffic) {
+      return t('set at least one autoscale target (RPS, concurrency, or p95 latency)');
+    }
+    const auto: Record<string, unknown> = {
+      min: f.autoscaleMin,
+      max: f.autoscaleMax
+    };
+    if (f.autoscaleRps > 0) auto.rps = f.autoscaleRps;
+    if (f.autoscaleConcurrency > 0) auto.concurrency = f.autoscaleConcurrency;
+    if (f.autoscaleP95Latency.trim()) auto.p95Latency = f.autoscaleP95Latency.trim();
+    if (f.autoscaleMin === 0 && f.autoscaleIdleTimeout.trim()) {
+      auto.idleTimeout = f.autoscaleIdleTimeout.trim();
+    }
+    spec.autoscale = auto;
+  }
   if (f.rollOnDataChange) spec.update = { rollOnDataChange: true };
   if (f.port) {
     const port: Record<string, unknown> = { name: 'main', port: f.port, targetPort: 'main' };

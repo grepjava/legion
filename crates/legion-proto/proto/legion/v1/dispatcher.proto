@@ -63,6 +63,9 @@ service Dispatcher {
   // for, which keeps its pods that must not run twice while a majority of
   // the managers has heard from no leader (docs/PARTITIONS.md).
   rpc Standing(StandingRequest) returns (StandingResponse);
+  // Asks the leader to wake a scale-to-zero Service (`autoscale.min == 0`)
+  // immediately when an ingress proxy receives traffic for it (DESIGN.md §6.13).
+  rpc WakeService(WakeServiceRequest) returns (WakeServiceResponse);
 }
 
 message StandingRequest {}
@@ -238,6 +241,9 @@ message HeartbeatRequest {
   // legion_api::replication::MemberReport, each as last seen (DESIGN.md
   // §6.9). Kept in the leader's memory, never written.
   optional bytes members_json = 7;
+  // Per-Service HTTP ingress metrics from this node's Route proxy: a JSON
+  // array of legion_api::dispatch::ServiceIngressMetrics (DESIGN.md §6.13).
+  optional bytes ingress_json = 8;
 }
 
 message NodeTelemetry {
@@ -331,4 +337,15 @@ message IssueWorkloadIdentityResponse {
   string token = 5;
   // Digest of the CA that signed `cert_pem` (matches HeartbeatResponse.issuer).
   string issuer = 6;
+}
+
+message WakeServiceRequest {
+  string node = 1;
+  string namespace = 2;
+  string service = 3;
+}
+
+message WakeServiceResponse {
+  // True when the service is eligible to wake (or already running).
+  bool accepted = 1;
 }

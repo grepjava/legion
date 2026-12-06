@@ -336,6 +336,7 @@ mod tests {
             ordinals: BTreeMap::new(),
             job: false,
             load_balancer: None,
+            scale_to_zero: None,
         }
     }
 

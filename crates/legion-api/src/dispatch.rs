@@ -55,6 +55,22 @@ pub struct ServiceEndpoints {
     /// Its load balancer address, and the nodes that hold it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_balancer: Option<LoadBalancerHolders>,
+    /// Present when this Service has `autoscale.min == 0` (and is neither
+    /// stopped nor paused): instructs protocol-9 ingress proxies to hold
+    /// incoming HTTP requests and wake a replica when `ready` is empty
+    /// (DESIGN.md §6.13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_to_zero: Option<ScaleToZeroEndpoint>,
+}
+
+/// Scale-to-zero wake parameters pushed to ingress proxies via `ServiceEndpoints`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScaleToZeroEndpoint {
+    /// Maximum milliseconds the proxy holds an incoming request while waking.
+    pub wake_timeout_ms: u64,
+    /// Maximum concurrent requests queued per node while waking this service.
+    pub max_wake_queue: u32,
 }
 
 /// A service's load balancer address and its CARP virtual host, with the
@@ -212,6 +228,62 @@ pub fn parse_loadavg(raw: &str) -> Option<[u32; 3]> {
     Some([n.next()??, n.next()??, n.next()??])
 }
 
+/// Upper bounds (in milliseconds) for the 16 finite ingress latency histogram
+/// buckets; index 16 counts requests slower than 30 000 ms (+Inf).
+pub const LATENCY_BUCKETS_MS: [u32; 16] = [
+    1, 2, 5, 10, 25, 50, 100, 200, 350, 500, 750, 1000, 2000, 5000, 10000, 30000,
+];
+
+/// Total number of latency histogram buckets (16 finite + 1 overflow).
+pub const LATENCY_BUCKET_COUNT: usize = 17;
+
+/// Maps an observed latency in milliseconds to its histogram bucket index.
+pub fn latency_bucket(ms: u64) -> usize {
+    for (i, &bound) in LATENCY_BUCKETS_MS.iter().enumerate() {
+        if ms <= u64::from(bound) {
+            return i;
+        }
+    }
+    LATENCY_BUCKETS_MS.len()
+}
+
+/// Computes an approximate 95th-percentile latency (in milliseconds) from a
+/// histogram summed across one or more ingress proxies. Returns `None` when no
+/// samples were recorded.
+pub fn p95_from_buckets(buckets: &[u64; LATENCY_BUCKET_COUNT]) -> Option<u32> {
+    let total: u64 = buckets.iter().sum();
+    if total == 0 {
+        return None;
+    }
+    let threshold = ((total as f64) * 0.95).ceil() as u64;
+    let mut seen = 0u64;
+    for (i, &count) in buckets.iter().enumerate() {
+        seen = seen.saturating_add(count);
+        if seen >= threshold {
+            return Some(LATENCY_BUCKETS_MS.get(i).copied().unwrap_or(30_000));
+        }
+    }
+    Some(30_000)
+}
+
+/// Per-Service HTTP ingress metrics reported by a node's `Route` proxy on each
+/// heartbeat (DESIGN.md §6.13).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceIngressMetrics {
+    pub namespace: String,
+    pub service: String,
+    /// Requests per second routed to this service on this node over the
+    /// sliding window.
+    pub rps: f64,
+    /// Concurrent in-flight HTTP requests (including wake-queued requests)
+    /// currently held by this node's ingress proxy.
+    pub in_flight: u32,
+    /// Millisecond latency histogram counts over the sliding window.
+    #[serde(default)]
+    pub latency_buckets: [u64; LATENCY_BUCKET_COUNT],
+}
+
 #[cfg(test)]
 mod load_tests {
     #[test]
@@ -222,5 +294,19 @@ mod load_tests {
         );
         assert_eq!(super::parse_loadavg("{ 0.14 }"), None);
         assert_eq!(super::parse_loadavg(""), None);
+    }
+
+    #[test]
+    fn latency_histogram_and_p95() {
+        assert_eq!(super::p95_from_buckets(&[0; super::LATENCY_BUCKET_COUNT]), None);
+        let mut b = [0u64; super::LATENCY_BUCKET_COUNT];
+        // 90 requests at 10ms, 10 requests at 200ms -> p95 is in 200ms bucket.
+        b[super::latency_bucket(10)] += 90;
+        b[super::latency_bucket(180)] += 10;
+        assert_eq!(super::p95_from_buckets(&b), Some(200));
+        // Overflow bucket clamps to 30_000 ms.
+        let mut slow = [0u64; super::LATENCY_BUCKET_COUNT];
+        slow[super::latency_bucket(45_000)] = 1;
+        assert_eq!(super::p95_from_buckets(&slow), Some(30_000));
     }
 }

@@ -162,11 +162,21 @@ impl Control for Flaky {
         lacks: Option<Vec<legion_api::node::HostLack>>,
         host: Option<legion_api::node::HostReport>,
         members: Vec<legion_api::replication::MemberReport>,
+        ingress: Option<Vec<legion_api::dispatch::ServiceIngressMetrics>>,
     ) -> Result<Duration, ControlError> {
         *self.members.lock().unwrap() = members.clone();
         self.inner
-            .heartbeat(node, usage, carp, telemetry, lacks, host, members)
+            .heartbeat(node, usage, carp, telemetry, lacks, host, members, ingress)
             .await
+    }
+
+    async fn wake_service(
+        &self,
+        node: &str,
+        namespace: &str,
+        service: &str,
+    ) -> Result<bool, ControlError> {
+        self.inner.wake_service(node, namespace, service).await
     }
 
     fn sessions(&self, node: &str) -> tokio::sync::mpsc::Receiver<Offer> {

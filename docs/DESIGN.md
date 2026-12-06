@@ -2491,6 +2491,106 @@ spec:
     plaintext values, auth tokens, AWS keys, or `age` private keys; error
     messages are truncated and scrubbed.
 
+### 6.13 Request-based autoscaling and scale-to-zero
+
+Extends the built-in autoscaler (§3.3) with HTTP traffic metrics from the
+agents' built-in `Route` ingress proxy (§5.8) and optional scale-to-zero
+(`min: 0`) for stateless `replicated` Services, with zero external metrics
+servers or serverless operators (protocol 9).
+
+- **API (`Service.spec.autoscale`, `AutoscaleStatus`)**:
+  - New optional traffic targets on `Autoscale`:
+    - `rps: Option<u32>` — target HTTP requests per second per ready replica
+      (cluster-wide RPS across all ingress proxies divided by replica count;
+      `>= 1`).
+    - `concurrency: Option<u32>` — target concurrent in-flight HTTP requests
+      per ready replica (`>= 1`).
+    - `p95Latency: Option<Duration>` — target cluster-wide p95 HTTP response
+      latency (`1ms..=60s`).
+  - Scale-to-zero fields (stateless `ServiceMode::Replicated` only):
+    - `min: 0` is permitted when at least one HTTP traffic target (`rps`,
+      `concurrency`, or `p95Latency`) is set. `ServiceMode::Stateful` and
+      `ServiceMode::Global` remain rejected by `autoscale` admission.
+    - `idleTimeout: Option<Duration>` — how long zero HTTP traffic must
+      persist before scaling from `1` down to `0` (`>= 1s`; only valid when
+      `min == 0`; defaults to `downDelay`).
+    - `wakeTimeout: Option<Duration>` — how long an ingress proxy holds an
+      incoming HTTP request while waiting for a scaled-to-zero replica to
+      become ready (`1s..=120s`, default `30s`; only valid when `min == 0`).
+    - `maxWakeQueue: Option<u32>` — maximum concurrent HTTP requests held
+      per node while waking a Service (`1..=4096`, default `256`; only valid
+      when `min == 0`). Requests beyond the cap fail fast with `503 Service
+      Unavailable` and `Retry-After: 1`.
+  - CPU/memory container `requests` remain required only when `cpu` or
+    `memory` targets are configured; pure traffic-scaled Services need no
+    CPU/memory requests. Omitting `spec.replicas` starts at `autoscale.min`
+    (so `min: 0` starts scaled to zero unless `replicas >= 1` is explicit).
+  - `AutoscaleStatus` records observed cluster-wide `rps` (rounded to
+    tenths), `inFlight`, `p95LatencyMs`, and `scaledToZero: bool` alongside
+    `replicas`, `cpu`, `memory`, and `message`.
+- **Per-Service ingress metrics & leader aggregation**:
+  - Each agent's HTTP and HTTPS ingress listeners share a single
+    `IngressMetrics` collector keyed by `(namespace, service)`.
+  - Per service, the agent maintains an atomic `in_flight` gauge (released
+    via RAII guard on drop) and a 5-second sliding ring buffer of 1-second
+    buckets holding request counts and a 17-bucket millisecond latency
+    histogram (`[1, 2, 5, 10, 25, 50, 100, 200, 350, 500, 750, 1000, 2000,
+    5000, 10000, 30000, +Inf]`).
+  - On every `Dispatcher.Heartbeat` (~2 s), agents include a compact JSON
+    snapshot (`HeartbeatRequest.ingress_json`, field 8) of active/recently
+    active services (evicting entries idle for >10 s). The leader replaces
+    each node's entry in `Usage` (expiring silent nodes after `FRESH` = 60 s)
+    and aggregates across all reporting nodes: summing `rps`, summing
+    `in_flight`, and summing histogram buckets element-wise to derive a true
+    cluster-wide approximate p95 latency.
+  - Manager Prometheus metrics (`/metrics`) expose
+    `legion_ingress_requests_per_second`, `legion_ingress_in_flight`,
+    `legion_ingress_p95_latency_ms`, and `legion_service_scaled_to_zero`.
+- **Autoscaler math & stabilization**:
+  - For `current >= 1`, each configured target (`cpu`, `memory`, `rps`,
+    `concurrency`, `p95Latency`) proposes a replica count with ±10% deadband
+    (`TOLERANCE = 0.1`), and the highest recommendation wins:
+    - `rps`: `ceil(total_rps / target_rps)`
+    - `concurrency`: `ceil(total_in_flight / target_concurrency)`
+    - `p95Latency`: `ceil(current * p95_ms / target_ms)` (when samples exist;
+      `0` when traffic is completely idle)
+  - Scale-up is immediate. Scale-down above `0` respects `downDelay`
+    (stabilization window). Scaling from `>= 1` to `0` (`min == 0`) requires
+    `recommended == 0` and at least `idleTimeout` since the leader last saw
+    traffic, a wake RPC, or first observed the Service running (so a newly
+    elected leader or freshly woken replica never scales to zero prematurely).
+  - `maxUnavailable` applies only to voluntary disruptions (updates and
+    drains) across wanted slots and never blocks scaling down to zero.
+- **Scale-to-zero fast-path wake-up (`Dispatcher.WakeService`) & proxy queue**:
+  - `ServiceEndpoints` carries an optional `scale_to_zero: Option<ScaleToZeroEndpoint>`
+    (`wakeTimeoutMs`, `maxWakeQueue`) populated only when a Service has
+    `autoscale.min == 0` and is neither `stopped` nor `paused` (omitted via
+    `skip_serializing_if` otherwise; ignored cleanly by protocol `< 9` agents).
+  - When a protocol-9 ingress proxy matches a `Route` to a Service with
+    `ready.is_empty()` and `scale_to_zero: Some(cfg)`:
+    1. Acquires a per-service wake queue slot (bounded by `cfg.max_wake_queue`;
+       overflow returns `503 Service Unavailable` + `Retry-After: 1`).
+    2. Coalesces concurrent wake requests per service (at most one
+       `Dispatcher.WakeService` RPC per second per node while waking).
+       Follower managers forward `WakeService` to the Raft leader.
+    3. On the leader, `WakeService` validates the Service is eligible
+       (`Replicated`, `autoscale.min == 0`, not stopped/paused), records the
+       wake timestamp in `Usage`, and immediately notifies the controller
+       loop (`<1 ms` wake latency vs the 5 s periodic pass) to schedule at
+       least 1 replica (or more if queued demand already warrants it).
+    4. If `WakeService` returns `accepted: false`, the proxy fails fast with
+       `503`. Otherwise, queued requests wait on the `endpoints` watch channel
+       until `ready` becomes non-empty (respecting readiness probes) or
+       `wake_timeout` expires (`504 Gateway Timeout`).
+    5. On the first connect after a cold-start wake, brief `ConnectionRefused`
+       errors (for containers without explicit readiness probes still binding
+       their socket) are retried with 50 ms backoff until the wake deadline so
+       the waking request succeeds transparently.
+- **Rolling-upgrade compatibility (protocol 9)**:
+  - `protocol::SPEAKS` bumps to `9` (`OLDEST` remains `1`). Protocol-8 agents
+    omit `ingress_json` and ignore `ServiceEndpoints.scale_to_zero`;
+    protocol-9 agents handle `Unimplemented` from older managers gracefully.
+
 ## 7. Object model
 
 Every object has the same envelope:

@@ -354,6 +354,66 @@
           >{t('CPU')} <span class="muted">{t('(empty: none asked for)')}</span>
           <input bind:value={form.cpu} aria-label={t('CPU')} placeholder="500m" /></label
         >
+        <label class="inline-check">
+          <input type="checkbox" bind:checked={form.autoscale} />
+          <span>{t('Autoscale on HTTP traffic (RPS, concurrency, or p95 latency)')}</span>
+        </label>
+        {#if form.autoscale}
+          <label
+            >{t('Minimum replicas')} <span class="muted">{t('(0 enables scale-to-zero)')}</span>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              bind:value={form.autoscaleMin}
+              aria-label={t('Minimum replicas')}
+            />
+          </label>
+          <label
+            >{t('Maximum replicas')}
+            <input
+              type="number"
+              min="1"
+              max="100"
+              bind:value={form.autoscaleMax}
+              aria-label={t('Maximum replicas')}
+            />
+          </label>
+          <label
+            >{t('Target RPS per replica')} <span class="muted">{t('(optional)')}</span>
+            <input
+              type="number"
+              min="0"
+              placeholder="50"
+              bind:value={() => form.autoscaleRps || null, (v) => (form.autoscaleRps = Number(v) || 0)}
+              aria-label={t('Target RPS per replica')}
+            />
+          </label>
+          <label
+            >{t('Target concurrent requests per replica')} <span class="muted">{t('(optional)')}</span>
+            <input
+              type="number"
+              min="0"
+              placeholder="20"
+              bind:value={() => form.autoscaleConcurrency || null, (v) => (form.autoscaleConcurrency = Number(v) || 0)}
+              aria-label={t('Target concurrent requests per replica')}
+            />
+          </label>
+          <label
+            >{t('Target p95 latency')} <span class="muted">{t('(optional, e.g. 100ms)')}</span>
+            <input bind:value={form.autoscaleP95Latency} aria-label={t('Target p95 latency')} placeholder="100ms" />
+          </label>
+          {#if form.autoscaleMin === 0}
+            <label
+              >{t('Idle timeout before scaling to zero')} <span class="muted">{t('(optional, e.g. 5m)')}</span>
+              <input
+                bind:value={form.autoscaleIdleTimeout}
+                aria-label={t('Idle timeout')}
+                placeholder="5m"
+              />
+            </label>
+          {/if}
+        {/if}
       {/if}
     </div>
     <div class="steps">

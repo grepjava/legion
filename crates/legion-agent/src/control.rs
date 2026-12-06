@@ -13,7 +13,7 @@ pub use legion_api::dispatch::{
     Assignment, Assignments, EndpointPort, Endpoints, Peer, Peers, Policies, Routes,
     ServiceEndpoints, VolumeClaim,
 };
-use legion_api::dispatch::{NodeTelemetry, TaskUsage};
+use legion_api::dispatch::{NodeTelemetry, ServiceIngressMetrics, TaskUsage};
 use legion_api::node::NodeStatus;
 use legion_api::task::TaskStatus;
 use legion_api::{Kind, ObjectKey};
@@ -23,7 +23,7 @@ use legion_proto::v1::{
     AssignmentsRequest, ClaimVolumeRequest, DataRequest, EndpointsRequest, HeartbeatRequest,
     IssueWorkloadIdentityRequest,
     PeersRequest, PoliciesRequest, RegisterRequest, RenewRequest, ReportRequest, RoutesRequest,
-    SessionFrame, SessionOffer, SessionsRequest,
+    SessionFrame, SessionOffer, SessionsRequest, WakeServiceRequest,
 };
 use legion_sys::Ipv4Net;
 use tokio::sync::{mpsc, watch};
@@ -150,6 +150,7 @@ pub trait Control: Send + Sync + 'static {
         lacks: Option<Vec<legion_api::node::HostLack>>,
         host: Option<legion_api::node::HostReport>,
         members: Vec<legion_api::replication::MemberReport>,
+        ingress: Option<Vec<ServiceIngressMetrics>>,
     ) -> impl Future<Output = Result<Duration, ControlError>> + Send;
 
     /// Days between scrubs of the node's pools, as the last heartbeat's
@@ -198,6 +199,18 @@ pub trait Control: Send + Sync + 'static {
     /// `LEGION_SERVER` when workload identity is enabled.
     fn api_server(&self) -> Option<String> {
         None
+    }
+
+    /// Signals the leader to wake a scaled-to-zero Service immediately
+    /// (DESIGN.md §6.13). Returns `Ok(true)` if the Service is waking or
+    /// already running, `Ok(false)` if it cannot be woken.
+    fn wake_service(
+        &self,
+        _node: &str,
+        _namespace: &str,
+        _service: &str,
+    ) -> impl Future<Output = Result<bool, ControlError>> + Send {
+        std::future::ready(Ok(false))
     }
 }
 
@@ -991,6 +1004,7 @@ impl Control for GrpcControl {
         lacks: Option<Vec<legion_api::node::HostLack>>,
         host: Option<legion_api::node::HostReport>,
         members: Vec<legion_api::replication::MemberReport>,
+        ingress: Option<Vec<ServiceIngressMetrics>>,
     ) -> Result<Duration, ControlError> {
         let members_json =
             (!members.is_empty()).then(|| serde_json::to_vec(&members).expect("serialises"));
@@ -1045,6 +1059,7 @@ impl Control for GrpcControl {
             }),
             lacks_json: lacks.and_then(|l| serde_json::to_vec(&l).ok()),
             host_json: host.and_then(|h| serde_json::to_vec(&h).ok()),
+            ingress_json: ingress.and_then(|v| serde_json::to_vec(&v).ok()),
         };
         let home = match self.home_channel() {
             Some(channel) => {
@@ -1180,6 +1195,25 @@ impl Control for GrpcControl {
             .find(|a| !is_loopback_addr(a))
             .or_else(|| managers.first())
             .cloned()
+    }
+
+    async fn wake_service(
+        &self,
+        node: &str,
+        namespace: &str,
+        service: &str,
+    ) -> Result<bool, ControlError> {
+        let req = WakeServiceRequest {
+            node: node.to_owned(),
+            namespace: namespace.to_owned(),
+            service: service.to_owned(),
+        };
+        match self.call(|mut c| async move { c.wake_service(req).await }).await {
+            Ok(resp) => Ok(resp.accepted),
+            // Managers before protocol 9 lack WakeService.
+            Err(ControlError::Incompatible(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 }
 

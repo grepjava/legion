@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use legion_api::dispatch::{NodeTelemetry, TaskUsage};
+use legion_api::dispatch::{
+    LATENCY_BUCKET_COUNT, NodeTelemetry, ServiceIngressMetrics, TaskUsage, p95_from_buckets,
+};
 use legion_api::replication::MemberReport;
 use tokio::time::Instant;
 
@@ -45,6 +47,24 @@ pub struct Usage {
     /// By `namespace/task`: what the node last said of each member of a
     /// replicated database, and when (DESIGN.md §6.9).
     members: Mutex<HashMap<String, (String, Instant, MemberReport)>>,
+    /// By node name: latest per-Service HTTP ingress metrics from that node's
+    /// Route proxy and when reported (DESIGN.md §6.13).
+    ingress: Mutex<HashMap<String, (Instant, Vec<ServiceIngressMetrics>)>>,
+    /// By `(namespace, service)`: latest `Dispatcher.WakeService` timestamp for
+    /// scale-to-zero Services (DESIGN.md §6.13).
+    wakes: Mutex<HashMap<(String, String), Instant>>,
+    /// Bumped whenever a scale-to-zero wake or active ingress report arrives so
+    /// the controller loop runs promptly instead of waiting for its 5s period.
+    wake_seq: tokio::sync::watch::Sender<u64>,
+}
+
+/// Cluster-wide HTTP ingress metrics aggregated across all reporting nodes for
+/// a single Service (DESIGN.md §6.13).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AggregatedIngress {
+    pub rps: f64,
+    pub in_flight: u32,
+    pub p95_latency_ms: Option<u32>,
 }
 
 /// Host ZFS & network sample at a moment, in milliseconds since the epoch.
@@ -116,6 +136,108 @@ impl Usage {
                     (node.clone(), now.duration_since(*at), r.clone()),
                 )
             })
+            .collect()
+    }
+
+    /// Subscribes to immediate wake signals (scale-to-zero `WakeService` RPCs
+    /// and active ingress traffic reports) for the leader's controller loop.
+    pub fn wake_events(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.wake_seq.subscribe()
+    }
+
+    fn signal_wake(&self) {
+        self.wake_seq.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Records per-Service HTTP ingress metrics reported by `node`'s Route proxy.
+    pub fn record_ingress(&self, node: &str, reported: Vec<ServiceIngressMetrics>) {
+        let now = Instant::now();
+        let mut active = false;
+        let sanitized: Vec<ServiceIngressMetrics> = reported
+            .into_iter()
+            .take(MAX_REPORTED)
+            .filter_map(|mut m| {
+                if !m.rps.is_finite() || m.rps < 0.0 || m.namespace.is_empty() || m.service.is_empty() {
+                    return None;
+                }
+                if m.rps > 0.0 || m.in_flight > 0 {
+                    active = true;
+                }
+                m.rps = m.rps.max(0.0);
+                Some(m)
+            })
+            .collect();
+        let mut ingress = self.ingress.lock().unwrap();
+        ingress.retain(|_, (at, _)| now.duration_since(*at) < FRESH);
+        if sanitized.is_empty() {
+            ingress.remove(node);
+        } else {
+            ingress.insert(node.to_owned(), (now, sanitized));
+        }
+        drop(ingress);
+        if active {
+            self.signal_wake();
+        }
+    }
+
+    /// Aggregates fresh per-Service HTTP ingress metrics across all nodes:
+    /// summing RPS, summing in-flight counts, and summing latency histograms to
+    /// derive a cluster-wide approximate p95 latency.
+    pub fn ingress(&self) -> BTreeMap<(String, String), AggregatedIngress> {
+        let now = Instant::now();
+        let guard = self.ingress.lock().unwrap();
+        let mut accum: BTreeMap<(String, String), (f64, u32, [u64; LATENCY_BUCKET_COUNT])> =
+            BTreeMap::new();
+        for (at, list) in guard.values() {
+            if now.duration_since(*at) >= FRESH {
+                continue;
+            }
+            for m in list {
+                let entry = accum
+                    .entry((m.namespace.clone(), m.service.clone()))
+                    .or_insert((0.0, 0, [0; LATENCY_BUCKET_COUNT]));
+                entry.0 += m.rps;
+                entry.1 = entry.1.saturating_add(m.in_flight);
+                for (dst, src) in entry.2.iter_mut().zip(m.latency_buckets.iter()) {
+                    *dst = dst.saturating_add(*src);
+                }
+            }
+        }
+        accum
+            .into_iter()
+            .map(|(k, (rps, in_flight, buckets))| {
+                (
+                    k,
+                    AggregatedIngress {
+                        rps,
+                        in_flight,
+                        p95_latency_ms: p95_from_buckets(&buckets),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Records an immediate wake-up request from an ingress proxy for a
+    /// scale-to-zero Service and notifies the controller loop.
+    pub fn record_wake(&self, namespace: &str, service: &str) {
+        let now = Instant::now();
+        let mut wakes = self.wakes.lock().unwrap();
+        wakes.retain(|_, at| now.duration_since(*at) < Duration::from_secs(300));
+        wakes.insert((namespace.to_owned(), service.to_owned()), now);
+        drop(wakes);
+        self.signal_wake();
+    }
+
+    /// Recent wake-up timestamps by `(namespace, service)`.
+    pub fn wakes(&self) -> BTreeMap<(String, String), Instant> {
+        let now = Instant::now();
+        self.wakes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, at)| now.duration_since(**at) < Duration::from_secs(300))
+            .map(|(k, at)| (k.clone(), *at))
             .collect()
     }
 

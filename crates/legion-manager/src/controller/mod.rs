@@ -86,6 +86,7 @@ async fn lost(
 
 async fn lead(store: &Store, usage: &crate::usage::Usage) {
     let mut memory = Memory::default();
+    let mut wake_events = usage.wake_events();
     loop {
         let from = match store.applied_version() {
             Ok(v) => v,
@@ -97,6 +98,8 @@ async fn lead(store: &Store, usage: &crate::usage::Usage) {
         };
         memory.usage = usage.fresh();
         memory.members = usage.members();
+        memory.ingress = usage.ingress();
+        memory.wakes = usage.wakes();
         let wake = pass(store, &mut memory).await;
         // Sleep until something changes, the planned wake-up, or the period.
         let mut watcher = match store.watch(from, None) {
@@ -108,6 +111,7 @@ async fn lead(store: &Store, usage: &crate::usage::Usage) {
             ev = watcher.next() => if ev.is_ok() {
                 tokio::time::sleep(DEBOUNCE).await;
             },
+            Ok(()) = wake_events.changed() => {},
             _ = tokio::time::sleep_until(deadline) => {}
         }
     }

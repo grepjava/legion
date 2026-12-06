@@ -171,6 +171,7 @@ describe('how a Service scales', () => {
     expect(scaling({ spec: { replicas: 3 } }).by).toBe('count');
     expect(scaling({ spec: { mode: 'stateful', replicas: 2 } }).by).toBe('count');
     expect(scaling({ spec: { autoscale: { min: 2, max: 6 } } })).toEqual({ by: 'auto', min: 2, max: 6 });
+    expect(scaling({ spec: { autoscale: { min: 0, max: 4, rps: 50 } } })).toEqual({ by: 'auto', min: 0, max: 4 });
     expect(scaling({ spec: { mode: 'global' } }).by).toBe('none');
   });
 });
