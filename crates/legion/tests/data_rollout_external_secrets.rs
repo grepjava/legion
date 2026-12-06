@@ -310,30 +310,31 @@ fn auto_rollout_age_and_vault_external_secrets_work_live() {
     step("deploy svc-auto (rollOnDataChange: true) and svc-static (default false)");
     let make_svc = |name: &str, roll: bool| {
         format!(
-            "apiVersion: legion/v1\n\
-kind: Service\n\
-metadata: {{ name: {name}, namespace: {NS} }}\n\
-spec:\n\
-  replicas: 1\n\
-  update:\n\
-    parallelism: 1\n\
-    delay: 0s\n\
-    monitor: 0s\n\
-    order: stop-first\n\
-    rollOnDataChange: {roll}\n\
-  pod:\n\
-    containers:\n\
-      - name: app\n\
-        image: {IMAGE}\n\
-        command: [\"/bin/sh\", \"-c\", \"trap 'exit 0' TERM INT; while :; do sleep 1; done\"]\n\
-        configs:\n\
-          - name: app-cfg\n\
-            target: /etc/app.cfg\n\
-        secrets:\n\
-          - name: age-secret\n\
-            target: /run/secrets/age-secret\n\
-          - name: vault-secret\n\
-            target: /run/secrets/vault-secret\n"
+            r#"apiVersion: legion/v1
+kind: Service
+metadata: {{ name: {name}, namespace: {NS} }}
+spec:
+  replicas: 1
+  update:
+    parallelism: 1
+    delay: 0s
+    monitor: 0s
+    order: stop-first
+    rollOnDataChange: {roll}
+  pod:
+    containers:
+      - name: app
+        image: {IMAGE}
+        command: ["/bin/sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 1; done"]
+        configs:
+          - name: app-cfg
+            target: /etc/app.cfg
+        secrets:
+          - name: age-secret
+            target: /run/secrets/age-secret
+          - name: vault-secret
+            target: /run/secrets/vault-secret
+"#
         )
     };
     apply_yaml(&lab, "svc-auto.yaml", &make_svc("svc-auto", true));
