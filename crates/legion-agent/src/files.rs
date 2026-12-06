@@ -605,6 +605,7 @@ mod tests {
             }))
             .unwrap(),
             status: TaskStatus::default(),
+            labels: Default::default(),
         };
         let cfg = VmConfig {
             cpus: 2,

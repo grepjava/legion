@@ -2034,6 +2034,7 @@ version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "flate2",
  "futures",
  "http",
  "http-body-util",
@@ -2052,6 +2053,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "ring",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "serde_yaml_ng",

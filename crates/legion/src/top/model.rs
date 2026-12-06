@@ -414,6 +414,7 @@ pub(super) fn kind_word(kind: Kind) -> &'static str {
         Kind::AlertReceiver => "alert receiver",
         Kind::BackupTarget => "backup target",
         Kind::GitRepo => "git repo",
+        Kind::LogSink => "log sink",
     }
 }
 

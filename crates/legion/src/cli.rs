@@ -787,14 +787,29 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
             );
         }
         Command::Logs {
-            task,
+            target,
             namespace,
             container,
+            selector,
             follow,
             tail,
+            timestamps,
+            no_color,
         } => {
-            let target = target(task, namespace, container);
-            crate::session::logs(&channel, &target, follow, tail).await?;
+            crate::logs::run(
+                &channel,
+                crate::logs::LogsArgs {
+                    target,
+                    namespace,
+                    container,
+                    selector,
+                    follow,
+                    tail,
+                    timestamps,
+                    no_color,
+                },
+            )
+            .await?;
         }
         Command::LogsSearch {
             service,
@@ -2556,6 +2571,7 @@ async fn confirm_namespace_contents(
     use std::io::{BufRead, IsTerminal, Write};
     let mut lines = Vec::new();
     for kind in [
+        Kind::LogSink,
         Kind::GitRepo,
         Kind::CronJob,
         Kind::Job,
@@ -2831,6 +2847,7 @@ fn parse_kind(s: &str) -> anyhow::Result<Kind> {
         "rb" => Some(Kind::RoleBinding),
         "cj" => Some(Kind::CronJob),
         "gr" | "gitrepo" | "gitrepos" => Some(Kind::GitRepo),
+        "ls" | "logsink" | "logsinks" => Some(Kind::LogSink),
         _ => None,
     };
     if let Some(kind) = alias {
@@ -3116,6 +3133,52 @@ fn print_objects(
                     })
                     .collect();
                 print_table(["NAME", "STATE", "AVAILABILITY", "ROLE", "PLATFORM"], &rows);
+            }
+            Kind::LogSink => {
+                let rows: Vec<[String; 7]> = objects
+                    .iter()
+                    .map(|o| {
+                        let spec = serde_json::from_value::<legion_api::logsink::LogSinkSpec>(
+                            o.spec.clone(),
+                        )
+                        .ok();
+                        let status = serde_json::from_value::<legion_api::logsink::LogSinkStatus>(
+                            o.status.clone(),
+                        )
+                        .unwrap_or_default();
+                        let dest = spec
+                            .as_ref()
+                            .map(|sp| sp.destination_kind().to_owned())
+                            .unwrap_or_else(|| "-".into());
+                        let scope = match spec.as_ref() {
+                            Some(sp) if sp.all_namespaces => "all-namespaces".to_owned(),
+                            Some(sp) if sp.service.is_some() => sp.service.clone().unwrap_or_default(),
+                            Some(sp) if !sp.selector.is_empty() => sp
+                                .selector
+                                .iter()
+                                .map(|(k, v)| format!("{k}={v}"))
+                                .collect::<Vec<_>>()
+                                .join(","),
+                            _ => "*".to_owned(),
+                        };
+                        let sent: u64 = status.nodes.values().map(|n| n.sent).sum();
+                        let dropped: u64 = status.nodes.values().map(|n| n.dropped).sum();
+                        let errors: u64 = status.nodes.values().map(|n| n.errors).sum();
+                        [
+                            o.metadata.namespace.clone(),
+                            o.metadata.name.clone(),
+                            dest,
+                            scope,
+                            sent.to_string(),
+                            dropped.to_string(),
+                            errors.to_string(),
+                        ]
+                    })
+                    .collect();
+                print_table(
+                    ["NAMESPACE", "NAME", "DESTINATION", "SCOPE", "SENT", "DROPPED", "ERRORS"],
+                    &rows,
+                );
             }
             Kind::GitRepo => {
                 let rows: Vec<[String; 7]> = objects

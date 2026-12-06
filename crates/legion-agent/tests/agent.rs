@@ -90,6 +90,10 @@ impl Control for Flaky {
         self.inner.routes()
     }
 
+    fn log_sinks(&self) -> tokio::sync::watch::Receiver<legion_api::dispatch::LogSinks> {
+        self.inner.log_sinks()
+    }
+
     async fn report(
         &self,
         key: &ObjectKey,
@@ -163,10 +167,13 @@ impl Control for Flaky {
         host: Option<legion_api::node::HostReport>,
         members: Vec<legion_api::replication::MemberReport>,
         ingress: Option<Vec<legion_api::dispatch::ServiceIngressMetrics>>,
+        logsinks: Option<Vec<legion_api::logsink::LogSinkReport>>,
     ) -> Result<Duration, ControlError> {
         *self.members.lock().unwrap() = members.clone();
         self.inner
-            .heartbeat(node, usage, carp, telemetry, lacks, host, members, ingress)
+            .heartbeat(
+                node, usage, carp, telemetry, lacks, host, members, ingress, logsinks,
+            )
             .await
     }
 

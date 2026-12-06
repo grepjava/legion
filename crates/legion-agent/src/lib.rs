@@ -39,6 +39,7 @@ pub mod ingress;
 mod ingress_controls;
 mod ingress_metrics;
 mod logins;
+mod logsinks;
 mod memory;
 pub mod metrics;
 mod output;
@@ -399,6 +400,7 @@ impl<R: Runtime, C: Control> Agent<R, C> {
             })
         };
         let ingress_metrics = Arc::new(ingress::IngressMetrics::new());
+        let logsink_stats = Arc::new(logsinks::LogSinkStats::new());
         let heartbeats = {
             let (heard, lease, control, node) = (
                 heard.clone(),
@@ -408,6 +410,7 @@ impl<R: Runtime, C: Control> Agent<R, C> {
             );
             let (members, every) = (ctx.members.clone(), self.usage_period);
             let ingress_metrics = ingress_metrics.clone();
+            let logsink_stats = logsink_stats.clone();
             let metrics = metrics::AgentMetrics {
                 runtime: ctx.runtime.clone(),
                 sys: ctx.sys.clone(),
@@ -423,6 +426,7 @@ impl<R: Runtime, C: Control> Agent<R, C> {
                     carp_states.clone(),
                     (lacks.clone(), hosted.clone(), members.clone()),
                     ingress_metrics.clone(),
+                    logsink_stats.clone(),
                     metrics.clone(),
                     every,
                 )
@@ -647,6 +651,27 @@ impl<R: Runtime, C: Control> Agent<R, C> {
             })
         };
 
+        let log_shipper = {
+            let (runtime, node, buffer_root, control, assigned, stats) = (
+                ctx.runtime.clone(),
+                ctx.node.clone(),
+                ctx.files_dir.with_file_name("log-buffers"),
+                ctx.control.clone(),
+                assignments.clone(),
+                logsink_stats.clone(),
+            );
+            supervised("log-shipper", None, move || {
+                logsinks::run(
+                    runtime.clone(),
+                    node.clone(),
+                    buffer_root.clone(),
+                    control.log_sinks(),
+                    assigned.clone(),
+                    stats.clone(),
+                )
+            })
+        };
+
         let (events_tx, mut events) = mpsc::channel(256);
         let forwarder = {
             let ctx = ctx.clone();
@@ -764,6 +789,7 @@ impl<R: Runtime, C: Control> Agent<R, C> {
 
         // Dropping the senders ends each worker without touching its pod.
         forwarder.abort();
+        log_shipper.abort();
         heartbeats.abort();
         host_checks.abort();
         host_reads.abort();
@@ -1415,6 +1441,7 @@ async fn heartbeats<R: Runtime, C: Control>(
     carp: CarpStates,
     (lacks, hosted, members): (Lacks, Hosted, task::Members),
     ingress_metrics: Arc<ingress::IngressMetrics>,
+    logsink_stats: Arc<logsinks::LogSinkStats>,
     metrics: metrics::AgentMetrics<R>,
     usage_period: Duration,
 ) {
@@ -1427,6 +1454,7 @@ async fn heartbeats<R: Runtime, C: Control>(
     let mut prev_net = None;
     let mut prev_io = None;
     let mut had_ingress = false;
+    let mut had_logsinks = false;
     loop {
         let (usage, telemetry) = if tokio::time::Instant::now() >= usage_due {
             usage_due = tokio::time::Instant::now() + usage_period;
@@ -1459,6 +1487,16 @@ async fn heartbeats<R: Runtime, C: Control>(
         } else {
             None
         };
+        let logsinks_snap = logsink_stats.snapshot();
+        let logsinks_payload = if !logsinks_snap.is_empty() {
+            had_logsinks = true;
+            Some(logsinks_snap)
+        } else if had_logsinks {
+            had_logsinks = false;
+            Some(Vec::new())
+        } else {
+            None
+        };
         match control
             .heartbeat(
                 &node,
@@ -1469,6 +1507,7 @@ async fn heartbeats<R: Runtime, C: Control>(
                 read.clone(),
                 reports,
                 ingress_payload,
+                logsinks_payload,
             )
             .await
         {

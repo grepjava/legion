@@ -54,6 +54,7 @@ An empty cell shows a dash. A state is shown in a colour: green for states such 
 | ImagePolicy | **Images**, **Keys**, **Mode**, **Attestations** |
 | BackupTarget | **Where**, **Kind** |
 | AlertReceiver | **Sends by**, **Chooses**, **Delivered**, **State**, **Why** |
+| LogSink | **Destination**, **Scope**, **Sent**, **Dropped**, **State**, **Why** |
 | Build | **Phase**, **Image**, **Source**, **Node**, **Pushed**, **Why** |
 | RoleBinding | **User**, **Group**, **Role** |
 

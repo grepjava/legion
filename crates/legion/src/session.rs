@@ -89,6 +89,18 @@ pub async fn logs(
     Ok(())
 }
 
+/// One chunk of output from a [`LogStream`].
+pub enum LogChunk {
+    /// Raw bytes on stdout or stderr (when `times` is false or an older agent ignores it).
+    Raw { stderr: bool, data: Vec<u8> },
+    /// A single line with its node-recorded timestamp in ms since Unix epoch (`0` if unknown).
+    Line {
+        stderr: bool,
+        data: Vec<u8>,
+        at_ms: i64,
+    },
+}
+
 /// A task's logs as they come, for `logs` and `legion top`.
 pub struct LogStream(Session);
 
@@ -99,9 +111,20 @@ impl LogStream {
         follow: bool,
         tail: Option<u32>,
     ) -> anyhow::Result<LogStream> {
+        Self::open_timed(channel, target, follow, tail, false).await
+    }
+
+    pub async fn open_timed(
+        channel: &Channel,
+        target: &Target,
+        follow: bool,
+        tail: Option<u32>,
+        times: bool,
+    ) -> anyhow::Result<LogStream> {
         let action = Action::Logs(LogsOptions {
             follow,
             tail,
+            times,
             ..Default::default()
         });
         Ok(LogStream(
@@ -115,6 +138,35 @@ impl LogStream {
             match self.0.next().await? {
                 Some(Frame::Stdout(data)) => return Ok(Some((false, data))),
                 Some(Frame::Stderr(data)) => return Ok(Some((true, data))),
+                Some(Frame::Line(line)) => return Ok(Some((line.stderr, line.data))),
+                Some(Frame::Error(e)) => bail!("{}", e.message),
+                Some(_) => {}
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// Next raw chunk or timestamped line; `None` at the end.
+    pub async fn next_chunk(&mut self) -> anyhow::Result<Option<LogChunk>> {
+        loop {
+            match self.0.next().await? {
+                Some(Frame::Stdout(data)) => {
+                    return Ok(Some(LogChunk::Raw {
+                        stderr: false,
+                        data,
+                    }));
+                }
+                Some(Frame::Stderr(data)) => {
+                    return Ok(Some(LogChunk::Raw { stderr: true, data }));
+                }
+                Some(Frame::Line(line)) => {
+                    return Ok(Some(LogChunk::Line {
+                        stderr: line.stderr,
+                        data: line.data,
+                        at_ms: line.at_ms,
+                    }));
+                }
+                Some(Frame::Error(e)) => bail!("{}", e.message),
                 Some(_) => {}
                 None => return Ok(None),
             }

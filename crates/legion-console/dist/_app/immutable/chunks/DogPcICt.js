@@ -278,6 +278,7 @@ An empty cell shows a dash. A state is shown in a colour: green for states such 
 | ImagePolicy | **Images**, **Keys**, **Mode**, **Attestations** |
 | BackupTarget | **Where**, **Kind** |
 | AlertReceiver | **Sends by**, **Chooses**, **Delivered**, **State**, **Why** |
+| LogSink | **Destination**, **Scope**, **Sent**, **Dropped**, **State**, **Why** |
 | Build | **Phase**, **Image**, **Source**, **Node**, **Pushed**, **Why** |
 | RoleBinding | **User**, **Group**, **Role** |
 
@@ -3850,7 +3851,7 @@ Only the cluster admin can use this page. Other users see **Only the cluster adm
 | An error under the buttons | The managers could not ask the nodes. Click **Check again**. |
 | **No nodes.** | The cluster has no nodes to ask. |
 | **unknown** findings | The agent could not tell, often because a tool it uses is missing or refused. Run \`legion doctor\` on the node for more detail. |
-`,z=`---
+`,z="---\ntitle: Log sinks\nsummary: Ship structured task logs off-node to Loki, OpenTelemetry (OTLP/HTTP), S3, or RFC 5424 syslog with bounded local buffering.\npages: /k/LogSink, /k/LogSink/*\norder: 55\nrelated: apps/resources, observe/alerts, config/secrets, create/apply\n---\nA `LogSink` configures node agents to ship structured task logs off-node to an external collector or object store. Agents tail container logs asynchronously outside the jail stdout/stderr path and buffer batches in a strictly bounded memory and optional disk-spill ring so an unreachable destination never stalls running workloads or `legion logs`.\n\n## Destinations\n\nExactly one destination block is set in `spec`:\n\n- **`loki`**: Grafana Loki HTTP push API (`/loki/api/v1/push`), with optional `authSecret`, `tenantId`, and static `labels`.\n- **`otlp`**: OpenTelemetry OTLP/HTTP JSON (`POST /v1/logs`), with optional `headersSecret`.\n- **`s3`**: NDJSON (gzip-compressed by default) written to a cluster-scoped `BackupTarget` (`target`) or an inline S3 configuration (`inline`), partitioned by namespace, service, date, and node.\n- **`syslog`**: RFC 5424 syslog over `udp`, `tcp`, or `tls` (with optional custom `caSecret`), configurable `facility`, and `appName`.\n\n## Scope and security\n\n- A `LogSink` is namespaced and ships logs only for tasks in its own namespace by default, optionally filtered by `spec.service` and/or `spec.selector`.\n- Setting `spec.allNamespaces: true` ships logs across every namespace and is restricted to the cluster administrator.\n- Credentials (`authSecret`, `headersSecret`, `caSecret`) are resolved strictly from the `LogSink`'s own namespace; referencing a cluster `BackupTarget` via `spec.s3.target` requires read access to `BackupTarget`.\n\n## Opening it\n\n- In the side bar, open **Observe** and choose **LogSinks**. The address is `/k/LogSink`.\n- Choose a sink's name to open its page, `/k/LogSink/<namespace>/<name>`.\n\n## What it shows\n\n### The list\n\n| Column | What it is |\n|---|---|\n| **Name**, **Namespace** | The `LogSink`. |\n| **Destination** | `loki`, `otlp`, `s3`, or `syslog`. |\n| **Scope** | `all namespaces`, the selected services or labels, or every task in the namespace. |\n| **Sent** | Total log lines delivered across reporting nodes. |\n| **Dropped** | Total log lines dropped due to backpressure across reporting nodes. |\n| **State** | `ready`, or `failing` while any node's latest delivery failed. |\n| **Why** | The latest delivery error reported by a node, until delivery succeeds again. |\n\n### A sink's page\n\n**Details** shows the same fields plus total buffered bytes, version, UID, and labels. **YAML** shows the full object, including per-node delivery counters under `status.nodes`.\n\n## Example\n\n```yaml\napiVersion: legion/v1\nkind: LogSink\nmetadata:\n  name: loki-app\n  namespace: default\nspec:\n  service: web\n  loki:\n    url: http://loki.monitoring.svc:3100/loki/api/v1/push\n  buffer:\n    maxMemoryBytes: 4Mi\n    maxDiskBytes: 16Mi\n    batchLines: 200\n    flushInterval: 2s\n```\n",B=`---
 title: Overview
 summary: The cluster's health in one word, a card for each thing it has, usage history, each node's share used, CARP addresses, Tasks that need attention, running Tasks and quotas.
 pages: /
@@ -3990,7 +3991,7 @@ Anyone signed in can read the Overview. It shows the namespaces you may read. Th
 | **… has no quota.** or **No namespace you can see has a quota.** | No quota is set. |
 | The node cards are missing | You are not the cluster admin, or no nodes are listed. |
 | A **Not current** banner above the page | The live streams stopped; what you see may be out of date until they reconnect. |
-`,B=`---
+`,V=`---
 title: Topology
 summary: A live map of one namespace, from Routes and published ports through Services and their pods to Volumes, with what may reach what, the connections seen, database replication and Volume copies, and menus to act on each part.
 pages: /topology
@@ -4229,7 +4230,7 @@ Anyone who may read the namespace can open the map. Menu entries that change a S
 | A drop on a node box does nothing | The node is not ready and active, so it takes no tasks. |
 | A red dotted line to a Volume | The Volume's data is on another node than the pod using it. Move the Volume, or the Service, so they are on one node. |
 | A dashed amber replication arrow | The replica is not streaming from the primary yet, for example while it is being copied. |
-`,V=`---
+`,H=`---
 title: Glossary
 summary: The terms the console and these topics use, each defined in a few sentences, in alphabetical order.
 order: 20
@@ -4376,6 +4377,10 @@ The manager that currently decides for the cluster: it writes every change to th
 ### Learner
 
 A manager that has joined Raft but does not vote yet, while it catches up. It becomes a voter once it has.
+
+### LogSink
+
+A namespaced object (or cluster-wide when \`allNamespaces: true\` is set by the cluster admin) that configures node agents to ship structured JSON task logs off-node to Loki, OpenTelemetry (OTLP/HTTP), S3, or RFC 5424 syslog with bounded local buffering. See [Log sinks](/docs/observe/log-sinks).
 
 ### Load balancer address
 
@@ -4546,7 +4551,7 @@ The strip at the bottom of every console page, holding tabs that stay open acros
 ### ZFS replica
 
 A copy of a ZFS Volume's data kept on another node, refreshed every so many seconds by sending only what changed. It can take over if the node holding the data is lost. See [Volume replication](/docs/concepts/volume-replication).
-`,H=`---
+`,U=`---
 title: Keyboard shortcuts
 summary: Every keyboard shortcut and g chord in the console, and the keys that work in its menus, trees, tables and dialogs.
 order: 10
@@ -4652,7 +4657,7 @@ The shortcuts list and the command palette close with **Escape** or a click outs
 ## Without the keyboard
 
 Two more shortcuts use the mouse. Drop a Compose file anywhere on the console to open it in **Import compose**, or other YAML to open it in **Apply YAML**. Drop an archive or a backup on its own field to choose it there.
-`,U=`---
+`,W=`---
 title: The command palette
 summary: How to use Ctrl+K to jump to any page or object, open logs or a shell in the workbench, and change the theme or density, and how to see the keyboard shortcuts.
 order: 40
@@ -4724,7 +4729,7 @@ Anyone signed in can use the palette. It lists only what you may see: kinds of c
 | **No matching commands or objects.** | Nothing has every word you typed. Try fewer words, or check the namespace chosen in the top bar. |
 | An object you just made is missing | The palette keeps the objects it read for 30 seconds and shows them at once when opened again. Close it and open it again after that time. |
 | No objects at all, only pages | The lists could not be read, or the namespace has no Services, Tasks, Volumes or Builds. |
-`,W=`---
+`,G=`---
 title: Welcome to the Legion console
 summary: What Legion and its web console are, how these help topics are organised, and where to begin.
 order: 10
@@ -4766,7 +4771,7 @@ Topics that document a page follow the same pattern: what the page is for, how t
 ## Words used in these topics
 
 The console uses Legion's own names for things: a *Service* runs *Tasks*, a *Task* runs a *pod* (one jail, or a bhyve VM), a *Volume* holds data on a node's ZFS pool. If a word is new to you, look it up in the [glossary](/docs/reference/glossary).
-`,G=`---
+`,K=`---
 title: Signing in and roles
 summary: How to sign in to the console with the command line or single sign-on, how long a session lasts, and what the view, edit and admin roles let you do.
 pages: /login
@@ -4872,7 +4877,7 @@ When a RoleBinding is deleted, the rights it gave end at once, and console sessi
 | You are signed in but see no objects | No RoleBinding gives you or your groups a role. Ask a namespace admin or the cluster admin for one. |
 | You are sent back to the sign-in page | Your session ended: it reached its lifetime, your certificate expired, or your RoleBindings were removed. Sign in again. |
 | **Signing in…** stays on the screen | The console cannot reach the manager. Check that the manager is up and that you use the console's right address. |
-`,K=`---
+`,q=`---
 title: The console at a glance
 summary: The parts of every console page, the top bar, the side bar and the workbench, and what each control in them does.
 order: 20
@@ -4989,7 +4994,7 @@ You can drop a file anywhere on the console. A Compose file opens in [Import com
 ## On a narrow window
 
 When the window is narrower than 48rem (about 768 pixels at the usual text size), the side bar is hidden until you ask for it with the side bar button or **[**, and it closes again when you go to a page.
-`,q=`---
+`,J=`---
 title: Backup targets
 summary: Add, change and delete the places Volumes are backed up to: a ZFS host over SSH, a directory on the node, or an S3-compatible bucket.
 pages: /backup-targets, /k/BackupTarget, /k/BackupTarget/*
@@ -5136,7 +5141,7 @@ Backup targets are cluster-wide, so only the cluster admin may add, change or de
 **"It changed meanwhile: review the change again."** Someone changed the target after your review. Review again, then save.
 
 **A Volume's backups fail.** The Volume's **Data** tab shows the error beside **Scheduled backups**. Check that the key Secret exists, that the host key matches, that the directory is mounted on the node holding the data, or that the bucket and credentials are right.
-`,J=`---
+`,Y=`---
 title: Builds
 summary: Follow the image builds that builder nodes run, read their logs, and see what each one pushed.
 pages: /k/Build, /k/Build/*
@@ -5253,7 +5258,7 @@ Anyone who may write Services in a namespace may write Builds there: the \`edit\
 **It failed when the node or the leader went away.** The build session ending early, the node being lost or the leader changing fail the Build, saying so. Start a new Build.
 
 **"No Builds here yet."** No Build exists in this namespace.
-`,Y=`---
+`,X=`---
 title: Disk usage
 summary: See what takes the space on each node's ZFS root, and reclaim space taken by unused images and build caches.
 pages: /disk
@@ -5324,7 +5329,7 @@ Only the cluster admin sees this page's figures. Other users see "Only the clust
 **Prune the build cache fails with "op must be pull, push, remove or prune".** The console's API gateway does not pass this operation on yet. Run \`legion image prune --node n1 --builds\` from the CLI instead.
 
 **Other is large.** Other is the node's used space minus images, task roots and the Volumes it reports. Anything else under the ZFS root counts there. Look at the node's datasets with \`zfs list\` on the node to see what it is.
-`,X=`---
+`,Z=`---
 title: Images
 summary: Find, inspect, pull, load, scan, push, remove and prune the OCI images your jails and bhyve VMs run.
 pages: /images
@@ -5552,7 +5557,7 @@ Prune removes layers no image uses. Nodes also prune on their own: an image that
 **A pull fails with an authentication error.** Choose the registry login Secret. The Secret must be in the page's namespace.
 
 **"No Builds in this namespace yet. Label at least one FreeBSD node with legion.builder=true to execute jailer image builds."** No Build exists yet. Builds run only on nodes labelled \`legion.builder=true\`. A Build waits as \`Pending\` until one is free.
-`,Z=`---
+`,Q=`---
 title: Protecting a Volume
 summary: Set a ZFS Volume's replica, snapshot schedules, scheduled backups and size in a form, and review the change before it is saved.
 pages:
@@ -5702,7 +5707,7 @@ You need the \`edit\` or \`admin\` role in the Volume's namespace, or cluster ad
 **"A smaller size than its data is refused by its node."** This note warns that the node refuses a size below what the data already uses.
 
 **The save fails with an error from the API.** The API checks the change as \`legion apply\` does. Its message names the field, for example a schedule under one minute.
-`,Q=`---
+`,ne=`---
 title: Volume replicas
 summary: Watch a ZFS Volume's copy on another node, see whether it can fail over, and promote it when the node holding the data is down.
 pages:
@@ -5822,7 +5827,7 @@ The node's state comes from the node list. A user who cannot read nodes sees the
 **Failover shows Blocked.** Each reason is listed. A common one is a Service using the Volume without \`onPartition: stop\`. Set it from the [Protection](/docs/storage/volume-protection) tab.
 
 **Every copy is whole.** A rollback removed the replica's base snapshot, or the data moved to another node. The next copy after a whole one sends only what changed.
-`,ne=`---
+`,re=`---
 title: Volumes
 summary: Create, inspect, snapshot, move, back up, restore and delete the Volumes that keep your services' data.
 pages: /volumes, /k/Volume, /k/Volume/*
@@ -6087,4 +6092,4 @@ When you may only look, buttons stay visible but disabled. Their tooltip says wh
 **A move says "The last attempt failed".** The reason follows, for example a node out of space. Legion tries again by itself, waiting longer each time. Fix the cause, or move the Volume elsewhere.
 
 **"No data yet: no task has used it."** A ZFS Volume has no dataset until its first task starts: there is nothing to back up yet.
-`,re=e({topics:()=>$}),$=t(Object.assign({"../docs/apps/cronjobs.md":ee,"../docs/apps/git-repos.md":n,"../docs/apps/jobs.md":r,"../docs/apps/resources.md":i,"../docs/apps/service-details.md":a,"../docs/apps/services.md":o,"../docs/apps/stacks.md":s,"../docs/apps/tasks.md":c,"../docs/cluster/audit.md":l,"../docs/cluster/clusters.md":u,"../docs/cluster/nodes.md":d,"../docs/cluster/operations.md":f,"../docs/cluster/plugins.md":p,"../docs/cluster/settings.md":m,"../docs/concepts/high-availability.md":h,"../docs/concepts/partitions.md":g,"../docs/concepts/preferred-placement.md":_,"../docs/concepts/replication.md":v,"../docs/concepts/volume-replication.md":y,"../docs/config/access.md":b,"../docs/config/alert-receivers.md":x,"../docs/config/configs.md":S,"../docs/config/image-policies.md":C,"../docs/config/namespaces.md":w,"../docs/config/quotas.md":T,"../docs/config/secrets.md":E,"../docs/config/workload-identity.md":D,"../docs/create/apply.md":O,"../docs/create/apps.md":te,"../docs/create/builder.md":k,"../docs/create/deploy.md":A,"../docs/create/import.md":j,"../docs/create/templates.md":M,"../docs/network/network-policies.md":N,"../docs/network/network.md":P,"../docs/network/routes.md":F,"../docs/observe/alerts.md":I,"../docs/observe/availability.md":L,"../docs/observe/diagnostics.md":R,"../docs/observe/overview.md":z,"../docs/observe/topology.md":B,"../docs/reference/glossary.md":V,"../docs/reference/shortcuts.md":H,"../docs/start/command-palette.md":U,"../docs/start/index.md":W,"../docs/start/signing-in.md":G,"../docs/start/tour.md":K,"../docs/storage/backup-targets.md":q,"../docs/storage/builds.md":J,"../docs/storage/disk.md":Y,"../docs/storage/images.md":X,"../docs/storage/volume-protection.md":Z,"../docs/storage/volume-replicas.md":Q,"../docs/storage/volumes.md":ne}));export{$ as n,re as t};
+`,ie=e({topics:()=>$}),$=t(Object.assign({"../docs/apps/cronjobs.md":ee,"../docs/apps/git-repos.md":n,"../docs/apps/jobs.md":r,"../docs/apps/resources.md":i,"../docs/apps/service-details.md":a,"../docs/apps/services.md":o,"../docs/apps/stacks.md":s,"../docs/apps/tasks.md":c,"../docs/cluster/audit.md":l,"../docs/cluster/clusters.md":u,"../docs/cluster/nodes.md":d,"../docs/cluster/operations.md":f,"../docs/cluster/plugins.md":p,"../docs/cluster/settings.md":m,"../docs/concepts/high-availability.md":h,"../docs/concepts/partitions.md":g,"../docs/concepts/preferred-placement.md":_,"../docs/concepts/replication.md":v,"../docs/concepts/volume-replication.md":y,"../docs/config/access.md":b,"../docs/config/alert-receivers.md":x,"../docs/config/configs.md":S,"../docs/config/image-policies.md":C,"../docs/config/namespaces.md":w,"../docs/config/quotas.md":T,"../docs/config/secrets.md":E,"../docs/config/workload-identity.md":D,"../docs/create/apply.md":O,"../docs/create/apps.md":te,"../docs/create/builder.md":k,"../docs/create/deploy.md":A,"../docs/create/import.md":j,"../docs/create/templates.md":M,"../docs/network/network-policies.md":N,"../docs/network/network.md":P,"../docs/network/routes.md":F,"../docs/observe/alerts.md":I,"../docs/observe/availability.md":L,"../docs/observe/diagnostics.md":R,"../docs/observe/log-sinks.md":z,"../docs/observe/overview.md":B,"../docs/observe/topology.md":V,"../docs/reference/glossary.md":H,"../docs/reference/shortcuts.md":U,"../docs/start/command-palette.md":W,"../docs/start/index.md":G,"../docs/start/signing-in.md":K,"../docs/start/tour.md":q,"../docs/storage/backup-targets.md":J,"../docs/storage/builds.md":Y,"../docs/storage/disk.md":X,"../docs/storage/images.md":Z,"../docs/storage/volume-protection.md":Q,"../docs/storage/volume-replicas.md":ne,"../docs/storage/volumes.md":re}));export{$ as n,ie as t};

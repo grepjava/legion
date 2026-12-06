@@ -174,6 +174,10 @@
     // A Service has no state of its own: ready when all it wants are.
     if (o?.kind === 'Service') return serviceState(o);
     if (o?.kind === 'GitRepo') return o.spec?.suspend ? 'suspended' : String(o.status?.phase ?? 'pending');
+    if (o?.kind === 'LogSink') {
+      const nodes = Object.values((o.status?.nodes ?? {}) as Record<string, { lastError?: string }>);
+      return nodes.some((n) => n?.lastError) ? 'failing' : 'ready';
+    }
     return '';
   });
   const scoped = $derived(session.kinds.find((k) => k.kind === kind)?.clusterScoped ?? false);

@@ -142,6 +142,7 @@ pub fn admit(obj: &mut Object) -> Result<(), Error> {
         Kind::Route => normalise::<crate::route::RouteSpec>(spec),
         Kind::Build => normalise::<crate::build::BuildSpec>(spec),
         Kind::GitRepo => normalise::<crate::git_repo::GitRepoSpec>(spec),
+        Kind::LogSink => normalise::<crate::logsink::LogSinkSpec>(spec),
     };
     obj.spec = normalised.map_err(|invalid| Error::Spec {
         kind: obj.kind,

@@ -42,6 +42,7 @@ mod image_ops;
 pub mod images;
 pub mod join;
 pub mod logsearch;
+mod logsinks;
 mod managers;
 pub mod metrics;
 mod migrate;

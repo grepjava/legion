@@ -19,6 +19,82 @@ use ring::{digest, hmac};
 
 use crate::backups::{Remote, snapshot_of};
 
+/// Uploads one object via AWS SigV4 `PUT` using a caller-supplied `reqwest::Client`
+/// (which may carry a custom CA root certificate). Used by `logsinks` for
+/// batched NDJSON / gzipped NDJSON log shipping (DESIGN.md §6.15).
+pub(crate) async fn put_object_with_client(
+    http: &reqwest::Client,
+    t: &S3Target,
+    secret: &str,
+    key: &str,
+    content_type: &str,
+    content_encoding: Option<&str>,
+    body: Vec<u8>,
+) -> Result<(), String> {
+    let url = reqwest::Url::parse(&t.endpoint)
+        .map_err(|e| format!("the endpoint {}: {e}", t.endpoint))?;
+    let mut host = url
+        .host_str()
+        .ok_or_else(|| format!("the endpoint {} names no host", t.endpoint))?
+        .to_owned();
+    if let Some(port) = url.port() {
+        host = format!("{host}:{port}");
+    }
+    if t.virtual_hosted {
+        host = format!("{}.{host}", t.bucket);
+    }
+    let scheme = url.scheme().to_owned();
+    let path = match (t.virtual_hosted, key.is_empty()) {
+        (true, _) => format!("/{}", uri_encode(key, false)),
+        (false, true) => format!("/{}", t.bucket),
+        (false, false) => format!("/{}/{}", t.bucket, uri_encode(key, false)),
+    };
+    let payload = if body.is_empty() {
+        EMPTY_SHA256.to_owned()
+    } else {
+        hex(digest::digest(&digest::SHA256, &body).as_ref())
+    };
+    let full_url = format!("{scheme}://{host}{path}");
+    let date = amz_date(std::time::SystemTime::now());
+    let auth = authorization(
+        &Signer {
+            access_key: &t.access_key_id,
+            secret: secret.trim(),
+            region: &t.region,
+        },
+        "PUT",
+        &path,
+        "",
+        &[
+            ("host", &host),
+            ("x-amz-content-sha256", &payload),
+            ("x-amz-date", &date),
+        ],
+        &payload,
+        &date,
+    );
+    let mut req = http
+        .put(&full_url)
+        .header("content-type", content_type)
+        .header("x-amz-date", &date)
+        .header("x-amz-content-sha256", &payload)
+        .header("authorization", auth)
+        .body(body);
+    if let Some(enc) = content_encoding {
+        req = req.header("content-encoding", enc);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("PUT s3://{}/{key}: {e}", t.bucket))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("PUT s3://{}/{key}: {status}{}", t.bucket, said(&text)));
+    }
+    Ok(())
+}
+
 /// The SHA-256 of nothing, as S3 wants it for a request without a body.
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 

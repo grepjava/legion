@@ -541,7 +541,8 @@
     Build: 'storage',
     BackupTarget: 'storage',
     Route: 'network',
-    NetworkPolicy: 'network'
+    NetworkPolicy: 'network',
+    LogSink: 'observe'
   };
   const LISTED_ELSEWHERE = new Set(['Volume']);
   const shown = (items: NavItem[]) => items.filter((i) => matchesNav(i.label));
@@ -564,7 +565,8 @@
           pageItem('/alerts', t('Alerts'), true),
           pageItem('/availability', t('Availability')),
           pageItem('/topology', t('Topology')),
-          pageItem('/diagnostics', t('Diagnostics'))
+          pageItem('/diagnostics', t('Diagnostics')),
+          ...kindsIn('observe')
         ]
       },
       { key: 'apps', label: t('Applications'), items: [...kindsIn('apps'), pageItem('/stacks', t('Stacks'))] },
