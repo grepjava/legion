@@ -21,8 +21,8 @@ In order of priority:
 10. [Persistent ZFS Volumes for bhyve VM pods](#10-persistent-zfs-volumes-for-bhyve-vm-pods): built
 11. [Built-in GitOps reconciliation (`GitRepo`)](#11-built-in-gitops-reconciliation-gitrepo): built
 12. [Weighted/canary `Route`s, path rewrites and rate limiting](#12-weightedcanary-routes-path-rewrites-and-rate-limiting): built
-13. [Built-in cluster OCI registry](#13-built-in-cluster-oci-registry): proposed (Tier 1)
-14. [Workload identities (auto-rotated pod certificates and tokens)](#14-workload-identities-auto-rotated-pod-certificates-and-tokens): proposed (Tier 1)
+13. [Built-in cluster OCI registry](#13-built-in-cluster-oci-registry): built
+14. [Workload identities (auto-rotated pod certificates and tokens)](#14-workload-identities-auto-rotated-pod-certificates-and-tokens): built
 15. [Auto-rollout on `Config`/`Secret` change and external secrets](#15-auto-rollout-on-configsecret-change-and-external-secrets): proposed (Tier 2)
 16. [Request-based autoscaling and scale-to-zero](#16-request-based-autoscaling-and-scale-to-zero): proposed (Tier 2)
 17. [Imperative one-liner CLI (`legion run` and `legion expose`)](#17-imperative-one-liner-cli-legion-run-and-legion-expose): proposed (Tier 2)
@@ -558,6 +558,13 @@ OIDC verifiers or peer services over mTLS.
 authenticates to another Service with verified mTLS and accesses only the
 Legion API endpoints its `RoleBinding` allows, surviving a rotation
 without restart (lab).
+
+**Built** (6 December 2026), settled in DESIGN.md §6.11 (protocol 8):
+- *Opt-in SPIFFE X.509 certificates & PKI*: added `PodSpec.identity` (`enabled`, `mountPath` default `/var/run/legion/identity`, `ttl` `1m`..=`24h` default `1h`, `token`, `audiences`), `Role::Workload`, `Ca::sign_workload`, and `uri_sans_der`/`uri_sans` in `legion-pki`. Certificates carry `CN=<kind>:<ns>/<owner>`, `O=workload`, a `spiffe://<trust-domain>/ns/<ns>/<svc|job|cronjob>/<owner>` URI SAN (`--trust-domain`, default `legion.local`), and service DNS SANs (`<svc>`, `<svc>.<ns>`, `<svc>.<ns>.legion`, plus ordinal for stateful tasks) — never `SERVER_NAME = "legion"`. Bumped `protocol::SPEAKS` to `8` and gated `pod.identity` scheduling on protocol-8 agents in `controller/plan.rs`.
+- *Leader issuance, live RBAC, registry auth & OIDC JWKS*: added `Dispatcher.IssueWorkloadIdentity` RPC (`crates/legion-manager/src/workload_identity.rs`) verifying mTLS worker node ownership, task UID, non-terminal state, and `identity.enabled` before signing the CSR on the leader. Extended `RoleBinding.spec.user` with `service:<ns>/<svc>`, `job:<ns>/<job>`, and `cronjob:<ns>/<cj>`: zero Legion API and built-in cluster registry (`§6.10`) access by default, live grant/revocation via namespace `RoleBinding`s, and hard denial on cluster-scoped RPCs, `Dispatcher`, `Raft`, and `ConsoleCode`. Optional ES256 OIDC JWTs are signed by a cluster P-256 key (`legion-system` `workload-oidc-key`) and published unauthenticated at `GET /.well-known/openid-configuration` and `GET /.well-known/jwks.json` on the HTTPS console gateway.
+- *Agent private `tmpfs`, atomic `..data` swap & auto-rotation*: `crates/legion-agent/src/identity.rs` generates private keys locally in the pod's `0700` `tmpfs` (never touching ZFS disk), nullfs-mounts the directory read-only into every init and app container, injects default `LEGION_IDENTITY_DIR`/`LEGION_IDENTITY`/`LEGION_SPIFFE_ID`/`LEGION_SERVER` env vars, swaps `..data` atomically on every renewal (`cert.pem`, `key.pem`, `ca.pem`, `bundle.pem`, `spiffe-id`, optional `token`), rotates at 2/3 TTL and on cluster CA rotation with exponential retry (`5s`..=`30s`) without restarting containers, and recovers generation/expiry across agent restarts (`adopt`).
+- *CLI & Web Console*: added `--trust-domain` on `legion daemon`, workload identity options (checkbox, TTL, OIDC JWT toggle) in Guided Deploy, Workload identity details (mount path, TTL, OIDC JWT badge, `RoleBinding` user) on Service/Job/CronJob/Task pages, and built-in docs (`config/workload-identity.md` and `config/access.md`).
+- *Tests*: unit and integration coverage across `legion-pki`, `legion-api`, `legion-agent` (`atomic_swap_rotates_cleanly_and_inspect_recovers_state`, 91/91), `legion-manager` (308/308 + end-to-end `tests/workload_identity.rs::workload_identity_issuance_rbac_registry_and_oidc_jwks`), `legion-console` web (`vitest`, `svelte-check`, `messages --check`), FreeBSD workspace `clippy --workspace --all-targets -- -D warnings`, and live multi-node FreeBSD 15.1 lab qualification (`tests/workload_identity.rs::workload_identities_mount_mtls_rbac_oidc_and_auto_rotate_without_restart` passed in 181s on `lab1`–`lab3`, `15.1-RELEASE-p7`, 0 leftovers / 0 foreign).
 
 ## 15. Auto-rollout on `Config`/`Secret` change and external secrets
 

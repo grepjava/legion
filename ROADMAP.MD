@@ -501,7 +501,7 @@ binary (no CRDs, admission webhooks or Helm). Actionable proposals live in
   without external registry infrastructure.
   *Starting points:* `crates/legion-image/src/registry.rs`,
   `crates/legion-api/src/build.rs`, `crates/legion-manager/src/builds.rs`.
-- **P4.4 — Workload identities (auto-rotated pod certs & tokens)** ([TODO.MD #14](TODO.MD#14-workload-identities-auto-rotated-pod-certificates-and-tokens)):
+- **P4.4 — Workload identities (auto-rotated pod certs & tokens)** ([TODO.MD #14](TODO.MD#14-workload-identities-auto-rotated-pod-certificates-and-tokens)) — *built*:
   issue short-lived, auto-rotated X.509 certificates per Service signed by
   the cluster CA (mounted on pod `tmpfs` with `spiffe://` SANs) and allow
   scoped `RoleBinding`s for in-cluster automation pods and zero-config

@@ -131,6 +131,7 @@ Linux hosts, an ecosystem of tools and charts, or proven production use.
 |---|---|---|---|
 | Namespaces | Yes; scope names, DNS, quotas, RBAC and isolation | No | Yes |
 | Users and roles | Certificates per user; `view`, `edit`, `admin` per namespace | No (one admin) | RBAC with custom roles; many authentication methods |
+| Workload identities | Opt-in auto-rotated SPIFFE X.509 certs (`spiffe://<trust-domain>/ns/<ns>/...`) and ES256 OIDC JWTs (`/.well-known/jwks.json`) on private pod `tmpfs` via atomic `..data` swap; live namespace `RoleBinding`s for API & cluster registry | No | Projected ServiceAccount JWTs (X.509 mTLS via SPIRE / cert-manager / service mesh add-ons) |
 | Custom roles | No | No | Yes |
 | Quotas | CPU, memory, tasks, volumes and storage per namespace | No | ResourceQuota, LimitRange |
 | Workload isolation | A jail per container, with its own network stack | Linux namespaces and cgroups | Linux namespaces and cgroups |
