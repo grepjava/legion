@@ -24,7 +24,7 @@ In order of priority:
 13. [Built-in cluster OCI registry](#13-built-in-cluster-oci-registry): built
 14. [Workload identities (auto-rotated pod certificates and tokens)](#14-workload-identities-auto-rotated-pod-certificates-and-tokens): built
 15. [Auto-rollout on `Config`/`Secret` change and external secrets](#15-auto-rollout-on-configsecret-change-and-external-secrets): built
-16. [Request-based autoscaling and scale-to-zero](#16-request-based-autoscaling-and-scale-to-zero): proposed (Tier 2)
+16. [Request-based autoscaling and scale-to-zero](#16-request-based-autoscaling-and-scale-to-zero): built
 17. [Imperative one-liner CLI (`legion run` and `legion expose`)](#17-imperative-one-liner-cli-legion-run-and-legion-expose): proposed (Tier 2)
 18. [Multiplexed Service logs and log shipping (`LogSink`)](#18-multiplexed-service-logs-and-log-shipping-logsink): proposed (Tier 3)
 19. [Multi-cluster CLI contexts, `maxReplicasPerNode`, `aarch64` and FreeBSD port](#19-multi-cluster-cli-contexts-maxreplicaspernode-aarch64-and-freebsd-port): proposed (Tier 3)
@@ -623,6 +623,13 @@ scale down to zero replicas when idle.
 **Done when** a load spike against a `Route` scales replicas up on RPS
 even at low CPU, idle traffic scales the Service to 0, and the next HTTP
 request wakes a replica and succeeds transparently on the lab.
+
+**Built** (6 December 2026), settled in DESIGN.md §6.13 (protocol 9):
+- *API & protocol 9*: bumped agent protocol `SPEAKS = 9` (`OLDEST = 1`). Extended `Service.spec.scale` (`Autoscale`) with optional `rps`, `concurrency`, `p95Latency`, `idleTimeout` (default `300s`), `wakeTimeout` (default `30s`), and `maxWakeQueue` (default `64`), allowing `min: 0` on stateless `Mode::Replicated` Services (rejected on `global`/`stateful` or with `maxUnavailable: 0`). Extended `AutoscaleStatus` (`rps`, `inFlight`, `p95LatencyMs`, `scaledToZero`) and `ServiceEndpoints.scaleToZero` (`ScaleToZeroEndpoint`), added 17-bucket millisecond latency histograms (`LATENCY_BUCKETS_MS`, `ServiceIngressMetrics`), and added `HeartbeatRequest.ingress_json` plus `Dispatcher.WakeService` RPC in `legion-proto`.
+- *Leader aggregation, autoscaling & boot protection*: `Usage` aggregates per-agent 5s-windowed RPS, in-flight concurrency, and merged p95 latency histograms (evicting stale entries and exposing `legion_service_http_rps`, `legion_service_http_in_flight`, `legion_service_http_p95_latency_ms`, and `legion_service_scaled_to_zero` on `/metrics`). The autoscaler (`controller/plan/autoscale.rs`) takes the maximum desired replica count across configured CPU, memory, RPS, concurrency, and p95 latency targets, scales stateless Services with `min: 0` down to 0 after `idleTimeout` of zero traffic while holding `last_traffic` fresh during initial/cold-start `Preparing`/`Starting` image pulls and boot, and wakes `0 -> 1` immediately upon `Dispatcher.WakeService` without flapping (`scaledToZero: false` while waking).
+- *Agent ingress metrics & wake proxy*: `IngressMetrics` tracks per-Service sliding-window RPS (instant-ramp span), RAII in-flight gauges, and latency histograms (resetting the latency timer post-wake so container cold-start does not spike p95). `WakeCoordinator` bounds per-Service waiting requests (`maxWakeQueue`, returning `503 Service Unavailable` + `Retry-After: 1` when full and `504 Gateway Timeout` on `wakeTimeout`), coalesces `Dispatcher.WakeService` calls per Service with leader-failover retry, and retries transient post-wake `ConnectionRefused` up to `wake_deadline` before forwarding transparently.
+- *CLI & Web Console*: `legion list service` prints `0/0 (idle)` when scaled to zero; Web Console displays `idle` state, `0/0 (idle)` Ready, `Autoscale` and `Traffic` detail fields, HTTP traffic autoscaling inputs (`min: 0+`, `rps`, `concurrency`, `p95Latency`, `idleTimeout`) in Guided Deploy, and updated `apps/services.md` docs.
+- *Tests*: `legion-api` (171/171), `legion-manager` unit + planner (319/319) and `tests/request_autoscaling.rs` (1/1), `legion-agent` unit + proxy (96/96), `legion-console` web (`messages`, `vitest`, `svelte-check`, `build`), FreeBSD workspace `clippy --workspace --all-targets -- -D warnings`, and live FreeBSD 15.1 lab qualification (`tests/request_autoscaling.rs::request_autoscaling_and_scale_to_zero_work_live` passed in 110.56s on `lab1`, `15.1-RELEASE-p7`: RPS burst scale-up `1 -> >= 2`, scale-to-zero `0/0 (idle)`, and transparent cold-start HTTP wake in 2.42s, 0 leftovers / 0 foreign).
 
 ## 17. Imperative one-liner CLI (`legion run` and `legion expose`)
 
