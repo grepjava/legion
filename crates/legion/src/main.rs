@@ -33,7 +33,12 @@ use clap::{Parser, Subcommand};
 )]
 struct Args {
     /// Named cluster context from `~/.config/legion/contexts.yaml`.
-    #[arg(long, global = true, env = "LEGION_CONTEXT")]
+    #[arg(
+        id = "cluster_context",
+        long = "context",
+        global = true,
+        env = "LEGION_CONTEXT"
+    )]
     context: Option<String>,
     /// Manager to talk to (overrides context; default `127.0.0.1:7470`).
     #[arg(long, global = true, env = "LEGION_SERVER")]
@@ -2110,6 +2115,11 @@ mod tests {
                 parsed.identity.as_deref(),
                 Some(std::path::Path::new("/tmp/prod.pem"))
             );
+            // Regression: global `--context` must not collide with `legion local`'s
+            // positional `context: PathBuf` argument.
+            let local_parsed =
+                Args::try_parse_from(["legion", "local", "check", "/tmp/build-ctx"]).unwrap();
+            assert_eq!(local_parsed.context, None);
         });
     }
 
