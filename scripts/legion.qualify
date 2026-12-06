@@ -81,6 +81,7 @@ test legion gitops a_git_repo_reconciles_heals_drift_and_prunes host isolated 90
 test legion data_rollout_external_secrets auto_rollout_age_and_vault_external_secrets_work_live host isolated 900 env:LEGION_CLUSTER_LAB kld:pf
 test legion route_controls weighted_routes_rewrites_headers_cors_and_rate_limits_work_live host isolated 900 env:LEGION_CLUSTER_LAB kld:pf
 test legion request_autoscaling request_autoscaling_and_scale_to_zero_work_live host isolated 900 env:LEGION_CLUSTER_LAB kld:pf
+test legion imperative_cli imperative_run_and_expose_deploy_https_service_live host isolated 900 env:LEGION_CLUSTER_LAB kld:pf
 test legion linux linux_application_images host isolated 2400 env:LEGION_CLUSTER_LAB kld:linux64
 test legion vm a_vm_pod_boots_and_serves host isolated 1800 env:LEGION_CLUSTER_LAB kld:vmm
 test legion vm a_vm_pod_keeps_its_zvol_and_cloud_init_across_restart_and_snapshot host isolated 1800 env:LEGION_CLUSTER_LAB kld:vmm

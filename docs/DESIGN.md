@@ -2591,6 +2591,52 @@ servers or serverless operators (protocol 9).
     omit `ingress_json` and ignore `ServiceEndpoints.scale_to_zero`;
     protocol-9 agents handle `Unimplemented` from older managers gracefully.
 
+### 6.14 Imperative one-liner CLI (`legion run` and `legion expose`)
+
+Two client-side imperative commands lower day-0 friction to match Docker Swarm
+and Kubernetes without adding a separate server-side API or agent protocol bump.
+Both construct standard declarative `legion/v1` objects (`Volume`, `Service`,
+`Route`), validate them locally through `legion_api::admit::admit`, and either
+apply them via `Objects.Apply` or emit clean YAML/JSON (`--dry-run`) so quick
+experiments graduate straight into GitOps repositories.
+
+- **Flag discipline**: flags stay intentionally compact and aligned with the Web
+  Console's Guided Deploy and Guided Route forms rather than mirroring every
+  nested YAML field. Anything beyond the common path uses `--dry-run -o yaml`
+  and `legion apply -f`.
+- **`legion run <name> --image <img[:tag]> [flags] [-- <command>...]`**:
+  - Core flags: `-n/--namespace` (default `default`), `--replicas` (default `1`),
+    `-p/--port` (repeatable: `<container>[/tcp|/udp]` for cluster-internal VIP
+    ports, or `<published>:<container>[/tcp|/udp]` for ingress mesh publishing),
+    `-e/--env KEY=VALUE` (repeatable, literal values),
+    `-v/--volume` (repeatable: `<name>:<path>[:<size>][:ro]` mounting an
+    existing `Volume` or also declaring a new `Volume` when `<size>` is given,
+    plus `tmpfs:<path>[:<size>]` for in-memory scratch space), `--memory`
+    (sets `requests.memory` and `limits.memory`), `--cpu` (`requests.cpu`),
+    `--probe-http <path>` (readiness HTTP probe on the first TCP port),
+    `-l/--label KEY=VALUE` (repeatable), and optional trailing `-- <command>...`.
+  - Inline Route flags: `--route <host>` (creates a companion `Route` named
+    `<name>` targeting the first TCP `--port`), `--route-path <path>` (default
+    `/`), `--acme` (enables Let's Encrypt HTTP-01 with `tls.secret` defaulting
+    to `<name>-tls`, truncated safely within 63 DNS-label chars),
+    `--acme-email <email>`, and `--tls-secret <secret>` (existing TLS Secret, or
+    custom Secret name when combined with `--acme`).
+  - Execution: `--dry-run` (`-o yaml` default, or `-o json`) runs completely
+    offline with no cluster connection and prints minimal, canonical manifests
+    that round-trip cleanly through `legion apply -f -`. Live execution ensures
+    a non-`default` namespace exists when missing (ignoring `PermissionDenied`
+    for namespace-scoped users) and applies objects in dependency order
+    (`Volume` -> `Service` -> `Route`).
+- **`legion expose <service> --host <host> [flags]`**:
+  - Creates or updates a `Route` targeting `<service>` in `-n/--namespace`
+    (default `default`), named `--name <route>` (default `<service>`).
+  - Flags: `--path <path>` (default `/`), `--port <u16>` (optional backend TCP
+    port), `--protocol <http1|h2c|grpc>` (`grpc` aliases `h2c`),
+    `--strip-prefix` / `--rewrite-path <path>` (mutually exclusive),
+    `--retries <0..=5>`, `--acme`, `--acme-email <email>`,
+    `--tls-secret <secret>`, `-l/--label KEY=VALUE`, and `--dry-run`
+    (`-o yaml|json`, offline).
+
 ## 7. Object model
 
 Every object has the same envelope:

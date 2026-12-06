@@ -523,7 +523,7 @@ binary (no CRDs, admission webhooks or Helm). Actionable proposals live in
   fast HTTP wake-up leveraging millisecond ZFS-cloned jail startups.
   *Starting points:* `crates/legion-agent/src/ingress/`,
   `crates/legion-manager/src/autoscale.rs`, `crates/legion-api/src/service.rs`.
-- **P4.7 — Imperative one-liner CLI (`legion run` / `legion expose`)** ([TODO.MD #17](TODO.MD#17-imperative-one-liner-cli-legion-run-and-legion-expose)):
+- **P4.7 — Imperative one-liner CLI (`legion run` / `legion expose`)** ([TODO.MD #17](TODO.MD#17-imperative-one-liner-cli-legion-run-and-legion-expose)) — *built*:
   add `legion run` and `legion expose` (with `--dry-run -o yaml` output so
   quick deploys graduate cleanly into declarative YAML/GitOps).
   *Starting points:* `crates/legion/src/cli.rs`, `crates/legion-api/src/service.rs`,
