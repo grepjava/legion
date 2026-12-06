@@ -1760,6 +1760,8 @@ const PAUSES: u32 = 3;
 const VM_VOLUMES: u32 = 5;
 /// The oldest agent protocol that supports `local://` built-in cluster registry images.
 const CLUSTER_REGISTRY: u32 = 7;
+/// The oldest agent protocol that supports workload identities (`pod.identity`, DESIGN.md §6.11).
+const WORKLOAD_IDENTITY: u32 = 8;
 
 /// A paused service's tasks told to pause, a resumed one's to resume, in
 /// their spec, for their agents. Only on nodes whose agent reads it: a task
@@ -1941,6 +1943,13 @@ fn eligible(
             < CLUSTER_REGISTRY
     {
         return Err("its agent is too old for local:// cluster registry images (protocol 7)");
+    }
+    if s.spec.pod.uses_workload_identity()
+        && legion_api::protocol::Protocol::said(n.status.protocol.speaks, n.status.protocol.oldest)
+            .speaks
+            < WORKLOAD_IDENTITY
+    {
+        return Err("its agent is too old for workload identities (protocol 8)");
     }
     let (os, arch, linux) = n.status.platform.runs();
     if s.refused.contains(&(os.to_owned(), arch.to_owned(), linux)) {
@@ -2537,5 +2546,36 @@ mod tests {
         assert!(eligible(&n_new, &local_svc, &volumes, &[]).is_ok());
         assert!(eligible(&n_old, &ext_svc, &volumes, &[]).is_ok());
         assert!(eligible(&n_new, &ext_svc, &volumes, &[]).is_ok());
+    }
+
+    #[test]
+    fn workload_identity_requires_protocol_8() {
+        let make_node = |name: &str, speaks: u32| Node {
+            object: Object::new(Kind::Node, "", name, serde_json::json!({})),
+            spec: NodeSpec::default(),
+            status: NodeStatus {
+                state: NodeState::Ready,
+                protocol: legion_api::protocol::Protocol { speaks, oldest: 1 },
+                ..Default::default()
+            },
+        };
+        let spec_val = serde_json::json!({
+            "replicas": 1,
+            "pod": {
+                "containers": [{ "name": "app", "image": "nginx:1" }],
+                "identity": { "enabled": true }
+            }
+        });
+        let spec: ServiceSpec = serde_json::from_value(spec_val.clone()).unwrap();
+        let svc = Service {
+            object: Object::new(Kind::Service, "shop", "api", spec_val),
+            spec,
+            refused: BTreeSet::new(),
+            covered: false,
+        };
+        let volumes = Volumes::new();
+        let err = eligible(&make_node("n7", 7), &svc, &volumes, &[]).unwrap_err();
+        assert!(err.contains("protocol 8"), "unexpected reason: {err}");
+        assert!(eligible(&make_node("n8", 8), &svc, &volumes, &[]).is_ok());
     }
 }

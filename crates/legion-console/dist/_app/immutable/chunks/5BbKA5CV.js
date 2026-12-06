@@ -2137,7 +2137,7 @@ title: Access and roles
 summary: Give users and groups the view, edit or admin role in a namespace with RoleBindings, and see how the console decides what you may do.
 pages: /k/RoleBinding, /k/RoleBinding/*
 order: 40
-related: config/namespaces, cluster/operations, cluster/clusters, start/signing-in
+related: config/workload-identity, config/namespaces, cluster/operations, cluster/clusters, start/signing-in
 ---
 Legion has two kinds of callers:
 
@@ -2187,6 +2187,7 @@ A binding names a user or a group, never both. The list is live.
 - **A certificate user**: the name in their certificate, a DNS label such as \`alice\`.
 - **A single sign-on user**: \`oidc:\` followed by what the identity provider calls them, by default their verified e-mail, for example \`oidc:alice@example.com\`.
 - **A group**: as the identity provider names it, for example \`Shop Team\`. Groups match exactly, case included. A user's groups are those of their last sign-in.
+- **A workload identity**: \`service:<namespace>/<service>\`, \`job:<namespace>/<job>\`, or \`cronjob:<namespace>/<cronjob>\` for pods with [workload identity](/docs/config/workload-identity) enabled.
 
 ## Tasks
 
@@ -2747,7 +2748,7 @@ Only the cluster admin may list, read, create, change or delete Namespace object
 - **\`namespace legion-system is reserved for Legion\`.** Choose another name.
 - **A Service is refused for its namespace's security.** Add what it asks for to the Namespace's \`security.allow\`, or change the Service not to need it.
 - **A task stays pending, held by the quota.** See [Quotas](/docs/config/quotas#troubleshooting).
-`,te=`---
+`,T=`---
 title: Quotas
 summary: Limit how much CPU, memory, tasks, Volumes and storage a namespace may take, and see how much of it is used.
 order: 70
@@ -2838,7 +2839,7 @@ legion quota -n shop
 - **\`No namespace you can see has a quota.\`** None of the namespaces you may read sets one.
 - **A task stays pending though nodes have room.** Its namespace may be at its quota: open the namespace's **Quota** view, then lower what its Services request, scale one down, or raise the limit.
 - **A Service or Volume is refused with a resource \`of\` a limit.** The new desired state would go over the quota. Ask the cluster admin to raise it, or ask for less.
-`,T=`---
+`,E=`---
 title: Secrets
 summary: Keep passwords, keys and tokens in the cluster and hand them to containers as read-only files or environment variables.
 pages: /k/Secret, /k/Secret/*
@@ -2970,7 +2971,7 @@ The cluster admin may do everything. See [Access and roles](/docs/config/access)
 - **\`spec.data: not valid base64\`.** Encode the value with \`base64\`, or give it as \`text\`.
 - **\`spec: N bytes is above the 512000-byte limit\`.** The value is larger than 500 KiB.
 - **\`namespace legion-system is reserved for Legion\`.** Legion keeps its own Secrets (console sessions, settings, join tokens) there. Choose another namespace.
-`,E=`---
+`,D="---\r\ntitle: Workload identities\r\nsummary: Give pods short-lived, auto-rotated SPIFFE X.509 certificates and optional OIDC JWTs on tmpfs for pod-to-pod mTLS, Legion API RBAC, and external federation.\r\npages: /k/Service/*, /k/Job/*, /k/CronJob/*\r\norder: 45\r\nrelated: config/access, config/secrets, storage/images, network/network-policies\r\n---\r\nA pod can opt in to a **workload identity**: a short-lived X.509 client/server certificate signed by the cluster CA (and optionally a signed ES256 OIDC JWT), generated per pod on the node agent and rotated automatically before expiry without restarting containers.\r\n\r\nPrivate keys live only in the pod's private `0700` `tmpfs` and never touch ZFS disk.\r\n\r\n## Enabling workload identity\r\n\r\nAdd `identity` under `spec.pod` (or `spec.template.pod` for a CronJob):\r\n\r\n```yaml\r\napiVersion: legion/v1\r\nkind: Service\r\nmetadata:\r\n  name: api\r\n  namespace: shop\r\nspec:\r\n  replicas: 2\r\n  pod:\r\n    identity:\r\n      enabled: true\r\n      ttl: 24h            # optional; 1m .. 168h (default 24h)\r\n      mountPath: /var/run/legion/identity\r\n      token: true         # optional; also write signed OIDC JWT\r\n      audiences:          # optional; defaults to the cluster OIDC issuer\r\n        - https://vault.example\r\n    containers:\r\n      - name: app\r\n        image: registry.example/api:1\r\n```\r\n\r\n## Mounted files and environment variables\r\n\r\nEvery init and app container receives `<mountPath>` mounted read-only:\r\n\r\n| File | Contents |\r\n|---|---|\r\n| `cert.pem` | Short-lived leaf X.509 certificate with SPIFFE URI SAN and service DNS SANs. |\r\n| `key.pem` | Private key generated on the node agent (never leaves RAM). |\r\n| `ca.pem` | Cluster CA trust bundle (includes both CAs during CA rotation). |\r\n| `bundle.pem` | Combined PEM (`cert.pem` + `key.pem` + `ca.pem`) usable directly by `legion`. |\r\n| `spiffe-id` | The workload's SPIFFE ID (e.g. `spiffe://legion.local/ns/shop/svc/api`). |\r\n| `token` | Signed ES256 OIDC JWT (present only when `token: true`). |\r\n\r\nThe agent also injects default environment variables (unless already set on the container): `LEGION_IDENTITY_DIR`, `LEGION_IDENTITY` (`<mountPath>/bundle.pem`), `LEGION_SPIFFE_ID`, and `LEGION_SERVER`.\r\n\r\n## Auto-rotation without restarts\r\n\r\nThe node agent rotates the keypair, certificate, and JWT at two-thirds of `ttl`, and immediately whenever the cluster CA rotates. Files are updated via an atomic `..data` symlink swap inside the mounted directory so running processes observe rotated credentials with no gap and no container restart.\r\n\r\n## Access control (RBAC)\r\n\r\nA workload certificate carries zero Legion API or built-in cluster registry rights by default. Grant rights in a namespace with a [RoleBinding](/docs/config/access) naming the workload:\r\n\r\n- **Service**: `service:<namespace>/<service>` (SPIFFE ID `spiffe://<trust-domain>/ns/<namespace>/svc/<service>`)\r\n- **Job**: `job:<namespace>/<job>` (SPIFFE ID `spiffe://<trust-domain>/ns/<namespace>/job/<job>`)\r\n- **CronJob**: `cronjob:<namespace>/<cronjob>` (SPIFFE ID `spiffe://<trust-domain>/ns/<namespace>/cronjob/<cronjob>`)\r\n\r\n```yaml\r\napiVersion: legion/v1\r\nkind: RoleBinding\r\nmetadata:\r\n  name: api-reader\r\n  namespace: shop\r\nspec:\r\n  user: service:shop/api\r\n  role: view\r\n```\r\n\r\nDeleting or changing the RoleBinding takes effect immediately for both the Legion API and the built-in cluster OCI registry. Workloads can never access cluster-wide objects or sign in to the web console.\r\n\r\n## OIDC discovery and federation\r\n\r\nWhen the HTTPS console gateway is enabled, managers serve unauthenticated read-only OIDC metadata for workload JWTs:\r\n\r\n- `GET /.well-known/openid-configuration`\r\n- `GET /.well-known/jwks.json`\r\n\r\nExternal systems (Vault, AWS STS, GCP Workload Identity, custom services) can verify the mounted `token` file against those endpoints. Set `--trust-domain` on `legion daemon` to change the SPIFFE trust domain from `legion.local`.\r\n",O=`---
 title: Apply YAML
 summary: Write, paste or edit objects as YAML, see the server's diff of what would change, and apply them.
 pages: /apply
@@ -3073,7 +3074,7 @@ To apply, you need the \`edit\` or \`admin\` role in at least one namespace, or 
 | A message ending \`It changed after you opened it; reload the page to edit what is stored now.\` | Someone changed the object while you edited it. Reload. |
 | A permission error for one object | Your role does not let you write in that object's namespace. |
 | The preview does not change as you type | **Live dry-run diff** is unticked, or the YAML is what you last applied. Choose **Show changes**. |
-`,D=`---
+`,te=`---
 title: Apps
 summary: Pick a ready-to-deploy FreeBSD application from the daemonless catalog and deploy it as a stack.
 pages: /apps
@@ -3137,7 +3138,7 @@ Any signed-in user can see the catalog. To deploy an app, you need the \`edit\` 
 | \`Reading the catalog…\` | The manager is fetching the catalog. |
 | \`The catalog could not be read: {why}\` | The manager could not fetch or read \`catalog.json\`, for example as it has no access to the internet. The catalog is read by the manager, not by your browser. |
 | \`Nothing matches.\` | No app holds every word of the search in the category chosen. Choose **All** or change the search. |
-`,O=`---
+`,k=`---
 title: Builder
 summary: Build a jail or VM image on a builder node from Git or a Containerfile, push it, sign it, roll it out, or launch a bhyve VM Service.
 pages: /build
@@ -3272,7 +3273,7 @@ To start a build or deploy a VM, you need the \`edit\` or \`admin\` role in the 
 | The build fails on push | **Push to** names a repository the login cannot write, or no login was chosen for a registry that needs one. |
 | The Secrets lists are empty | The namespace has no Secrets, or you may not list them. Make one on [Secrets](/docs/config/secrets). |
 | The VM does not get an address | A cloud-init disk needs **UEFI (cloud-init)**, which gives the guest its address. |
-`,k=`---
+`,A=`---
 title: Deploy from an image
 summary: Make a jail or bhyve VM Service from an image with a form that writes its YAML as you fill it in.
 pages: /deploy
@@ -3435,7 +3436,7 @@ To deploy, you need the \`edit\` or \`admin\` role in the namespace chosen, or t
 | \`publishing needs the port the container listens on.\` | **Published on every node at** is set but **Container port** is empty. |
 | \`a replica is kept of a Volume made here: give its size.\` | A replica is chosen for a Volume that is not new. |
 | An error after **Deploy** | The server refused the YAML, for example a published port another Service holds, a namespace missing \`security.allow: [vm]\`, or a Volume that is not there. The message names the field. |
-`,A=`---
+`,j=`---
 title: Import compose
 summary: Turn a compose file into Legion objects, look them over with what Legion cannot honour, and deploy them as a stack.
 pages: /import
@@ -3549,7 +3550,7 @@ With **Namespace** empty, a user deploys into the namespace they work in. Type a
 | \`no template {name}\` | The template asked for in the address is not there, or you may not read its namespace. |
 | **Deploy** disabled with a reason | Your role does not let you write in the target namespace. |
 | An error over the objects after opening an app | The manager could not fetch the app's manifest from the daemonless catalog. See [Apps](/docs/create/apps#troubleshooting). |
-`,j=`---
+`,M=`---
 title: Templates
 summary: Deploy from the built-in example compose files, or from compose files saved as templates.
 pages: /templates
@@ -3627,7 +3628,7 @@ Any signed-in user sees the examples. Saved templates show from the namespaces y
 | A red message over the cards | The templates could not be listed. |
 | A saved template is missing | It is in a namespace you may not read, or its Config is not labelled \`legion.template: compose\`. |
 | \`no template {namespace}/{name}\` on Import compose | The template was removed, or the link names one you may not read. |
-`,M=`---
+`,N=`---
 title: Network policies
 summary: List and inspect the NetworkPolicies that let more traffic reach a namespace's services, and limit what they send.
 pages: /k/NetworkPolicy, /k/NetworkPolicy/*
@@ -3751,7 +3752,7 @@ Any role in a namespace lets you see its policies. Creating, changing, labelling
 **A service can no longer reach anything.** A policy selecting it gives \`egress\`. Once any policy gives \`egress\`, only what the egress rules allow is sent. Add a rule, or remove \`egress\` from the policy.
 
 **Applying is refused.** The API checks the policy as \`legion apply\` does. The message names the field, for example a peer namespace that is not a valid name, or a \`cidr\` that is not \`a.b.c.d/n\`.
-`,N=`---
+`,P=`---
 title: Network
 summary: See which sources may reach each service of a namespace, on which ports, and which node holds each load balancer address.
 pages: /network
@@ -3849,7 +3850,7 @@ Any role in a namespace lets you see its matrix and its load balancer addresses.
 **A cell shows \`—\` though a policy should allow it.** Check that the policy's \`services\` labels match the destination Service's labels, and that its \`from\` names the right namespace and labels. Also check the source's egress: a policy selecting the source with \`egress\` limits what it sends.
 
 **A connection is refused though the cell allows it.** The matrix covers the tasks' own ports. Check the Service's target ports, and that a task is ready.
-`,P="---\ntitle: Routes\nsummary: List, create, and inspect the Routes that send HTTP and HTTPS requests for a host and path to one or more Services, with canary weights, rewrites, rate limits, headers, and CORS.\npages: /k/Route, /k/Route/*\norder: 20\nrelated: network/network, network/network-policies, apps/services, config/secrets, observe/topology, create/apply\n---\nA **Route** sends HTTP requests for a host and a path to one or more Services of its namespace. Every node started with `--ingress-listen` runs a proxy that serves the Routes. With `--ingress-tls-listen`, it serves HTTPS too.\n\nA Route has these fields:\n\n| Field | What it does |\n|---|---|\n| `host` | The request's host, in lower case, without a port. `*.example.org` matches any one label in front of `example.org`. |\n| `path` | A path prefix of whole segments, `/` by default. `/shop` matches `/shop` and `/shop/cart`, not `/shopping`. |\n| `service` | Single backend Service of the Route's namespace (mutually exclusive with `backends`). |\n| `port` | The Service's port. Needed when the Service has more than one TCP port. |\n| `backends` | Weighted backend pool (`[{ service, port, weight }]`, up to 16 entries) for canary and blue/green traffic splits via smooth weighted round-robin. |\n| `matches` | Ordered header/cookie match rules (`[{ headers, cookies, service, port }]`) evaluated before the weighted pool to pin canary testers or internal traffic to a specific Service. |\n| `stripPrefix` | Remove the matched `path` prefix before forwarding (`/api/users` with `path: /api` forwards as `/users`). Mutually exclusive with `rewritePath`. |\n| `rewritePath` | Replace the matched `path` prefix with a new prefix (`/api/users` with `path: /api`, `rewritePath: /v2` forwards as `/v2/users`). Preserves query strings. |\n| `rateLimit` | Token-bucket rate limit (`requestsPerSecond`, optional `burst`, `by: clientIp | route`). Requests over the limit get `429 Too Many Requests` with `Retry-After`. ACME HTTP-01 challenges are never rate-limited. |\n| `headers` | Custom response headers (`responseSet` to set/overwrite, `responseRemove` to strip headers like `Server` or `X-Powered-By`). |\n| `cors` | Cross-Origin Resource Sharing (`allowOrigins`, `allowMethods`, `allowHeaders`, `exposeHeaders`, `allowCredentials`, `maxAgeSeconds`). Answers browser `OPTIONS` preflights directly with `204`. |\n| `protocol` | How the proxy talks to the backend: `http1` (default) or `h2c` (alias `grpc`, HTTP/2 in the clear with trailers preserved for gRPC). |\n| `retries` | How many other ready tasks to try when a backend refuses or resets a connection before sending headers (up to `5`). Unset retries safe empty-body `GET`/`HEAD`/`OPTIONS` once; `0` disables retries; `1..=5` also retries `PUT`/`DELETE` with bodies up to 64 KiB. `POST` is never retried. |\n| `tls.secret` | A Secret of the namespace holding the certificate chain and private key in PEM, for HTTPS. |\n| `tls.acme` | Have the leader get and renew the certificate from an ACME authority (Let's Encrypt by default), validated over HTTP-01 on port 80, or over DNS-01 when `tls.acme.dns` is set (required for `*.` wildcards and private routes). |\n\nA request goes to the Route that matches its host with the longest path. An exact host wins over a wildcard. If any `matches` rule matches the request's headers and cookies, that backend is chosen; otherwise the proxy selects a backend from `backends` (or `service`) using smooth weighted round-robin and sends it to that Service's ready tasks in turn. The backend sees the client in `X-Forwarded-For`. WebSockets work over both HTTP/1.1 and HTTP/2 (RFC 8441).\n\n## Opening it\n\n- In the side bar, choose **Network**, then **Routes**.\n- On the [Topology](/topology) page, open a Route's menu and choose **Open**.\n\nThe list is at `/k/Route`. A Route's page is at `/k/Route/<namespace>/<name>`.\n\n## What it shows\n\n### The list\n\n| Column | What it shows |\n|---|---|\n| **Name** | The Route's name, linked to its page. |\n| **Namespace** | Its namespace. |\n| **Host** | The host it serves. |\n| **Path** | The path prefix, `/` when the Route names none. |\n| **Backends** | The single backend Service (linked to its page) or weighted backends with percentages (e.g. `web-v1 (90%), web-v2 (10%)`). |\n| **Controls** | Summary of active traffic controls: match rule count, `stripPrefix` / `→ rewritePath`, rate limit (`rps`), `CORS`, and `headers`. |\n| **Protocol** | Backend protocol: `http1` (muted) or `h2c` for HTTP/2 cleartext and gRPC backends. |\n| **TLS** | For HTTPS, the Secret holding the certificate: **Secret shop-cert**, **ACME, in Secret shop-cert** (HTTP-01), or **ACME DNS-01, in Secret shop-cert**. Empty for plain HTTP. |\n| **Certificate** | For a Route with `tls.acme`: **pending** before the first order, **validating** while the authority checks the host, **valid until** a date (amber within a week of it), **expired**, or **failing** in red when the last order failed. |\n\nThe filter takes words, which match names, and labels as `key=value`, `key!=value` or `!key`. The count beside it reads \"n of total, live\": the list updates as Routes change. Click a heading to sort. Tick rows to delete several at once.\n\n### A Route's page\n\nThe **Details** tab shows notes on the Route, then **Host**, **Path**, **Backends**, **Controls**, **Port**, **Protocol**, **Retries**, **TLS** and **Certificate**. For a Route with `tls.acme` it also shows:\n\n- **ACME challenge**: **HTTP-01** or **DNS-01** with the configured provider (`cloudflare`, `rfc2136`, or `webhook`).\n- **ACME authority**: Let's Encrypt, or the directory the Route names, and the account's email if it gives one.\n- **Why**: why the last order failed, and how many failed in a row.\n- **Next try**: when the leader orders again after a failure.\n\nBelow the facts card, **Traffic controls** provides live canary controls:\n\n- On a single-service Route, click **Start canary split** to pick a second Service and begin a `90/10` weighted split.\n- On a weighted Route, drag the weight sliders or use the **90 / 10**, **50 / 50**, and **10 / 90** presets and click **Apply weights**, or click **Promote 100%** / **Abort canary** to return cleanly to a single-service Route and clear temporary match rules.\n- Active **Header / cookie match rules**, **Path rewrite**, **Rate limit**, **Response headers**, and **CORS** rules are summarized in the same panel.\n\nThe **YAML** tab shows the whole Route. Its `status.acme` holds the same certificate state: `notAfter`, `error`, `failures` and `retryAt`.\n\n**Edit YAML** opens the Route in [Apply YAML](/docs/create/apply). **Delete** deletes it.\n\nA Service's page lists its Routes as links under **Open**, as `http://host/path`, or `https://` for a Route with TLS (including weighted percentages or match-rule indicators).\n\n## Tasks\n\n### How to create a Route\n\n1. On the Routes list (`/k/Route`), choose **New Route** (or **Create one** on an empty list) to open the guided form with live YAML preview.\n2. Fill in **Name**, **Namespace**, **Host**, **Path prefix**, and choose **Single Service** or **Weighted / Canary split** (autocomplete lists Services in the chosen namespace).\n3. Expand **Traffic controls** to add header/cookie canary matches, path rewrites (`stripPrefix` or `rewritePath`), rate limiting, custom response headers, or CORS.\n4. Choose **Backend protocol** (`http1` or `h2c`), **Retries**, and **TLS / HTTPS** (existing Secret, ACME HTTP-01, or ACME DNS-01).\n5. Choose **Show changes** to dry-run and review the diff, then **Create Route**.\n6. Or open [Apply YAML](/apply) and apply the YAML directly:\n\n```yaml\napiVersion: legion/v1\nkind: Route\nmetadata:\n  name: shop\n  namespace: shop\nspec:\n  host: shop.example.org\n  path: /api\n  stripPrefix: true\n  backends:\n    - service: api-v1\n      weight: 90\n    - service: api-v2\n      weight: 10\n  matches:\n    - headers:\n        x-canary: \"true\"\n      service: api-v2\n  rateLimit:\n    requestsPerSecond: 100\n    burst: 200\n    by: clientIp\n  headers:\n    responseSet:\n      X-Frame-Options: DENY\n    responseRemove:\n      - Server\n  cors:\n    allowOrigins:\n      - https://shop.example.org\n    allowMethods: [GET, POST]\n```\n\n### How to serve a Route over HTTPS\n\nWith a certificate you have, put the chain and the key in a Secret of the namespace, then name it:\n\n```yaml\napiVersion: legion/v1\nkind: Route\nmetadata:\n  name: shop\n  namespace: shop\nspec:\n  host: shop.example.org\n  service: web\n  tls:\n    secret: shop-cert\n```\n\nTo have the leader get the certificate from Let's Encrypt, add `acme`:\n\n```yaml\n  tls:\n    secret: shop-cert\n    acme:\n      email: ops@example.org\n```\n\nApplying a Route with `acme` accepts the authority's terms. With HTTP-01 (the default), the host's name must lead to a node serving port 80. For a wildcard host (`*.example.org`) or a private host not reachable on port 80, add `acme.dns` with one provider (`cloudflare`, `rfc2136`, or `webhook`) referencing a Secret of the Route's namespace:\n\n```yaml\n  host: \"*.example.org\"\n  tls:\n    secret: wildcard-cert\n    acme:\n      email: ops@example.org\n      dns:\n        cloudflare:\n          apiTokenSecret: cf-dns-token\n```\n\n### How to run a canary rollout\n\n1. Deploy the new version as a separate Service (for example, `web-v2`) alongside the stable Service (`web-v1`).\n2. Open the Route's page and click **Start canary split**, select `web-v2`, and apply the `90 / 10` split.\n3. Shift traffic with the sliders or presets (`50 / 50`, `10 / 90`) as telemetry looks healthy.\n4. Click **Promote 100%** on `web-v2` to switch the Route cleanly to single-service mode (`spec.service: web-v2`), or **Abort canary** to return 100% to `web-v1`.\n\n### How to change a Route\n\n1. Open the Route's page and use **Traffic controls** for live canary weights, or choose **Edit YAML**.\n2. Change it and apply.\n\n### How to delete a Route\n\n1. On its page, choose **Delete**, and confirm \"Delete Route shop/shop?\".\n2. Or tick it in the list and choose **Delete**.\n\nThe host is no longer routed to the Service.\n\n## Permissions\n\nAny role in a namespace lets you see its Routes. Creating, changing, labelling and deleting them needs the `edit` or `admin` role in the namespace, or cluster admin. Otherwise the buttons are disabled, with the reason, for example \"Read only: your role in shop is view.\"\n\n## Troubleshooting\n\n**\"No Routes here yet.\"** No Route is in this namespace. Choose **Create one** or **Write YAML** to make one.\n\n**Requests get 404.** No Route matches the request's host and path. Check the host, in lower case and without a port, and the path prefix.\n\n**Requests get 429 Too Many Requests.** The Route's `rateLimit` token bucket was exhausted for that client IP (or the whole Route when `by: route`). Wait the number of seconds in the `Retry-After` header or raise `requestsPerSecond` / `burst`.\n\n**Requests get 503.** The chosen backend Service has no ready task.\n\n**Requests get 502 or 504.** A task does not answer, or did not answer within 5 seconds.\n\n**The HTTPS handshake fails.** The node has no certificate for the host. Check that the Secret holds a certificate and a key in PEM. If nodes are labelled `legion.ingress=true`, only those nodes can read certificates, so HTTPS works only on them.\n\n**The ACME certificate does not arrive.** Read **Why** on the Route's **Details** tab, or `status.acme.error` on the **YAML** tab. After a failure the leader waits 10 minutes, then twice as long each time, up to a day. A changed Route is tried again at once.\n\n**Applying is refused because another namespace has the host.** A host, and a `*.` host covering it, belong to one namespace's Routes.\n",F=`---
+`,F="---\ntitle: Routes\nsummary: List, create, and inspect the Routes that send HTTP and HTTPS requests for a host and path to one or more Services, with canary weights, rewrites, rate limits, headers, and CORS.\npages: /k/Route, /k/Route/*\norder: 20\nrelated: network/network, network/network-policies, apps/services, config/secrets, observe/topology, create/apply\n---\nA **Route** sends HTTP requests for a host and a path to one or more Services of its namespace. Every node started with `--ingress-listen` runs a proxy that serves the Routes. With `--ingress-tls-listen`, it serves HTTPS too.\n\nA Route has these fields:\n\n| Field | What it does |\n|---|---|\n| `host` | The request's host, in lower case, without a port. `*.example.org` matches any one label in front of `example.org`. |\n| `path` | A path prefix of whole segments, `/` by default. `/shop` matches `/shop` and `/shop/cart`, not `/shopping`. |\n| `service` | Single backend Service of the Route's namespace (mutually exclusive with `backends`). |\n| `port` | The Service's port. Needed when the Service has more than one TCP port. |\n| `backends` | Weighted backend pool (`[{ service, port, weight }]`, up to 16 entries) for canary and blue/green traffic splits via smooth weighted round-robin. |\n| `matches` | Ordered header/cookie match rules (`[{ headers, cookies, service, port }]`) evaluated before the weighted pool to pin canary testers or internal traffic to a specific Service. |\n| `stripPrefix` | Remove the matched `path` prefix before forwarding (`/api/users` with `path: /api` forwards as `/users`). Mutually exclusive with `rewritePath`. |\n| `rewritePath` | Replace the matched `path` prefix with a new prefix (`/api/users` with `path: /api`, `rewritePath: /v2` forwards as `/v2/users`). Preserves query strings. |\n| `rateLimit` | Token-bucket rate limit (`requestsPerSecond`, optional `burst`, `by: clientIp | route`). Requests over the limit get `429 Too Many Requests` with `Retry-After`. ACME HTTP-01 challenges are never rate-limited. |\n| `headers` | Custom response headers (`responseSet` to set/overwrite, `responseRemove` to strip headers like `Server` or `X-Powered-By`). |\n| `cors` | Cross-Origin Resource Sharing (`allowOrigins`, `allowMethods`, `allowHeaders`, `exposeHeaders`, `allowCredentials`, `maxAgeSeconds`). Answers browser `OPTIONS` preflights directly with `204`. |\n| `protocol` | How the proxy talks to the backend: `http1` (default) or `h2c` (alias `grpc`, HTTP/2 in the clear with trailers preserved for gRPC). |\n| `retries` | How many other ready tasks to try when a backend refuses or resets a connection before sending headers (up to `5`). Unset retries safe empty-body `GET`/`HEAD`/`OPTIONS` once; `0` disables retries; `1..=5` also retries `PUT`/`DELETE` with bodies up to 64 KiB. `POST` is never retried. |\n| `tls.secret` | A Secret of the namespace holding the certificate chain and private key in PEM, for HTTPS. |\n| `tls.acme` | Have the leader get and renew the certificate from an ACME authority (Let's Encrypt by default), validated over HTTP-01 on port 80, or over DNS-01 when `tls.acme.dns` is set (required for `*.` wildcards and private routes). |\n\nA request goes to the Route that matches its host with the longest path. An exact host wins over a wildcard. If any `matches` rule matches the request's headers and cookies, that backend is chosen; otherwise the proxy selects a backend from `backends` (or `service`) using smooth weighted round-robin and sends it to that Service's ready tasks in turn. The backend sees the client in `X-Forwarded-For`. WebSockets work over both HTTP/1.1 and HTTP/2 (RFC 8441).\n\n## Opening it\n\n- In the side bar, choose **Network**, then **Routes**.\n- On the [Topology](/topology) page, open a Route's menu and choose **Open**.\n\nThe list is at `/k/Route`. A Route's page is at `/k/Route/<namespace>/<name>`.\n\n## What it shows\n\n### The list\n\n| Column | What it shows |\n|---|---|\n| **Name** | The Route's name, linked to its page. |\n| **Namespace** | Its namespace. |\n| **Host** | The host it serves. |\n| **Path** | The path prefix, `/` when the Route names none. |\n| **Backends** | The single backend Service (linked to its page) or weighted backends with percentages (e.g. `web-v1 (90%), web-v2 (10%)`). |\n| **Controls** | Summary of active traffic controls: match rule count, `stripPrefix` / `→ rewritePath`, rate limit (`rps`), `CORS`, and `headers`. |\n| **Protocol** | Backend protocol: `http1` (muted) or `h2c` for HTTP/2 cleartext and gRPC backends. |\n| **TLS** | For HTTPS, the Secret holding the certificate: **Secret shop-cert**, **ACME, in Secret shop-cert** (HTTP-01), or **ACME DNS-01, in Secret shop-cert**. Empty for plain HTTP. |\n| **Certificate** | For a Route with `tls.acme`: **pending** before the first order, **validating** while the authority checks the host, **valid until** a date (amber within a week of it), **expired**, or **failing** in red when the last order failed. |\n\nThe filter takes words, which match names, and labels as `key=value`, `key!=value` or `!key`. The count beside it reads \"n of total, live\": the list updates as Routes change. Click a heading to sort. Tick rows to delete several at once.\n\n### A Route's page\n\nThe **Details** tab shows notes on the Route, then **Host**, **Path**, **Backends**, **Controls**, **Port**, **Protocol**, **Retries**, **TLS** and **Certificate**. For a Route with `tls.acme` it also shows:\n\n- **ACME challenge**: **HTTP-01** or **DNS-01** with the configured provider (`cloudflare`, `rfc2136`, or `webhook`).\n- **ACME authority**: Let's Encrypt, or the directory the Route names, and the account's email if it gives one.\n- **Why**: why the last order failed, and how many failed in a row.\n- **Next try**: when the leader orders again after a failure.\n\nBelow the facts card, **Traffic controls** provides live canary controls:\n\n- On a single-service Route, click **Start canary split** to pick a second Service and begin a `90/10` weighted split.\n- On a weighted Route, drag the weight sliders or use the **90 / 10**, **50 / 50**, and **10 / 90** presets and click **Apply weights**, or click **Promote 100%** / **Abort canary** to return cleanly to a single-service Route and clear temporary match rules.\n- Active **Header / cookie match rules**, **Path rewrite**, **Rate limit**, **Response headers**, and **CORS** rules are summarized in the same panel.\n\nThe **YAML** tab shows the whole Route. Its `status.acme` holds the same certificate state: `notAfter`, `error`, `failures` and `retryAt`.\n\n**Edit YAML** opens the Route in [Apply YAML](/docs/create/apply). **Delete** deletes it.\n\nA Service's page lists its Routes as links under **Open**, as `http://host/path`, or `https://` for a Route with TLS (including weighted percentages or match-rule indicators).\n\n## Tasks\n\n### How to create a Route\n\n1. On the Routes list (`/k/Route`), choose **New Route** (or **Create one** on an empty list) to open the guided form with live YAML preview.\n2. Fill in **Name**, **Namespace**, **Host**, **Path prefix**, and choose **Single Service** or **Weighted / Canary split** (autocomplete lists Services in the chosen namespace).\n3. Expand **Traffic controls** to add header/cookie canary matches, path rewrites (`stripPrefix` or `rewritePath`), rate limiting, custom response headers, or CORS.\n4. Choose **Backend protocol** (`http1` or `h2c`), **Retries**, and **TLS / HTTPS** (existing Secret, ACME HTTP-01, or ACME DNS-01).\n5. Choose **Show changes** to dry-run and review the diff, then **Create Route**.\n6. Or open [Apply YAML](/apply) and apply the YAML directly:\n\n```yaml\napiVersion: legion/v1\nkind: Route\nmetadata:\n  name: shop\n  namespace: shop\nspec:\n  host: shop.example.org\n  path: /api\n  stripPrefix: true\n  backends:\n    - service: api-v1\n      weight: 90\n    - service: api-v2\n      weight: 10\n  matches:\n    - headers:\n        x-canary: \"true\"\n      service: api-v2\n  rateLimit:\n    requestsPerSecond: 100\n    burst: 200\n    by: clientIp\n  headers:\n    responseSet:\n      X-Frame-Options: DENY\n    responseRemove:\n      - Server\n  cors:\n    allowOrigins:\n      - https://shop.example.org\n    allowMethods: [GET, POST]\n```\n\n### How to serve a Route over HTTPS\n\nWith a certificate you have, put the chain and the key in a Secret of the namespace, then name it:\n\n```yaml\napiVersion: legion/v1\nkind: Route\nmetadata:\n  name: shop\n  namespace: shop\nspec:\n  host: shop.example.org\n  service: web\n  tls:\n    secret: shop-cert\n```\n\nTo have the leader get the certificate from Let's Encrypt, add `acme`:\n\n```yaml\n  tls:\n    secret: shop-cert\n    acme:\n      email: ops@example.org\n```\n\nApplying a Route with `acme` accepts the authority's terms. With HTTP-01 (the default), the host's name must lead to a node serving port 80. For a wildcard host (`*.example.org`) or a private host not reachable on port 80, add `acme.dns` with one provider (`cloudflare`, `rfc2136`, or `webhook`) referencing a Secret of the Route's namespace:\n\n```yaml\n  host: \"*.example.org\"\n  tls:\n    secret: wildcard-cert\n    acme:\n      email: ops@example.org\n      dns:\n        cloudflare:\n          apiTokenSecret: cf-dns-token\n```\n\n### How to run a canary rollout\n\n1. Deploy the new version as a separate Service (for example, `web-v2`) alongside the stable Service (`web-v1`).\n2. Open the Route's page and click **Start canary split**, select `web-v2`, and apply the `90 / 10` split.\n3. Shift traffic with the sliders or presets (`50 / 50`, `10 / 90`) as telemetry looks healthy.\n4. Click **Promote 100%** on `web-v2` to switch the Route cleanly to single-service mode (`spec.service: web-v2`), or **Abort canary** to return 100% to `web-v1`.\n\n### How to change a Route\n\n1. Open the Route's page and use **Traffic controls** for live canary weights, or choose **Edit YAML**.\n2. Change it and apply.\n\n### How to delete a Route\n\n1. On its page, choose **Delete**, and confirm \"Delete Route shop/shop?\".\n2. Or tick it in the list and choose **Delete**.\n\nThe host is no longer routed to the Service.\n\n## Permissions\n\nAny role in a namespace lets you see its Routes. Creating, changing, labelling and deleting them needs the `edit` or `admin` role in the namespace, or cluster admin. Otherwise the buttons are disabled, with the reason, for example \"Read only: your role in shop is view.\"\n\n## Troubleshooting\n\n**\"No Routes here yet.\"** No Route is in this namespace. Choose **Create one** or **Write YAML** to make one.\n\n**Requests get 404.** No Route matches the request's host and path. Check the host, in lower case and without a port, and the path prefix.\n\n**Requests get 429 Too Many Requests.** The Route's `rateLimit` token bucket was exhausted for that client IP (or the whole Route when `by: route`). Wait the number of seconds in the `Retry-After` header or raise `requestsPerSecond` / `burst`.\n\n**Requests get 503.** The chosen backend Service has no ready task.\n\n**Requests get 502 or 504.** A task does not answer, or did not answer within 5 seconds.\n\n**The HTTPS handshake fails.** The node has no certificate for the host. Check that the Secret holds a certificate and a key in PEM. If nodes are labelled `legion.ingress=true`, only those nodes can read certificates, so HTTPS works only on them.\n\n**The ACME certificate does not arrive.** Read **Why** on the Route's **Details** tab, or `status.acme.error` on the **YAML** tab. After a failure the leader waits 10 minutes, then twice as long each time, up to a day. A changed Route is tried again at once.\n\n**Applying is refused because another namespace has the host.** A host, and a `*.` host covering it, belong to one namespace's Routes.\n",I=`---
 title: Alerts
 summary: The list of what to act on now, as the managers work it out, with each alert's severity, cause and how long it has stood.
 pages: /alerts
@@ -3938,7 +3939,7 @@ Anyone signed in can open the page. You see the alerts of the namespaces you may
 | **Nothing matches.** | The search box has text that no alert contains. Clear it. |
 | An error above the table, and **watch degraded** in the top bar | The alert stream failed. The list may be out of date. The console tries again on its own; the error says why it failed. |
 | An alert stays after you fixed its cause | The managers check again on their own schedule. Wait a little. If it stays, read its message again: the cause may be something else. |
-`,I=`---
+`,L=`---
 title: Availability
 summary: The cluster's single points of failure, what would stop or lose data if one machine were lost, and how to put each right from the page.
 pages: /availability
@@ -4079,7 +4080,7 @@ Anyone signed in can read the page; it shows the namespaces you may read. Fixing
 | **Reading it…** in a fix | The fix is reading the Service as it is now. |
 | **Nothing would change.** | The Service already has what the fix would set. Click **Check again**. |
 | A finding stays after **Save** | The change is saved but not yet in effect, for example new Tasks are still starting. Click **Check again** after a moment. |
-`,L=`---
+`,R=`---
 title: Diagnostics
 summary: What legion doctor finds on every node, the fix for a pf setup that does not call Legion's rules shown for review, and the support bundle to send with a report of trouble.
 pages: /diagnostics
@@ -4188,7 +4189,7 @@ Only the cluster admin can use this page. Other users see **Only the cluster adm
 | An error under the buttons | The managers could not ask the nodes. Click **Check again**. |
 | **No nodes.** | The cluster has no nodes to ask. |
 | **unknown** findings | The agent could not tell, often because a tool it uses is missing or refused. Run \`legion doctor\` on the node for more detail. |
-`,R=`---
+`,z=`---
 title: Overview
 summary: The cluster's health in one word, a card for each thing it has, usage history, each node's share used, CARP addresses, Tasks that need attention, running Tasks and quotas.
 pages: /
@@ -4328,7 +4329,7 @@ Anyone signed in can read the Overview. It shows the namespaces you may read. Th
 | **… has no quota.** or **No namespace you can see has a quota.** | No quota is set. |
 | The node cards are missing | You are not the cluster admin, or no nodes are listed. |
 | A **Not current** banner above the page | The live streams stopped; what you see may be out of date until they reconnect. |
-`,z=`---
+`,B=`---
 title: Topology
 summary: A live map of one namespace, from Routes and published ports through Services and their pods to Volumes, with what may reach what, the connections seen, database replication and Volume copies, and menus to act on each part.
 pages: /topology
@@ -4567,7 +4568,7 @@ Anyone who may read the namespace can open the map. Menu entries that change a S
 | A drop on a node box does nothing | The node is not ready and active, so it takes no tasks. |
 | A red dotted line to a Volume | The Volume's data is on another node than the pod using it. Move the Volume, or the Service, so they are on one node. |
 | A dashed amber replication arrow | The replica is not streaming from the primary yet, for example while it is being copied. |
-`,B=`---
+`,V=`---
 title: Glossary
 summary: The terms the console and these topics use, each defined in a few sentences, in alphabetical order.
 order: 20
@@ -4884,7 +4885,7 @@ The strip at the bottom of every console page, holding tabs that stay open acros
 ### ZFS replica
 
 A copy of a ZFS Volume's data kept on another node, refreshed every so many seconds by sending only what changed. It can take over if the node holding the data is lost. See [Volume replication](/docs/concepts/volume-replication).
-`,V=`---
+`,H=`---
 title: Keyboard shortcuts
 summary: Every keyboard shortcut and g chord in the console, and the keys that work in its menus, trees, tables and dialogs.
 order: 10
@@ -4990,7 +4991,7 @@ The shortcuts list and the command palette close with **Escape** or a click outs
 ## Without the keyboard
 
 Two more shortcuts use the mouse. Drop a Compose file anywhere on the console to open it in **Import compose**, or other YAML to open it in **Apply YAML**. Drop an archive or a backup on its own field to choose it there.
-`,H=`---
+`,U=`---
 title: The command palette
 summary: How to use Ctrl+K to jump to any page or object, open logs or a shell in the workbench, and change the theme or density, and how to see the keyboard shortcuts.
 order: 40
@@ -5062,7 +5063,7 @@ Anyone signed in can use the palette. It lists only what you may see: kinds of c
 | **No matching commands or objects.** | Nothing has every word you typed. Try fewer words, or check the namespace chosen in the top bar. |
 | An object you just made is missing | The palette keeps the objects it read for 30 seconds and shows them at once when opened again. Close it and open it again after that time. |
 | No objects at all, only pages | The lists could not be read, or the namespace has no Services, Tasks, Volumes or Builds. |
-`,U=`---
+`,W=`---
 title: Welcome to the Legion console
 summary: What Legion and its web console are, how these help topics are organised, and where to begin.
 order: 10
@@ -5104,7 +5105,7 @@ Topics that document a page follow the same pattern: what the page is for, how t
 ## Words used in these topics
 
 The console uses Legion's own names for things: a *Service* runs *Tasks*, a *Task* runs a *pod* (one jail, or a bhyve VM), a *Volume* holds data on a node's ZFS pool. If a word is new to you, look it up in the [glossary](/docs/reference/glossary).
-`,W=`---
+`,G=`---
 title: Signing in and roles
 summary: How to sign in to the console with the command line or single sign-on, how long a session lasts, and what the view, edit and admin roles let you do.
 pages: /login
@@ -5210,7 +5211,7 @@ When a RoleBinding is deleted, the rights it gave end at once, and console sessi
 | You are signed in but see no objects | No RoleBinding gives you or your groups a role. Ask a namespace admin or the cluster admin for one. |
 | You are sent back to the sign-in page | Your session ended: it reached its lifetime, your certificate expired, or your RoleBindings were removed. Sign in again. |
 | **Signing in…** stays on the screen | The console cannot reach the manager. Check that the manager is up and that you use the console's right address. |
-`,G=`---
+`,K=`---
 title: The console at a glance
 summary: The parts of every console page, the top bar, the side bar and the workbench, and what each control in them does.
 order: 20
@@ -5327,7 +5328,7 @@ You can drop a file anywhere on the console. A Compose file opens in [Import com
 ## On a narrow window
 
 When the window is narrower than 48rem (about 768 pixels at the usual text size), the side bar is hidden until you ask for it with the side bar button or **[**, and it closes again when you go to a page.
-`,K=`---
+`,q=`---
 title: Backup targets
 summary: Add, change and delete the places Volumes are backed up to: a ZFS host over SSH, a directory on the node, or an S3-compatible bucket.
 pages: /backup-targets, /k/BackupTarget, /k/BackupTarget/*
@@ -5474,124 +5475,124 @@ Backup targets are cluster-wide, so only the cluster admin may add, change or de
 **"It changed meanwhile: review the change again."** Someone changed the target after your review. Review again, then save.
 
 **A Volume's backups fail.** The Volume's **Data** tab shows the error beside **Scheduled backups**. Check that the key Secret exists, that the host key matches, that the directory is mounted on the node holding the data, or that the bucket and credentials are right.
-`,q=`---\r
-title: Builds\r
-summary: Follow the image builds that builder nodes run, read their logs, and see what each one pushed.\r
-pages: /k/Build, /k/Build/*\r
-order: 60\r
-related: create/builder, storage/images, apps/services, config/image-policies, config/secrets\r
----\r
-A **Build** builds one OCI image and pushes it to a registry. Its source is a Git repository (a URL, a branch or tag, and a directory), or a Containerfile written out with nothing beside it. Once pushed, a Build can roll a Service out to the new image, pinned to the digest it pushed.\r
-\r
-A Build runs once. To build again, make another Build. Builds run on nodes labelled \`legion.builder=true\`, one build at a time on each. A Build waits while no such node is free.\r
-\r
-You start a Build from the [Builder](/docs/create/builder), from a Service's **Build a new image** button, or from the **Package & Push to GHCR** tab of [Images](/docs/storage/images). This topic covers the list of Builds and each Build's page.\r
-\r
-## Opening it\r
-\r
-- In the side bar, choose **Storage and images**, then **Builds**.\r
-- From the **Recent Build runs** table on the Images page, choose a Build's name.\r
-- When you start a Build in the console, its log opens in the workbench.\r
-\r
-The list is at \`/k/Build\`. A Build's page is at \`/k/Build/<namespace>/<name>\`. A link with \`?tab=buildlog\` opens its log.\r
-\r
-## What it shows\r
-\r
-### The list\r
-\r
-| Column | What it shows |\r
-|---|---|\r
-| **Name** | The Build's name, linked to its page. |\r
-| **Namespace** | Its namespace. |\r
-| **Phase** | \`Pending\`, \`Running\`, \`Succeeded\` or \`Failed\`, in colour. |\r
-| **Image** | Where it pushes, \`registry/repository:tag\`. |\r
-| **Source** | The Git URL, or **Containerfile**. |\r
-| **Node** | The builder node, once one took it, linked to the node. |\r
-| **Pushed** | The pushed image, pinned to its digest. |\r
-| **Why** | Why it waits, or why it failed. |\r
-\r
-The filter takes words, which match names, and labels as \`key=value\`, \`key!=value\` or \`!key\`. Click a heading to sort. Open a row with its arrow to see what happened to the Build **Lately**. Tick rows to delete several at once.\r
-\r
-### A Build's page\r
-\r
-At the top are **Keep build log open** and **Keep events open**, which open the log or the events in the workbench and keep them open as you move around the console. Below them are **Edit YAML** and **Delete**.\r
-\r
-| Tab | What it holds |\r
-|---|---|\r
-| **Details** | Notes, and the facts from the list: **Phase**, **Image**, **Source**, **Node**, **Pushed**, **Why**, then **Version**, **UID** and **Labels**. |\r
-| **Log** | The build's output. |\r
-| **Events** | Each change of phase, followed live. |\r
-| **YAML** | The whole object. Its status holds the digest pushed, whether the image was signed and attested (\`attested\`), when it started and ended, and the end of its log. |\r
-\r
-The **Log** tab says what it is doing above the log:\r
-\r
-| Message | Meaning |\r
-|---|---|\r
-| "Waiting for a builder node." | The Build is \`Pending\`. No log yet. |\r
-| "reading…" | The console is fetching the log. |\r
-| "following" | The Build is \`Running\`. New output appears as the node writes it. |\r
-| "ended" | The log stream closed. |\r
-| "The build succeeded." | The Build is \`Succeeded\`. |\r
-| "The build failed: …" | The Build is \`Failed\`, with the reason. |\r
-\r
-The log scrolls to the end as it grows. Scroll up to stop it following; scroll back to the bottom to follow again. After a Build ends, the log shows the last 32 KiB its status kept.\r
-\r
-## Tasks\r
-\r
-### How to follow a running build\r
-\r
-1. Open the Build's page and choose **Log**.\r
-2. To keep it open while you work elsewhere, choose **Keep build log open**.\r
-\r
-### How to see what a build pushed\r
-\r
-1. Open the Build's page.\r
-2. **Pushed** gives the image pinned to its digest. The full digest is under \`status.digest\` on the **YAML** tab.\r
-\r
-### How to build again\r
-\r
-A Build runs once. Start a new one from the [Builder](/docs/create/builder), or copy this one in [Apply YAML](/docs/create/apply) under a new name:\r
-\r
-\`\`\`yaml\r
-apiVersion: legion/v1\r
-kind: Build\r
-metadata:\r
-  name: web-2\r
-  namespace: shop\r
-spec:\r
-  source:\r
-    git:\r
-      url: https://github.com/example/web.git\r
-      ref: main\r
-      path: .\r
-  image: ghcr.io/example/web:v2\r
-  pushSecret: ghcr-cred\r
-  rollout:\r
-    service: web\r
-\`\`\`\r
-\r
-\`pushSecret\` names a Secret holding the registry login as a Docker config. When \`spec.image\` targets the built-in cluster registry (\`local://<namespace>/<name>:<tag>\`), omit \`pushSecret\`: the manager mints a scoped short-lived token automatically. \`signingKeySecret\` names a Secret holding a P-256 private key: the image is then pushed signed, with SLSA provenance and an SPDX SBOM attested, as an [image policy](/docs/config/image-policies) can require. \`rollout.container\` names the container to change when the pod has more than one.\r
-\r
-### How to delete a Build\r
-\r
-1. On its page, choose **Delete** and confirm. Or tick it in the list and choose **Delete**.\r
-\r
-Deleting a Build does not remove the image it pushed.\r
-\r
-## Permissions\r
-\r
-Anyone who may write Services in a namespace may write Builds there: the \`edit\` or \`admin\` role, or cluster admin. Any role in the namespace lets you see Builds and their logs.\r
-\r
-## Troubleshooting\r
-\r
-**A Build stays Pending.** No node labelled \`legion.builder=true\` is ready and free. Label a FreeBSD node with \`legion.builder=true\` on its page, or wait for the running build to end.\r
-\r
-**A Build failed.** Read **Why** and the end of the **Log**. Common causes are a Git URL the node cannot reach (a repository is read with no login), a push without a valid login Secret, and a failing \`RUN\` step.\r
-\r
-**It failed when the node or the leader went away.** The build session ending early, the node being lost or the leader changing fail the Build, saying so. Start a new Build.\r
-\r
-**"No Builds here yet."** No Build exists in this namespace.\r
 `,J=`---
+title: Builds
+summary: Follow the image builds that builder nodes run, read their logs, and see what each one pushed.
+pages: /k/Build, /k/Build/*
+order: 60
+related: create/builder, storage/images, apps/services, config/image-policies, config/secrets
+---
+A **Build** builds one OCI image and pushes it to a registry. Its source is a Git repository (a URL, a branch or tag, and a directory), or a Containerfile written out with nothing beside it. Once pushed, a Build can roll a Service out to the new image, pinned to the digest it pushed.
+
+A Build runs once. To build again, make another Build. Builds run on nodes labelled \`legion.builder=true\`, one build at a time on each. A Build waits while no such node is free.
+
+You start a Build from the [Builder](/docs/create/builder), from a Service's **Build a new image** button, or from the **Package & Push to GHCR** tab of [Images](/docs/storage/images). This topic covers the list of Builds and each Build's page.
+
+## Opening it
+
+- In the side bar, choose **Storage and images**, then **Builds**.
+- From the **Recent Build runs** table on the Images page, choose a Build's name.
+- When you start a Build in the console, its log opens in the workbench.
+
+The list is at \`/k/Build\`. A Build's page is at \`/k/Build/<namespace>/<name>\`. A link with \`?tab=buildlog\` opens its log.
+
+## What it shows
+
+### The list
+
+| Column | What it shows |
+|---|---|
+| **Name** | The Build's name, linked to its page. |
+| **Namespace** | Its namespace. |
+| **Phase** | \`Pending\`, \`Running\`, \`Succeeded\` or \`Failed\`, in colour. |
+| **Image** | Where it pushes, \`registry/repository:tag\`. |
+| **Source** | The Git URL, or **Containerfile**. |
+| **Node** | The builder node, once one took it, linked to the node. |
+| **Pushed** | The pushed image, pinned to its digest. |
+| **Why** | Why it waits, or why it failed. |
+
+The filter takes words, which match names, and labels as \`key=value\`, \`key!=value\` or \`!key\`. Click a heading to sort. Open a row with its arrow to see what happened to the Build **Lately**. Tick rows to delete several at once.
+
+### A Build's page
+
+At the top are **Keep build log open** and **Keep events open**, which open the log or the events in the workbench and keep them open as you move around the console. Below them are **Edit YAML** and **Delete**.
+
+| Tab | What it holds |
+|---|---|
+| **Details** | Notes, and the facts from the list: **Phase**, **Image**, **Source**, **Node**, **Pushed**, **Why**, then **Version**, **UID** and **Labels**. |
+| **Log** | The build's output. |
+| **Events** | Each change of phase, followed live. |
+| **YAML** | The whole object. Its status holds the digest pushed, whether the image was signed and attested (\`attested\`), when it started and ended, and the end of its log. |
+
+The **Log** tab says what it is doing above the log:
+
+| Message | Meaning |
+|---|---|
+| "Waiting for a builder node." | The Build is \`Pending\`. No log yet. |
+| "reading…" | The console is fetching the log. |
+| "following" | The Build is \`Running\`. New output appears as the node writes it. |
+| "ended" | The log stream closed. |
+| "The build succeeded." | The Build is \`Succeeded\`. |
+| "The build failed: …" | The Build is \`Failed\`, with the reason. |
+
+The log scrolls to the end as it grows. Scroll up to stop it following; scroll back to the bottom to follow again. After a Build ends, the log shows the last 32 KiB its status kept.
+
+## Tasks
+
+### How to follow a running build
+
+1. Open the Build's page and choose **Log**.
+2. To keep it open while you work elsewhere, choose **Keep build log open**.
+
+### How to see what a build pushed
+
+1. Open the Build's page.
+2. **Pushed** gives the image pinned to its digest. The full digest is under \`status.digest\` on the **YAML** tab.
+
+### How to build again
+
+A Build runs once. Start a new one from the [Builder](/docs/create/builder), or copy this one in [Apply YAML](/docs/create/apply) under a new name:
+
+\`\`\`yaml
+apiVersion: legion/v1
+kind: Build
+metadata:
+  name: web-2
+  namespace: shop
+spec:
+  source:
+    git:
+      url: https://github.com/example/web.git
+      ref: main
+      path: .
+  image: ghcr.io/example/web:v2
+  pushSecret: ghcr-cred
+  rollout:
+    service: web
+\`\`\`
+
+\`pushSecret\` names a Secret holding the registry login as a Docker config. When \`spec.image\` targets the built-in cluster registry (\`local://<namespace>/<name>:<tag>\`), omit \`pushSecret\`: the manager mints a scoped short-lived token automatically. \`signingKeySecret\` names a Secret holding a P-256 private key: the image is then pushed signed, with SLSA provenance and an SPDX SBOM attested, as an [image policy](/docs/config/image-policies) can require. \`rollout.container\` names the container to change when the pod has more than one.
+
+### How to delete a Build
+
+1. On its page, choose **Delete** and confirm. Or tick it in the list and choose **Delete**.
+
+Deleting a Build does not remove the image it pushed.
+
+## Permissions
+
+Anyone who may write Services in a namespace may write Builds there: the \`edit\` or \`admin\` role, or cluster admin. Any role in the namespace lets you see Builds and their logs.
+
+## Troubleshooting
+
+**A Build stays Pending.** No node labelled \`legion.builder=true\` is ready and free. Label a FreeBSD node with \`legion.builder=true\` on its page, or wait for the running build to end.
+
+**A Build failed.** Read **Why** and the end of the **Log**. Common causes are a Git URL the node cannot reach (a repository is read with no login), a push without a valid login Secret, and a failing \`RUN\` step.
+
+**It failed when the node or the leader went away.** The build session ending early, the node being lost or the leader changing fail the Build, saying so. Start a new Build.
+
+**"No Builds here yet."** No Build exists in this namespace.
+`,Y=`---
 title: Disk usage
 summary: See what takes the space on each node's ZFS root, and reclaim space taken by unused images and build caches.
 pages: /disk
@@ -5662,235 +5663,235 @@ Only the cluster admin sees this page's figures. Other users see "Only the clust
 **Prune the build cache fails with "op must be pull, push, remove or prune".** The console's API gateway does not pass this operation on yet. Run \`legion image prune --node n1 --builds\` from the CLI instead.
 
 **Other is large.** Other is the node's used space minus images, task roots and the Volumes it reports. Anything else under the ZFS root counts there. Look at the node's datasets with \`zfs list\` on the node to see what it is.
-`,Y=`---\r
-title: Images\r
-summary: Find, inspect, pull, load, scan, push, remove and prune the OCI images your jails and bhyve VMs run.\r
-pages: /images\r
-order: 50\r
-related: storage/builds, storage/disk, create/deploy, create/builder, config/image-policies, config/secrets\r
----\r
-The **Images** page works with the OCI images that Legion's jails and bhyve VMs run. It has four tabs:\r
-\r
-- **Cluster Node Images**: the images each node holds. Pull them ahead, load them from a \`.tar\`, download, scan, push, remove or prune them.\r
-- **Cluster Registry**: the built-in cluster OCI registry (\`local://<namespace>/<name>:<tag>\`), its endpoint, backend, stored repositories and tags, short-lived CLI/Docker login tokens, and mark-and-sweep garbage collection.\r
-- **Search & OCI Inspector**: search the FreeBSD catalog, Docker Hub and ghcr.io, and inspect any image's manifest, platforms, tags and signatures.\r
-- **Package & Push**: build an image from a Containerfile or a Git repository and push it to the built-in cluster registry (\`local://...\`), ghcr.io, or any OCI registry.\r
-\r
-Legion runs FreeBSD images natively. Linux images run in a jail through FreeBSD's Linux ABI, only on nodes started with \`--linux\`, and not every Linux image works there.\r
-\r
-## Opening it\r
-\r
-- In the side bar, choose **Storage and images**, then **Images**.\r
-- Press \`g\` then \`i\`.\r
-- Open the command palette and type \`Images\`.\r
-\r
-The tab you open is kept in the address (\`?tab=nodes\`, \`?tab=registry\`, \`?tab=search\`, \`?tab=package\`), so a link or a reload keeps it. Cluster admins start on **Cluster Node Images**. Other users start on **Search & OCI Inspector**, and do not see the first tab.\r
-\r
-The page works in one namespace: the one chosen in the side bar, or the first you have. Registry login Secrets, Builds and pushes use that namespace.\r
-\r
-## What it shows\r
-\r
-### Cluster Node Images\r
-\r
-Two forms are at the top:\r
-\r
-- **Pre-pull image to cluster**: an image reference, a target node (**All ready nodes** by default), a registry login Secret (**Public (no login)** by default), and **Pull**.\r
-- **Load OCI / Docker .tar archive**: a file field (you can drop the file on it), the node, an optional tag override, and **Upload .tar**.\r
-\r
-Below them, **Cached node images (n)** lists the images the nodes hold. Above the table:\r
-\r
-- A search box that matches the reference, the node and the digest.\r
-- **Jails & VMs**, **Jails** and **bhyve VMs** filter by workload.\r
-- A node list (**All nodes** by default) reads only one node's images.\r
-- **Refresh** reads the list again.\r
-- **Prune unused** prunes layers on the chosen node, or on all ready nodes.\r
-\r
-| Column | What it shows |\r
-|---|---|\r
-| **Reference** | The image's name and tag. A **bhyve VM** tag marks a VM image. |\r
-| **Node** | The node that holds this copy. |\r
-| **Platform** | The OS and architecture, for example \`freebsd/amd64\`. |\r
-| **Layers** | How many layers it has. |\r
-| **Used by** | The objects that run it, one per line, or **nothing**. |\r
-| **Digest** | The start of the manifest digest. Hover for all of it. |\r
-| **Actions** | **Details**, **Deploy**, and a menu with **Scan**, **Download .tar**, **Push to GHCR** and **Remove**. |\r
-\r
-The list is read when the tab opens and when you choose **Refresh**. It does not update on its own.\r
-\r
-### Image details\r
-\r
-**Details** opens **Image details**, read from the node's copy:\r
-\r
-| Field | What it shows |\r
-|---|---|\r
-| **Runs on** | OS and architecture. |\r
-| **Created** | When it was built. |\r
-| **Size** | Its compressed size. |\r
-| **Used by** | Links to the Services, Jobs and CronJobs that name it, or "nothing you can see". |\r
-| **Entrypoint**, **Command**, **User**, **Directory**, **Ports**, **Environment**, **Labels** | How it runs, from its config. |\r
-| **Attestations** | Each attestation's type and package count, and whether it is signed. "signed by key" means an image policy verified it. "not verified: …" says why it failed. "unverified: no image policy covers it" means no [image policy](/docs/config/image-policies) names the image. |\r
-\r
-Below the fields, an attestation with packages opens as **SBOM: n packages**, a table of each **Package** and **Version**. **History** lists how the image was built: each **Step**, the size of its **Layer** (or "none") and when it was **Created**.\r
-\r
-### Vulnerabilities\r
-\r
-**Scan** opens **Vulnerabilities**. It checks the image's FreeBSD packages against FreeBSD's VuXML, as \`pkg audit\` does. It shows **n vulnerable** or **no known vulnerability**, and how many packages it checked. For each vulnerable package, it lists the issues with a link, their CVEs and the affected versions. **Every package (n)** opens the full list.\r
-\r
-### Cluster Registry\r
-\r
-When a manager runs with \`--registry-listen\`, Legion serves a built-in HTTPS OCI Distribution v2 registry authenticated automatically with the cluster CA and namespace RBAC:\r
-\r
-- **Endpoint**, **Backend** (\`fs:...\` or \`s3:...\`), **Repositories**, **Blobs**, **Storage**, and **Last GC**.\r
-- **Mint CLI / Docker token** issues a short-lived token and a \`docker login\` command for external pushes/pulls.\r
-- **GC dry-run** and **Run GC** (cluster admins only) sweep unreferenced manifests and blobs past the grace window while preserving live tags, active Service digests, and OCI 1.1 referrers.\r
-- **Stored images (n)** lists each repository and tag you may read, with **Copy** (\`local://<namespace>/<name>:<tag>\`), **Deploy**, and **Delete**.\r
-\r
-### Search & OCI Inspector\r
-\r
-The left card, **Search FreeBSD catalog, Docker Hub & ghcr.io**, has a search field, a **GHCR login Secret** list and **Search**. The first visit searches with nothing typed, which lists popular images. **All sources**, **FreeBSD catalog**, **ghcr.io** and **Docker Hub** filter the results.\r
-\r
-Each result shows its name, its source (**catalog**, **ghcr.io** or **Docker Hub**), and what it runs as:\r
-\r
-| Tag | Meaning |\r
-|---|---|\r
-| **FreeBSD jail** | A FreeBSD image. |\r
-| **Linux: --linux nodes** | A Linux image. It runs only on nodes started with \`--linux\`. |\r
-| **likely Linux** | A Docker Hub image whose OS the search does not know. Most are Linux. |\r
-| **OS not known** | The search does not know. **Inspect OCI** tells. |\r
-\r
-**official** and a star count appear where the source gives them. Each result has its suggested tag, **Inspect OCI**, **Pre-pull** (cluster admins only) and **Deploy**.\r
-\r
-When a search finds no FreeBSD image, a box offers **Build from FreeBSD packages**, and a link **Find the package’s name on FreshPorts**.\r
-\r
-The right card, **OCI / GHCR Image Inspector**, takes any reference and a registry login Secret (**Public** by default). **Inspect** shows:\r
-\r
-- **Image** and **Digest**.\r
-- **Cosign policy**: **verified signature**, or **unsigned / no matching ImagePolicy**.\r
-- **Workload**: **bhyve VM**, **FreeBSD Jail**, **Linux image**, or **Not runnable** with the OS it was built for.\r
-- **Platforms**: each OS and architecture, or "single-manifest image".\r
-- The image details described above.\r
-- **Deploy this image**.\r
-- **Available tags (n)**: up to 60 tags. Choose one to inspect it.\r
-\r
-### Package & Push to GHCR\r
-\r
-The left card, **Package jail image & push to GHCR**, makes a Build:\r
-\r
-- **Containerfile** or **Git repository**.\r
-- For a Containerfile, three starters: **FreeBSD minimal**, **FreeBSD nginx pkg** and **App daemon**, and a text box. You can drop a file on it.\r
-- For Git, **Git URL**, **Branch or tag** and **Subdirectory**.\r
-- **Push destination (GHCR or OCI registry)**, such as \`ghcr.io/your-org/jail-service:v1\`.\r
-- **Registry credentials Secret**, with **New GHCR Secret…**.\r
-- **Auto-rollout Service after push**: a Service whose container then runs the image, or **Do not roll out a Service (package & push only)**.\r
-- **Build & Push Image**.\r
-\r
-The right card, **Recent Build runs in shop**, lists the namespace's Builds, 15 to a page: **Build** (linked to its log), **Target image**, **Phase**, and **Keep log open**. See [Builds](/docs/storage/builds).\r
-\r
-The forms keep what you typed while you switch tabs.\r
-\r
-## Tasks\r
-\r
-### How to pull an image to the nodes ahead of time\r
-\r
-1. On **Cluster Node Images**, type the reference in **Pre-pull image to cluster**, for example \`ghcr.io/freebsd/freebsd-runtime:15.1\`.\r
-2. Choose a node, or leave **All ready nodes**.\r
-3. For a private registry, choose its login Secret.\r
-4. Choose **Pull**. The page says "Pulled image (digest)".\r
-\r
-From a search result, **Pre-pull** pulls it onto every ready node.\r
-\r
-### How to load an image from a .tar archive\r
-\r
-1. Under **Load OCI / Docker .tar archive**, choose the file or drop it.\r
-2. Choose the node.\r
-3. Optionally type a tag override, the name to load it under.\r
-4. Choose **Upload .tar**.\r
-\r
-Load it on every node that may run it. Name such images \`localhost/...\`, or give their containers \`pullPolicy: never\`, so that Legion never asks a registry for them.\r
-\r
-### How to download an image as a .tar\r
-\r
-In the row's menu, choose **Download .tar**. The browser saves the node's copy as an archive.\r
-\r
-### How to deploy an image\r
-\r
-Choose **Deploy** on a row or a search result, or **Deploy this image** in the inspector. The [Deploy](/docs/create/deploy) page opens with the image filled in.\r
-\r
-### How to scan an image for vulnerabilities\r
-\r
-In the row's menu, choose **Scan**. The dialog says "Auditing its packages…" until the scan ends.\r
-\r
-### How to push a cached image to a registry\r
-\r
-1. In the row's menu, choose **Push to GHCR**.\r
-2. In **Push cached image to GHCR / Registry**, check the **Destination reference**. It defaults to \`ghcr.io/owner/<name:tag>\`.\r
-3. Choose the **Registry Secret in shop**, or make one with **New GHCR Secret…**.\r
-4. Choose **Push**. The page says "Pushed target (digest)".\r
-\r
-### How to save a registry login\r
-\r
-1. Choose **Add GHCR / Registry Login** at the top of the page, or **New GHCR Secret…** in a form.\r
-2. Type the **Secret name** (\`ghcr-cred\` by default), the **Registry server** (\`ghcr.io\` by default), the **Username** and the **Token or password**. For ghcr.io, use a personal access token with \`write:packages\`.\r
-3. Choose **Save Secret**.\r
-\r
-The console saves a Docker config Secret in the page's namespace, and chooses it in every form.\r
-\r
-### How to inspect an image in a registry\r
-\r
-1. On **Search & OCI Inspector**, type the reference in the inspector, or choose **Inspect OCI** on a search result.\r
-2. For a private image, choose its login Secret.\r
-3. Choose **Inspect**. While it reads, the card says "Querying registry manifest & tags…".\r
-\r
-### How to build an image from FreeBSD packages\r
-\r
-1. Search for the software, for example \`redis\`.\r
-2. If no FreeBSD image is found, choose **Build from FreeBSD packages**.\r
-3. The **Package & Push to GHCR** tab opens with a Containerfile that installs the package of that name. Check the package's name, for example on FreshPorts.\r
-4. Set the push destination and Secret, and choose **Build & Push Image**.\r
-\r
-### How to build and push an image\r
-\r
-1. On **Package & Push to GHCR**, choose **Containerfile** or **Git repository**, and fill it in.\r
-2. Set the **Push destination** and the **Registry credentials Secret**.\r
-3. Optionally choose a Service in **Auto-rollout Service after push**.\r
-4. Choose **Build & Push Image**. The page says "Started Build namespace/name → image", and the build's log opens in the workbench.\r
-\r
-For a fuller form, use the [Builder](/docs/create/builder).\r
-\r
-### How to remove an image from a node\r
-\r
-1. In the row's menu, choose **Remove**.\r
-2. Confirm "Remove cached image image from n1?".\r
-\r
-### How to prune unused layers\r
-\r
-1. Optionally choose a node in the node list.\r
-2. Choose **Prune unused**.\r
-3. Confirm "Prune unreferenced image layers on n1?" (or "on all ready nodes").\r
-4. The page says how many layers it removed: \`Removed {n} layers no image uses\`. Images themselves are removed only with **Remove**.\r
-\r
-Prune removes layers no image uses. Nodes also prune on their own: an image that no container has used for an hour is removed, but only if a registry serves it. Images named \`localhost/...\` are kept, because no registry could give them back.\r
-\r
-## Permissions\r
-\r
-| Action | Needs |\r
-|---|---|\r
-| See **Cluster Node Images**, pull, load, push, remove, prune, **Pre-pull** | Cluster admin. |\r
-| Search and inspect | Any signed-in user. A login Secret must be in a namespace you may read. |\r
-| Save a registry login, build and push | The \`edit\` or \`admin\` role in the page's namespace, or cluster admin. |\r
-\r
-## Troubleshooting\r
-\r
-**"No cached images reported on the selected nodes."** No ready node reported images, or none matches the workload filter. Choose **Jails & VMs** and **All nodes**, then **Refresh**.\r
-\r
-**"No FreeBSD package database in this image: nothing to audit."** The image has no \`pkg\` database, so the scan has nothing to check.\r
-\r
-**Inspect shows Not runnable.** The image is built for another OS. Legion runs FreeBSD images, and Linux ones on \`--linux\` nodes.\r
-\r
-**A pull fails with an authentication error.** Choose the registry login Secret. The Secret must be in the page's namespace.\r
-\r
-**"No Builds in this namespace yet. Label at least one FreeBSD node with legion.builder=true to execute jailer image builds."** No Build exists yet. Builds run only on nodes labelled \`legion.builder=true\`. A Build waits as \`Pending\` until one is free.\r
 `,X=`---
+title: Images
+summary: Find, inspect, pull, load, scan, push, remove and prune the OCI images your jails and bhyve VMs run.
+pages: /images
+order: 50
+related: storage/builds, storage/disk, create/deploy, create/builder, config/image-policies, config/secrets
+---
+The **Images** page works with the OCI images that Legion's jails and bhyve VMs run. It has four tabs:
+
+- **Cluster Node Images**: the images each node holds. Pull them ahead, load them from a \`.tar\`, download, scan, push, remove or prune them.
+- **Cluster Registry**: the built-in cluster OCI registry (\`local://<namespace>/<name>:<tag>\`), its endpoint, backend, stored repositories and tags, short-lived CLI/Docker login tokens, and mark-and-sweep garbage collection.
+- **Search & OCI Inspector**: search the FreeBSD catalog, Docker Hub and ghcr.io, and inspect any image's manifest, platforms, tags and signatures.
+- **Package & Push**: build an image from a Containerfile or a Git repository and push it to the built-in cluster registry (\`local://...\`), ghcr.io, or any OCI registry.
+
+Legion runs FreeBSD images natively. Linux images run in a jail through FreeBSD's Linux ABI, only on nodes started with \`--linux\`, and not every Linux image works there.
+
+## Opening it
+
+- In the side bar, choose **Storage and images**, then **Images**.
+- Press \`g\` then \`i\`.
+- Open the command palette and type \`Images\`.
+
+The tab you open is kept in the address (\`?tab=nodes\`, \`?tab=registry\`, \`?tab=search\`, \`?tab=package\`), so a link or a reload keeps it. Cluster admins start on **Cluster Node Images**. Other users start on **Search & OCI Inspector**, and do not see the first tab.
+
+The page works in one namespace: the one chosen in the side bar, or the first you have. Registry login Secrets, Builds and pushes use that namespace.
+
+## What it shows
+
+### Cluster Node Images
+
+Two forms are at the top:
+
+- **Pre-pull image to cluster**: an image reference, a target node (**All ready nodes** by default), a registry login Secret (**Public (no login)** by default), and **Pull**.
+- **Load OCI / Docker .tar archive**: a file field (you can drop the file on it), the node, an optional tag override, and **Upload .tar**.
+
+Below them, **Cached node images (n)** lists the images the nodes hold. Above the table:
+
+- A search box that matches the reference, the node and the digest.
+- **Jails & VMs**, **Jails** and **bhyve VMs** filter by workload.
+- A node list (**All nodes** by default) reads only one node's images.
+- **Refresh** reads the list again.
+- **Prune unused** prunes layers on the chosen node, or on all ready nodes.
+
+| Column | What it shows |
+|---|---|
+| **Reference** | The image's name and tag. A **bhyve VM** tag marks a VM image. |
+| **Node** | The node that holds this copy. |
+| **Platform** | The OS and architecture, for example \`freebsd/amd64\`. |
+| **Layers** | How many layers it has. |
+| **Used by** | The objects that run it, one per line, or **nothing**. |
+| **Digest** | The start of the manifest digest. Hover for all of it. |
+| **Actions** | **Details**, **Deploy**, and a menu with **Scan**, **Download .tar**, **Push to GHCR** and **Remove**. |
+
+The list is read when the tab opens and when you choose **Refresh**. It does not update on its own.
+
+### Image details
+
+**Details** opens **Image details**, read from the node's copy:
+
+| Field | What it shows |
+|---|---|
+| **Runs on** | OS and architecture. |
+| **Created** | When it was built. |
+| **Size** | Its compressed size. |
+| **Used by** | Links to the Services, Jobs and CronJobs that name it, or "nothing you can see". |
+| **Entrypoint**, **Command**, **User**, **Directory**, **Ports**, **Environment**, **Labels** | How it runs, from its config. |
+| **Attestations** | Each attestation's type and package count, and whether it is signed. "signed by key" means an image policy verified it. "not verified: …" says why it failed. "unverified: no image policy covers it" means no [image policy](/docs/config/image-policies) names the image. |
+
+Below the fields, an attestation with packages opens as **SBOM: n packages**, a table of each **Package** and **Version**. **History** lists how the image was built: each **Step**, the size of its **Layer** (or "none") and when it was **Created**.
+
+### Vulnerabilities
+
+**Scan** opens **Vulnerabilities**. It checks the image's FreeBSD packages against FreeBSD's VuXML, as \`pkg audit\` does. It shows **n vulnerable** or **no known vulnerability**, and how many packages it checked. For each vulnerable package, it lists the issues with a link, their CVEs and the affected versions. **Every package (n)** opens the full list.
+
+### Cluster Registry
+
+When a manager runs with \`--registry-listen\`, Legion serves a built-in HTTPS OCI Distribution v2 registry authenticated automatically with the cluster CA and namespace RBAC:
+
+- **Endpoint**, **Backend** (\`fs:...\` or \`s3:...\`), **Repositories**, **Blobs**, **Storage**, and **Last GC**.
+- **Mint CLI / Docker token** issues a short-lived token and a \`docker login\` command for external pushes/pulls.
+- **GC dry-run** and **Run GC** (cluster admins only) sweep unreferenced manifests and blobs past the grace window while preserving live tags, active Service digests, and OCI 1.1 referrers.
+- **Stored images (n)** lists each repository and tag you may read, with **Copy** (\`local://<namespace>/<name>:<tag>\`), **Deploy**, and **Delete**.
+
+### Search & OCI Inspector
+
+The left card, **Search FreeBSD catalog, Docker Hub & ghcr.io**, has a search field, a **GHCR login Secret** list and **Search**. The first visit searches with nothing typed, which lists popular images. **All sources**, **FreeBSD catalog**, **ghcr.io** and **Docker Hub** filter the results.
+
+Each result shows its name, its source (**catalog**, **ghcr.io** or **Docker Hub**), and what it runs as:
+
+| Tag | Meaning |
+|---|---|
+| **FreeBSD jail** | A FreeBSD image. |
+| **Linux: --linux nodes** | A Linux image. It runs only on nodes started with \`--linux\`. |
+| **likely Linux** | A Docker Hub image whose OS the search does not know. Most are Linux. |
+| **OS not known** | The search does not know. **Inspect OCI** tells. |
+
+**official** and a star count appear where the source gives them. Each result has its suggested tag, **Inspect OCI**, **Pre-pull** (cluster admins only) and **Deploy**.
+
+When a search finds no FreeBSD image, a box offers **Build from FreeBSD packages**, and a link **Find the package’s name on FreshPorts**.
+
+The right card, **OCI / GHCR Image Inspector**, takes any reference and a registry login Secret (**Public** by default). **Inspect** shows:
+
+- **Image** and **Digest**.
+- **Cosign policy**: **verified signature**, or **unsigned / no matching ImagePolicy**.
+- **Workload**: **bhyve VM**, **FreeBSD Jail**, **Linux image**, or **Not runnable** with the OS it was built for.
+- **Platforms**: each OS and architecture, or "single-manifest image".
+- The image details described above.
+- **Deploy this image**.
+- **Available tags (n)**: up to 60 tags. Choose one to inspect it.
+
+### Package & Push to GHCR
+
+The left card, **Package jail image & push to GHCR**, makes a Build:
+
+- **Containerfile** or **Git repository**.
+- For a Containerfile, three starters: **FreeBSD minimal**, **FreeBSD nginx pkg** and **App daemon**, and a text box. You can drop a file on it.
+- For Git, **Git URL**, **Branch or tag** and **Subdirectory**.
+- **Push destination (GHCR or OCI registry)**, such as \`ghcr.io/your-org/jail-service:v1\`.
+- **Registry credentials Secret**, with **New GHCR Secret…**.
+- **Auto-rollout Service after push**: a Service whose container then runs the image, or **Do not roll out a Service (package & push only)**.
+- **Build & Push Image**.
+
+The right card, **Recent Build runs in shop**, lists the namespace's Builds, 15 to a page: **Build** (linked to its log), **Target image**, **Phase**, and **Keep log open**. See [Builds](/docs/storage/builds).
+
+The forms keep what you typed while you switch tabs.
+
+## Tasks
+
+### How to pull an image to the nodes ahead of time
+
+1. On **Cluster Node Images**, type the reference in **Pre-pull image to cluster**, for example \`ghcr.io/freebsd/freebsd-runtime:15.1\`.
+2. Choose a node, or leave **All ready nodes**.
+3. For a private registry, choose its login Secret.
+4. Choose **Pull**. The page says "Pulled image (digest)".
+
+From a search result, **Pre-pull** pulls it onto every ready node.
+
+### How to load an image from a .tar archive
+
+1. Under **Load OCI / Docker .tar archive**, choose the file or drop it.
+2. Choose the node.
+3. Optionally type a tag override, the name to load it under.
+4. Choose **Upload .tar**.
+
+Load it on every node that may run it. Name such images \`localhost/...\`, or give their containers \`pullPolicy: never\`, so that Legion never asks a registry for them.
+
+### How to download an image as a .tar
+
+In the row's menu, choose **Download .tar**. The browser saves the node's copy as an archive.
+
+### How to deploy an image
+
+Choose **Deploy** on a row or a search result, or **Deploy this image** in the inspector. The [Deploy](/docs/create/deploy) page opens with the image filled in.
+
+### How to scan an image for vulnerabilities
+
+In the row's menu, choose **Scan**. The dialog says "Auditing its packages…" until the scan ends.
+
+### How to push a cached image to a registry
+
+1. In the row's menu, choose **Push to GHCR**.
+2. In **Push cached image to GHCR / Registry**, check the **Destination reference**. It defaults to \`ghcr.io/owner/<name:tag>\`.
+3. Choose the **Registry Secret in shop**, or make one with **New GHCR Secret…**.
+4. Choose **Push**. The page says "Pushed target (digest)".
+
+### How to save a registry login
+
+1. Choose **Add GHCR / Registry Login** at the top of the page, or **New GHCR Secret…** in a form.
+2. Type the **Secret name** (\`ghcr-cred\` by default), the **Registry server** (\`ghcr.io\` by default), the **Username** and the **Token or password**. For ghcr.io, use a personal access token with \`write:packages\`.
+3. Choose **Save Secret**.
+
+The console saves a Docker config Secret in the page's namespace, and chooses it in every form.
+
+### How to inspect an image in a registry
+
+1. On **Search & OCI Inspector**, type the reference in the inspector, or choose **Inspect OCI** on a search result.
+2. For a private image, choose its login Secret.
+3. Choose **Inspect**. While it reads, the card says "Querying registry manifest & tags…".
+
+### How to build an image from FreeBSD packages
+
+1. Search for the software, for example \`redis\`.
+2. If no FreeBSD image is found, choose **Build from FreeBSD packages**.
+3. The **Package & Push to GHCR** tab opens with a Containerfile that installs the package of that name. Check the package's name, for example on FreshPorts.
+4. Set the push destination and Secret, and choose **Build & Push Image**.
+
+### How to build and push an image
+
+1. On **Package & Push to GHCR**, choose **Containerfile** or **Git repository**, and fill it in.
+2. Set the **Push destination** and the **Registry credentials Secret**.
+3. Optionally choose a Service in **Auto-rollout Service after push**.
+4. Choose **Build & Push Image**. The page says "Started Build namespace/name → image", and the build's log opens in the workbench.
+
+For a fuller form, use the [Builder](/docs/create/builder).
+
+### How to remove an image from a node
+
+1. In the row's menu, choose **Remove**.
+2. Confirm "Remove cached image image from n1?".
+
+### How to prune unused layers
+
+1. Optionally choose a node in the node list.
+2. Choose **Prune unused**.
+3. Confirm "Prune unreferenced image layers on n1?" (or "on all ready nodes").
+4. The page says how many layers it removed: \`Removed {n} layers no image uses\`. Images themselves are removed only with **Remove**.
+
+Prune removes layers no image uses. Nodes also prune on their own: an image that no container has used for an hour is removed, but only if a registry serves it. Images named \`localhost/...\` are kept, because no registry could give them back.
+
+## Permissions
+
+| Action | Needs |
+|---|---|
+| See **Cluster Node Images**, pull, load, push, remove, prune, **Pre-pull** | Cluster admin. |
+| Search and inspect | Any signed-in user. A login Secret must be in a namespace you may read. |
+| Save a registry login, build and push | The \`edit\` or \`admin\` role in the page's namespace, or cluster admin. |
+
+## Troubleshooting
+
+**"No cached images reported on the selected nodes."** No ready node reported images, or none matches the workload filter. Choose **Jails & VMs** and **All nodes**, then **Refresh**.
+
+**"No FreeBSD package database in this image: nothing to audit."** The image has no \`pkg\` database, so the scan has nothing to check.
+
+**Inspect shows Not runnable.** The image is built for another OS. Legion runs FreeBSD images, and Linux ones on \`--linux\` nodes.
+
+**A pull fails with an authentication error.** Choose the registry login Secret. The Secret must be in the page's namespace.
+
+**"No Builds in this namespace yet. Label at least one FreeBSD node with legion.builder=true to execute jailer image builds."** No Build exists yet. Builds run only on nodes labelled \`legion.builder=true\`. A Build waits as \`Pending\` until one is free.
+`,Z=`---
 title: Protecting a Volume
 summary: Set a ZFS Volume's replica, snapshot schedules, scheduled backups and size in a form, and review the change before it is saved.
 pages:
@@ -6040,7 +6041,7 @@ You need the \`edit\` or \`admin\` role in the Volume's namespace, or cluster ad
 **"A smaller size than its data is refused by its node."** This note warns that the node refuses a size below what the data already uses.
 
 **The save fails with an error from the API.** The API checks the change as \`legion apply\` does. Its message names the field, for example a schedule under one minute.
-`,Z=`---
+`,Q=`---
 title: Volume replicas
 summary: Watch a ZFS Volume's copy on another node, see whether it can fail over, and promote it when the node holding the data is down.
 pages:
@@ -6160,7 +6161,7 @@ The node's state comes from the node list. A user who cannot read nodes sees the
 **Failover shows Blocked.** Each reason is listed. A common one is a Service using the Volume without \`onPartition: stop\`. Set it from the [Protection](/docs/storage/volume-protection) tab.
 
 **Every copy is whole.** A rollback removed the replica's base snapshot, or the data moved to another node. The next copy after a whole one sends only what changed.
-`,Q=`---
+`,ne=`---
 title: Volumes
 summary: Create, inspect, snapshot, move, back up, restore and delete the Volumes that keep your services' data.
 pages: /volumes, /k/Volume, /k/Volume/*
@@ -6425,4 +6426,4 @@ When you may only look, buttons stay visible but disabled. Their tooltip says wh
 **A move says "The last attempt failed".** The reason follows, for example a node out of space. Legion tries again by itself, waiting longer each time. Fix the cause, or move the Volume elsewhere.
 
 **"No data yet: no task has used it."** A ZFS Volume has no dataset until its first task starts: there is nothing to back up yet.
-`,ne=e({topics:()=>$}),$=t(Object.assign({"../docs/apps/cronjobs.md":ee,"../docs/apps/git-repos.md":n,"../docs/apps/jobs.md":r,"../docs/apps/resources.md":i,"../docs/apps/service-details.md":a,"../docs/apps/services.md":o,"../docs/apps/stacks.md":s,"../docs/apps/tasks.md":c,"../docs/cluster/audit.md":l,"../docs/cluster/clusters.md":u,"../docs/cluster/nodes.md":d,"../docs/cluster/operations.md":f,"../docs/cluster/plugins.md":p,"../docs/cluster/settings.md":m,"../docs/concepts/high-availability.md":h,"../docs/concepts/partitions.md":g,"../docs/concepts/preferred-placement.md":_,"../docs/concepts/replication.md":v,"../docs/concepts/volume-replication.md":y,"../docs/config/access.md":b,"../docs/config/alert-receivers.md":x,"../docs/config/configs.md":S,"../docs/config/image-policies.md":C,"../docs/config/namespaces.md":w,"../docs/config/quotas.md":te,"../docs/config/secrets.md":T,"../docs/create/apply.md":E,"../docs/create/apps.md":D,"../docs/create/builder.md":O,"../docs/create/deploy.md":k,"../docs/create/import.md":A,"../docs/create/templates.md":j,"../docs/network/network-policies.md":M,"../docs/network/network.md":N,"../docs/network/routes.md":P,"../docs/observe/alerts.md":F,"../docs/observe/availability.md":I,"../docs/observe/diagnostics.md":L,"../docs/observe/overview.md":R,"../docs/observe/topology.md":z,"../docs/reference/glossary.md":B,"../docs/reference/shortcuts.md":V,"../docs/start/command-palette.md":H,"../docs/start/index.md":U,"../docs/start/signing-in.md":W,"../docs/start/tour.md":G,"../docs/storage/backup-targets.md":K,"../docs/storage/builds.md":q,"../docs/storage/disk.md":J,"../docs/storage/images.md":Y,"../docs/storage/volume-protection.md":X,"../docs/storage/volume-replicas.md":Z,"../docs/storage/volumes.md":Q}));export{$ as n,ne as t};
+`,re=e({topics:()=>$}),$=t(Object.assign({"../docs/apps/cronjobs.md":ee,"../docs/apps/git-repos.md":n,"../docs/apps/jobs.md":r,"../docs/apps/resources.md":i,"../docs/apps/service-details.md":a,"../docs/apps/services.md":o,"../docs/apps/stacks.md":s,"../docs/apps/tasks.md":c,"../docs/cluster/audit.md":l,"../docs/cluster/clusters.md":u,"../docs/cluster/nodes.md":d,"../docs/cluster/operations.md":f,"../docs/cluster/plugins.md":p,"../docs/cluster/settings.md":m,"../docs/concepts/high-availability.md":h,"../docs/concepts/partitions.md":g,"../docs/concepts/preferred-placement.md":_,"../docs/concepts/replication.md":v,"../docs/concepts/volume-replication.md":y,"../docs/config/access.md":b,"../docs/config/alert-receivers.md":x,"../docs/config/configs.md":S,"../docs/config/image-policies.md":C,"../docs/config/namespaces.md":w,"../docs/config/quotas.md":T,"../docs/config/secrets.md":E,"../docs/config/workload-identity.md":D,"../docs/create/apply.md":O,"../docs/create/apps.md":te,"../docs/create/builder.md":k,"../docs/create/deploy.md":A,"../docs/create/import.md":j,"../docs/create/templates.md":M,"../docs/network/network-policies.md":N,"../docs/network/network.md":P,"../docs/network/routes.md":F,"../docs/observe/alerts.md":I,"../docs/observe/availability.md":L,"../docs/observe/diagnostics.md":R,"../docs/observe/overview.md":z,"../docs/observe/topology.md":B,"../docs/reference/glossary.md":V,"../docs/reference/shortcuts.md":H,"../docs/start/command-palette.md":U,"../docs/start/index.md":W,"../docs/start/signing-in.md":G,"../docs/start/tour.md":K,"../docs/storage/backup-targets.md":q,"../docs/storage/builds.md":J,"../docs/storage/disk.md":Y,"../docs/storage/images.md":X,"../docs/storage/volume-protection.md":Z,"../docs/storage/volume-replicas.md":Q,"../docs/storage/volumes.md":ne}));export{$ as n,re as t};

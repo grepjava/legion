@@ -83,6 +83,8 @@ pub struct ApiService {
     pub(crate) registry: Option<std::sync::Arc<crate::registry::State>>,
     /// A witness: it votes, runs no tasks and never leads (docs/HA.md).
     pub(crate) witness: bool,
+    /// SPIFFE trust domain for workload identities (DESIGN.md §6.11).
+    pub(crate) trust_domain: String,
     /// Held while leadership is handed over ([`crate::lead::hand_over`]),
     /// and while a manager leaves the membership: one at a time, for this
     /// manager (not the process: tests run several in one).
@@ -538,6 +540,27 @@ impl ApiService {
             .current()?
             .sign(csr_pem, id, legion_pki::CERT_LIFETIME)
             .map_err(|e| Status::invalid_argument(format!("certificate request: {e}")))
+    }
+
+    /// Signs a short-lived workload CSR and returns `(cert_pem, ca_trust_pem, issuer_digest)`.
+    pub(crate) fn sign_workload_csr(
+        &self,
+        csr_pem: &str,
+        id: &legion_pki::Identity,
+        spiffe_uri: &str,
+        dns_names: &[String],
+        lifetime: std::time::Duration,
+    ) -> Result<(String, String, String), Status> {
+        let ca = self.issuer()?.current()?;
+        let cert_pem = ca
+            .sign_workload(csr_pem, id, spiffe_uri, dns_names, lifetime)
+            .map_err(|e| Status::invalid_argument(format!("workload certificate request: {e}")))?;
+        let ca_pem = self
+            .peer_tls
+            .as_ref()
+            .map(|c| c.ca_pem())
+            .unwrap_or_else(|| ca.cert_pem().to_owned());
+        Ok((cert_pem, ca_pem, ca.digest()))
     }
 
     pub(crate) async fn join(

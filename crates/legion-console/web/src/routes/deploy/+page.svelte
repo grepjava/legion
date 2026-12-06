@@ -240,6 +240,20 @@
             <textarea rows="8" use:droppable bind:value={form.env} aria-label={t('Environment')}></textarea>
           </label>
           <p class="note muted">{t('Drop a .env file on the field to fill it.')}</p>
+          <label class="inline-check">
+            <input type="checkbox" bind:checked={form.workloadIdentity} />
+            <span>{t('Workload identity (auto-rotated SPIFFE certificate on tmpfs)')}</span>
+          </label>
+          {#if form.workloadIdentity}
+            <label
+              >{t('Certificate TTL')} <span class="muted">{t('(empty: 24h; range 1m to 168h)')}</span>
+              <input bind:value={form.identityTtl} aria-label={t('Certificate TTL')} placeholder="24h" />
+            </label>
+            <label class="inline-check">
+              <input type="checkbox" bind:checked={form.identityToken} />
+              <span>{t('Also issue a signed OIDC JWT token')}</span>
+            </label>
+          {/if}
         {/if}
       {:else if step === 'storage'}
         {#if isVm}

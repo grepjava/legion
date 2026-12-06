@@ -59,6 +59,12 @@ export interface DeployForm {
   memory: string;
   /** Such as `500m`; empty for no request. */
   cpu: string;
+  /** Mount short-lived auto-rotated SPIFFE certificate on tmpfs (jail only). */
+  workloadIdentity: boolean;
+  /** Optional TTL such as `24h` or `1h`; empty uses the default (`24h`). */
+  identityTtl: string;
+  /** Also write a signed ES256 OIDC JWT to `<mountPath>/token`. */
+  identityToken: boolean;
 }
 
 export function blank(namespace: string): DeployForm {
@@ -88,7 +94,10 @@ export function blank(namespace: string): DeployForm {
     probe: 'none',
     probePath: '/',
     memory: '',
-    cpu: ''
+    cpu: '',
+    workloadIdentity: false,
+    identityTtl: '',
+    identityToken: false
   };
 }
 
@@ -186,6 +195,12 @@ export function objects(f: DeployForm): object[] | string {
   if (!isVm && mount) container.volumeMounts = [{ name: 'data', path: mount }];
 
   const pod: Record<string, unknown> = { containers: [container] };
+  if (!isVm && f.workloadIdentity) {
+    const id: Record<string, unknown> = { enabled: true };
+    if (f.identityTtl.trim()) id.ttl = f.identityTtl.trim();
+    if (f.identityToken) id.token = true;
+    pod.identity = id;
+  }
   // Failing over on its own, the Volume needs its writers to stop where
   // they are cut off, so the old copy takes no writes as the replica takes
   // over.

@@ -3,7 +3,7 @@ title: Access and roles
 summary: Give users and groups the view, edit or admin role in a namespace with RoleBindings, and see how the console decides what you may do.
 pages: /k/RoleBinding, /k/RoleBinding/*
 order: 40
-related: config/namespaces, cluster/operations, cluster/clusters, start/signing-in
+related: config/workload-identity, config/namespaces, cluster/operations, cluster/clusters, start/signing-in
 ---
 Legion has two kinds of callers:
 
@@ -53,6 +53,7 @@ A binding names a user or a group, never both. The list is live.
 - **A certificate user**: the name in their certificate, a DNS label such as `alice`.
 - **A single sign-on user**: `oidc:` followed by what the identity provider calls them, by default their verified e-mail, for example `oidc:alice@example.com`.
 - **A group**: as the identity provider names it, for example `Shop Team`. Groups match exactly, case included. A user's groups are those of their last sign-in.
+- **A workload identity**: `service:<namespace>/<service>`, `job:<namespace>/<job>`, or `cronjob:<namespace>/<cronjob>` for pods with [workload identity](/docs/config/workload-identity) enabled.
 
 ## Tasks
 

@@ -267,7 +267,7 @@ fn caller_from_identity(id: Identity) -> CallerAuth {
     match id.role {
         Role::Admin | Role::Manager => CallerAuth::Admin(id.name),
         Role::Worker => CallerAuth::Worker(id.name),
-        Role::User => CallerAuth::User {
+        Role::User | Role::Workload => CallerAuth::User {
             name: id.name,
             scopes: None,
         },

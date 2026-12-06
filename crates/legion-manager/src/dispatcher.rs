@@ -261,7 +261,7 @@ impl DispatcherService {
                 }
                 Role::Manager if named.is_empty() => id.name,
                 Role::Manager => named.to_owned(),
-                Role::Admin | Role::User => {
+                Role::Admin | Role::User | Role::Workload => {
                     return Err(Status::permission_denied(format!(
                         "{id} may not call the dispatcher"
                     )));
@@ -1424,6 +1424,95 @@ impl Dispatcher for DispatcherService {
         }
         tracing::info!(%id, "renewed a worker's certificate");
         Ok(Response::new(RenewResponse { cert_pem }))
+    }
+
+    async fn issue_workload_identity(
+        &self,
+        req: Request<legion_proto::v1::IssueWorkloadIdentityRequest>,
+    ) -> Result<Response<legion_proto::v1::IssueWorkloadIdentityResponse>, Status> {
+        let leader = self.leader(&req)?;
+        if leader.is_none() {
+            self.api.consistent().await?;
+        }
+        let node = self.node(&req, &req.get_ref().node)?;
+        if let Some(mut leader) = leader {
+            let worker = self.worker(&req)?;
+            let mut r = req.into_inner();
+            r.node = node;
+            return leader.issue_workload_identity(to_leader(r, &worker)?).await;
+        }
+        let r = req.into_inner();
+        let key = ObjectKey::new(Kind::Task, &r.namespace, &r.task);
+        key.validate().map_err(invalid)?;
+        let Some(obj) = self.get(&key)? else {
+            return Err(Status::not_found(format!("task {key} not found")));
+        };
+        if obj.metadata.uid != r.uid {
+            return Err(Status::failed_precondition(format!(
+                "task {key} uid mismatch"
+            )));
+        }
+        let spec: TaskSpec = legion_api::parse(&obj.spec).map_err(internal)?;
+        let status: TaskStatus = serde_json::from_value(obj.status.clone()).unwrap_or_default();
+        if spec.node != node {
+            return Err(Status::permission_denied(format!(
+                "task {key} is assigned to node {:?}, not {node:?}",
+                spec.node
+            )));
+        }
+        if spec.desired_state != legion_api::task::DesiredState::Running
+            || status.state.is_terminal()
+        {
+            return Err(Status::failed_precondition(format!(
+                "task {key} is no longer active"
+            )));
+        }
+        let resolved = crate::workload_identity::resolve_for_task(
+            self.store(),
+            &self.api.trust_domain,
+            &obj,
+            &spec,
+        )?;
+        let id = Identity::new(&resolved.rbac_name, Role::Workload);
+        let (cert_pem, ca_pem, issuer) = self.api.sign_workload_csr(
+            &r.csr_pem,
+            &id,
+            &resolved.spiffe_id,
+            &resolved.dns_names,
+            resolved.ttl,
+        )?;
+        let expires_ms = legion_pki::validity(&cert_pem)
+            .map(|(to, _)| crate::console::ms(to))
+            .unwrap_or(0);
+        let token = if resolved.want_token {
+            crate::workload_identity::mint_jwt(
+                &self.api,
+                &resolved,
+                &r.namespace,
+                &r.task,
+                &r.uid,
+            )
+            .await?
+        } else {
+            String::new()
+        };
+        tracing::debug!(
+            node = %node,
+            task = %key,
+            spiffe = %resolved.spiffe_id,
+            has_token = !token.is_empty(),
+            "issued workload identity"
+        );
+        Ok(Response::new(
+            legion_proto::v1::IssueWorkloadIdentityResponse {
+                cert_pem,
+                ca_pem,
+                spiffe_id: resolved.spiffe_id,
+                expires_ms,
+                token,
+                issuer,
+            },
+        ))
     }
 
     async fn data(&self, req: Request<DataRequest>) -> Result<Response<DataResponse>, Status> {

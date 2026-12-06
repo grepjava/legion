@@ -139,6 +139,10 @@ enum Command {
         console_key: Option<PathBuf>,
         /// Managers: serve the built-in cluster OCI registry here over HTTPS,
         /// e.g. `0.0.0.0:5000` (DESIGN.md §6.10).
+        /// Managers: SPIFFE trust domain for workload identities
+        /// (`spiffe://<trust-domain>/...`, DESIGN.md §6.11).
+        #[arg(long, default_value = legion_pki::DEFAULT_TRUST_DOMAIN)]
+        trust_domain: String,
         #[arg(long)]
         registry_listen: Option<SocketAddr>,
         /// Managers: `host:port` advertised to nodes and clients for the
@@ -1517,6 +1521,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
             console_listen,
             console_cert,
             console_key,
+            trust_domain,
             registry_listen,
             registry_advertise,
             registry_dir,
@@ -1587,7 +1592,10 @@ async fn run(args: Args) -> anyhow::Result<()> {
                 }),
                 None => None,
             };
+            let trust_domain = legion_manager::normalize_trust_domain(&trust_domain)
+                .map_err(|e| anyhow::anyhow!("--trust-domain: {e}"))?;
             Box::pin(daemon::run(daemon::Options {
+                trust_domain,
                 console,
                 registry,
                 data_dir,

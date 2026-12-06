@@ -84,7 +84,7 @@ impl Secrets {
         match role {
             Role::Manager => Some(&mut self.manager),
             Role::Worker => Some(&mut self.worker),
-            Role::Admin | Role::User => None,
+            Role::Admin | Role::User | Role::Workload => None,
         }
     }
 

@@ -51,6 +51,27 @@ impl fmt::Display for NamespaceRole {
 /// What an OIDC user's name starts with (CONSOLE.md phase 6): no name a
 /// provider gives can then be a certificate user's, which are DNS labels.
 pub const OIDC_PREFIX: &str = "oidc:";
+/// Prefix for a `Service` workload identity (`service:<namespace>/<name>`, DESIGN.md §6.11).
+pub const SERVICE_PREFIX: &str = "service:";
+/// Prefix for a `Job` workload identity (`job:<namespace>/<name>`, DESIGN.md §6.11).
+pub const JOB_PREFIX: &str = "job:";
+/// Prefix for a `CronJob` workload identity (`cronjob:<namespace>/<name>`, DESIGN.md §6.11).
+pub const CRONJOB_PREFIX: &str = "cronjob:";
+
+/// Formats a Service's RBAC subject (`service:<namespace>/<service>`).
+pub fn service_user(namespace: &str, service: &str) -> String {
+    format!("{SERVICE_PREFIX}{namespace}/{service}")
+}
+
+/// Formats a Job's RBAC subject (`job:<namespace>/<job>`).
+pub fn job_user(namespace: &str, job: &str) -> String {
+    format!("{JOB_PREFIX}{namespace}/{job}")
+}
+
+/// Formats a CronJob's RBAC subject (`cronjob:<namespace>/<cronjob>`).
+pub fn cronjob_user(namespace: &str, cronjob: &str) -> String {
+    format!("{CRONJOB_PREFIX}{namespace}/{cronjob}")
+}
 /// Longest group, or OIDC user's name, after its prefix.
 const MAX_NAME: usize = 256;
 
@@ -87,13 +108,34 @@ fn check_text(path: &str, t: &str) -> Result<(), Invalid> {
     Ok(())
 }
 
-/// A user a binding may name: a certificate's DNS label, or `oidc:` and
-/// a provider's name for them.
+/// Validates `<namespace>/<name>` after a workload subject prefix.
+fn check_workload_ref(path: &str, prefix: &str, rest: &str) -> Result<(), Invalid> {
+    let Some((ns, name)) = rest.split_once('/') else {
+        return Err(Invalid::new(
+            path,
+            format!("must be `{prefix}<namespace>/<name>`"),
+        ));
+    };
+    crate::validate_name(ns)
+        .map_err(|e| Invalid::new(path, format!("invalid namespace {ns:?}: {e}")))?;
+    crate::validate_name(name)
+        .map_err(|e| Invalid::new(path, format!("invalid workload name {name:?}: {e}")))?;
+    Ok(())
+}
+
+/// A user a binding may name: a certificate's DNS label, `oidc:<provider-user>`,
+/// or a workload identity (`service:<ns>/<name>`, `job:<ns>/<name>`,
+/// `cronjob:<ns>/<name>`).
 pub fn check_user(path: &str, user: &str) -> Result<(), Invalid> {
-    match user.strip_prefix(OIDC_PREFIX) {
-        Some(rest) => check_text(path, rest),
-        None => crate::validate_name(user).map_err(|e| Invalid::new(path, e.to_string())),
+    if let Some(rest) = user.strip_prefix(OIDC_PREFIX) {
+        return check_text(path, rest);
     }
+    for prefix in [SERVICE_PREFIX, JOB_PREFIX, CRONJOB_PREFIX] {
+        if let Some(rest) = user.strip_prefix(prefix) {
+            return check_workload_ref(path, prefix, rest);
+        }
+    }
+    crate::validate_name(user).map_err(|e| Invalid::new(path, e.to_string()))
 }
 
 impl Spec for RoleBindingSpec {
@@ -165,6 +207,33 @@ mod tests {
             (serde_json::json!({"group": " ", "role": "view"}), "group"),
         ] {
             assert_eq!(spec(v.clone()).admit().unwrap_err().path, path, "{v}");
+        }
+    }
+
+    #[test]
+    fn bindings_accept_workload_identities_and_reject_malformed() {
+        let spec = |v| serde_json::from_value::<RoleBindingSpec>(v).unwrap();
+        for valid in [
+            service_user("shop", "api"),
+            job_user("ci", "migrate"),
+            cronjob_user("ops", "nightly-backup"),
+        ] {
+            let mut b = spec(serde_json::json!({"user": valid, "role": "view"}));
+            b.admit().unwrap();
+            assert!(b.binds(&valid, &[]));
+        }
+        for bad in [
+            "service:",
+            "service:shop",
+            "service:shop/",
+            "service:/api",
+            "service:shop/api/extra",
+            "service:Shop/api",
+            "job:ci/Bad!",
+            "cronjob:ops/",
+        ] {
+            let mut b = spec(serde_json::json!({"user": bad, "role": "edit"}));
+            assert_eq!(b.admit().unwrap_err().path, "user", "should reject {bad}");
         }
     }
 }

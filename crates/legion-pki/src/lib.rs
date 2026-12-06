@@ -22,6 +22,8 @@ use x509_parser::prelude::{FromDer, X509Certificate};
 
 /// The name every certificate is issued for and every client verifies.
 pub const SERVER_NAME: &str = "legion";
+/// Default SPIFFE trust domain for workload identities (`spiffe://<domain>/...`).
+pub const DEFAULT_TRUST_DOMAIN: &str = "legion.local";
 /// Lifetime of node and user certificates (DESIGN.md §9).
 pub const CERT_LIFETIME: Duration = Duration::from_secs(90 * 24 * 3600);
 const CA_LIFETIME: Duration = Duration::from_secs(10 * 365 * 24 * 3600);
@@ -47,6 +49,9 @@ pub enum Role {
     /// A person using the API with the rights their RoleBindings give, in
     /// the namespaces they name.
     User,
+    /// A running workload (Service, Job, or CronJob) authenticated by its
+    /// short-lived SPIFFE X.509 certificate (DESIGN.md §6.11).
+    Workload,
 }
 
 impl Role {
@@ -56,6 +61,7 @@ impl Role {
             Role::Worker => "worker",
             Role::Admin => "admin",
             Role::User => "user",
+            Role::Workload => "workload",
         }
     }
 
@@ -65,6 +71,7 @@ impl Role {
             "worker" => Some(Role::Worker),
             "admin" => Some(Role::Admin),
             "user" => Some(Role::User),
+            "workload" => Some(Role::Workload),
             _ => None,
         }
     }
@@ -210,6 +217,75 @@ impl Ca {
     pub fn sign(&self, csr_pem: &str, id: &Identity, lifetime: Duration) -> Result<String> {
         let csr = rcgen::CertificateSigningRequestParams::from_pem(csr_pem)?;
         let cert = leaf_params(id, lifetime)?.signed_by(&csr.public_key, &self.issuer)?;
+        Ok(lf(cert.pem()))
+    }
+
+    /// Signs a short-lived workload certificate for the public key of `csr_pem`
+    /// carrying a SPIFFE URI SAN and optional service DNS SANs (DESIGN.md §6.11).
+    ///
+    /// Only the public key is taken from the CSR; subject, SANs, and validity
+    /// are set authoritatively by the CA. Unlike node certificates, workload
+    /// certificates never carry [`SERVER_NAME`], so a workload cannot impersonate
+    /// a Legion manager.
+    pub fn sign_workload(
+        &self,
+        csr_pem: &str,
+        id: &Identity,
+        spiffe_uri: &str,
+        dns_names: &[String],
+        lifetime: Duration,
+    ) -> Result<String> {
+        if id.role != Role::Workload {
+            return Err(Error::Invalid(format!(
+                "workload certificate requires Role::Workload, got {}",
+                id.role
+            )));
+        }
+        if !spiffe_uri.starts_with("spiffe://") {
+            return Err(Error::Invalid(format!(
+                "workload URI SAN must start with spiffe://, got {spiffe_uri:?}"
+            )));
+        }
+        if lifetime > CA_LIFETIME {
+            return Err(Error::Invalid(format!(
+                "a certificate may live {} days at most",
+                CA_LIFETIME.as_secs() / 86_400
+            )));
+        }
+        let csr = rcgen::CertificateSigningRequestParams::from_pem(csr_pem)?;
+        let mut params = CertificateParams::default();
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, id.name.as_str());
+        dn.push(DnType::OrganizationName, id.role.as_str());
+        params.distinguished_name = dn;
+        let uri = spiffe_uri.to_owned().try_into()?;
+        params.subject_alt_names = vec![SanType::URI(uri)];
+        let mut seen_dns = std::collections::BTreeSet::new();
+        for name in dns_names {
+            let lower = name.trim().to_ascii_lowercase();
+            if lower.is_empty() || lower == SERVER_NAME || !seen_dns.insert(lower.clone()) {
+                continue;
+            }
+            if let Ok(san) = lower.try_into() {
+                params.subject_alt_names.push(SanType::DnsName(san));
+            }
+        }
+        params.key_usages = vec![
+            KeyUsagePurpose::DigitalSignature,
+            KeyUsagePurpose::KeyEncipherment,
+        ];
+        params.extended_key_usages = vec![
+            ExtendedKeyUsagePurpose::ServerAuth,
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+        params.use_authority_key_identifier_extension = true;
+        // Short-lived certificates use a proportional backdate so two-thirds
+        // renewal math (`needs_renewal`) stays accurate even for 1-minute TTLs.
+        let backdate = (lifetime / 10).min(Duration::from_secs(60));
+        let now = SystemTime::now();
+        params.not_before = (now - backdate).into();
+        params.not_after = (now + lifetime).into();
+        let cert = params.signed_by(&csr.public_key, &self.issuer)?;
         Ok(lf(cert.pem()))
     }
 }
@@ -377,6 +453,28 @@ pub fn validity(cert_pem: &str) -> Result<(SystemTime, Duration)> {
     };
     let (from, to) = (at(v.not_before), at(v.not_after));
     Ok((to, to.duration_since(from).unwrap_or_default()))
+}
+
+/// The URI Subject Alternative Names (e.g. `spiffe://...`) in a DER certificate.
+pub fn uri_sans_der(cert_der: &[u8]) -> Result<Vec<String>> {
+    let (_, cert) = X509Certificate::from_der(cert_der)
+        .map_err(|e| Error::Invalid(format!("unreadable certificate: {e}")))?;
+    let san = cert
+        .subject_alternative_name()
+        .map_err(|e| Error::Invalid(format!("unreadable subject alternative names: {e}")))?;
+    Ok(san
+        .into_iter()
+        .flat_map(|san| &san.value.general_names)
+        .filter_map(|n| match n {
+            x509_parser::extensions::GeneralName::URI(u) => Some((*u).to_owned()),
+            _ => None,
+        })
+        .collect())
+}
+
+/// The URI Subject Alternative Names of the first certificate in `pem`.
+pub fn uri_sans(cert_pem: &str) -> Result<Vec<String>> {
+    uri_sans_der(&first_cert_der(cert_pem)?)
 }
 
 /// The DNS names the first certificate in `pem` is for.
@@ -705,5 +803,52 @@ mod tests {
         assert!(names.contains(&"localhost".to_owned()));
         assert!(names.contains(&"registry.lab".to_owned()));
         assert_eq!(issuer(&issued.cert_pem, ca.cert_pem()), Some(ca.digest()));
+    }
+
+    #[test]
+    fn sign_workload_sets_spiffe_uri_dns_sans_and_ignores_csr_claims() {
+        let ca = Ca::generate().unwrap();
+        // Craft a CSR that tries to claim admin + SERVER_NAME; CA must ignore it.
+        let key = KeyPair::generate().unwrap();
+        let mut forged = CertificateParams::new(vec!["legion".to_owned(), "evil.local".to_owned()]).unwrap();
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "admin");
+        dn.push(DnType::OrganizationName, "admin");
+        forged.distinguished_name = dn;
+        let csr_pem = forged.serialize_request(&key).unwrap().pem().unwrap();
+
+        let id = Identity::new("service:shop/api", Role::Workload);
+        let spiffe = "spiffe://legion.local/ns/shop/svc/api";
+        let dns = vec![
+            "api".to_owned(),
+            "api.shop".to_owned(),
+            "api.shop.legion".to_owned(),
+            "legion".to_owned(), // must be stripped
+        ];
+        let ttl = Duration::from_secs(60);
+        let cert_pem = ca.sign_workload(&csr_pem, &id, spiffe, &dns, ttl).unwrap();
+
+        assert_eq!(identity_of_pem(&cert_pem).unwrap(), id);
+        assert_eq!(uri_sans(&cert_pem).unwrap(), vec![spiffe.to_owned()]);
+        let got_dns = dns_names(&cert_pem).unwrap();
+        assert_eq!(got_dns, vec!["api", "api.shop", "api.shop.legion"]);
+        assert!(!got_dns.contains(&SERVER_NAME.to_owned()));
+        assert!(!got_dns.contains(&"evil.local".to_owned()));
+        assert_eq!(issuer(&cert_pem, ca.cert_pem()), Some(ca.digest()));
+
+        // Short TTL renewal timing works accurately.
+        let now = SystemTime::now();
+        assert!(!needs_renewal(&cert_pem, now));
+        assert!(!needs_renewal(&cert_pem, now + Duration::from_secs(20)));
+        assert!(needs_renewal(&cert_pem, now + Duration::from_secs(45)));
+
+        // Bundle round-trip with workload cert works directly.
+        let bundle = Bundle {
+            cert_pem,
+            key_pem: lf(key.serialize_pem()),
+            ca_pem: ca.cert_pem().to_owned(),
+        };
+        let parsed = Bundle::parse(&bundle.to_pem()).unwrap();
+        assert_eq!(parsed.identity().unwrap(), id);
     }
 }

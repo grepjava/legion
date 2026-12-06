@@ -21,6 +21,7 @@ use legion_proto::tls::Credentials;
 use legion_proto::v1::dispatcher_client::DispatcherClient;
 use legion_proto::v1::{
     AssignmentsRequest, ClaimVolumeRequest, DataRequest, EndpointsRequest, HeartbeatRequest,
+    IssueWorkloadIdentityRequest,
     PeersRequest, PoliciesRequest, RegisterRequest, RenewRequest, ReportRequest, RoutesRequest,
     SessionFrame, SessionOffer, SessionsRequest,
 };
@@ -41,6 +42,18 @@ pub enum ControlError {
     Incompatible(String),
     #[error("{0}")]
     Other(String),
+}
+
+/// A short-lived workload identity certificate (and optional OIDC JWT)
+/// issued by a manager for a running task (DESIGN.md §6.11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuedWorkloadIdentity {
+    pub cert_pem: String,
+    pub ca_pem: String,
+    pub spiffe_id: String,
+    pub expires_ms: i64,
+    pub token: String,
+    pub issuer: String,
 }
 
 /// What the manager gives a node when it registers.
@@ -159,6 +172,32 @@ pub trait Control: Send + Sync + 'static {
     /// ([`counted_from`]); none from managers before it.
     fn standing(&self) -> impl Future<Output = Vec<Standing>> + Send {
         std::future::ready(Vec::new())
+    }
+
+    /// Requests a short-lived workload identity certificate (and optional OIDC
+    /// JWT) for a task assigned to this node (DESIGN.md §6.11).
+    fn issue_workload_identity(
+        &self,
+        _namespace: &str,
+        _task: &str,
+        _uid: &str,
+        _csr_pem: String,
+    ) -> impl Future<Output = Result<IssuedWorkloadIdentity, ControlError>> + Send {
+        std::future::ready(Err(ControlError::Incompatible(
+            "this manager does not issue workload identities".into(),
+        )))
+    }
+
+    /// The cluster's CA advice stream, so pods with workload identities rotate
+    /// promptly on cluster CA rotation.
+    fn cluster_ca_advice(&self) -> Option<watch::Receiver<Option<CaAdvice>>> {
+        None
+    }
+
+    /// A manager `host:port` reachable from pods on this node, injected as
+    /// `LEGION_SERVER` when workload identity is enabled.
+    fn api_server(&self) -> Option<String> {
+        None
     }
 }
 
@@ -1102,6 +1141,56 @@ impl Control for GrpcControl {
             .flatten()
             .collect()
     }
+
+    async fn issue_workload_identity(
+        &self,
+        namespace: &str,
+        task: &str,
+        uid: &str,
+        csr_pem: String,
+    ) -> Result<IssuedWorkloadIdentity, ControlError> {
+        let req = IssueWorkloadIdentityRequest {
+            node: self.node.clone(),
+            namespace: namespace.to_owned(),
+            task: task.to_owned(),
+            uid: uid.to_owned(),
+            csr_pem,
+        };
+        let resp = self
+            .call(|mut c| async move { c.issue_workload_identity(req).await })
+            .await?;
+        Ok(IssuedWorkloadIdentity {
+            cert_pem: resp.cert_pem,
+            ca_pem: resp.ca_pem,
+            spiffe_id: resp.spiffe_id,
+            expires_ms: resp.expires_ms,
+            token: resp.token,
+            issuer: resp.issuer,
+        })
+    }
+
+    fn cluster_ca_advice(&self) -> Option<watch::Receiver<Option<CaAdvice>>> {
+        Some(self.cluster_ca())
+    }
+
+    fn api_server(&self) -> Option<String> {
+        let managers = self.managers();
+        managers
+            .iter()
+            .find(|a| !is_loopback_addr(a))
+            .or_else(|| managers.first())
+            .cloned()
+    }
+}
+
+fn is_loopback_addr(addr: &str) -> bool {
+    if let Ok(sa) = addr.parse::<std::net::SocketAddr>() {
+        return sa.ip().is_loopback();
+    }
+    addr.strip_prefix("localhost:")
+        .or_else(|| addr.strip_prefix("127.0.0.1:"))
+        .or_else(|| addr.strip_prefix("[::1]:"))
+        .is_some()
 }
 
 /// How long a manager may take to say where it stands.

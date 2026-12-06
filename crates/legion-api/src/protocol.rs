@@ -19,8 +19,10 @@ use serde::{Deserialize, Serialize};
 /// rewrites (`stripPrefix`/`rewritePath`), `headers`, `cors`, or
 /// `rateLimit`, which an agent before would refuse. 7: workloads and builds
 /// may use the built-in cluster OCI registry (`local://<ns>/<name>:<tag>`),
-/// which an agent before would not know how to reach or trust.
-pub const SPEAKS: u32 = 7;
+/// which an agent before would not know how to reach or trust. 8: a pod may
+/// request a short-lived workload identity (`pod.identity`, DESIGN.md §6.11),
+/// which an agent before would not mount or rotate.
+pub const SPEAKS: u32 = 8;
 /// The oldest protocol this build works with.
 pub const OLDEST: u32 = 1;
 

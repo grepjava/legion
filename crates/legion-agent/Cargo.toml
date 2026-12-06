@@ -18,6 +18,7 @@ hyper-util = { workspace = true, features = ["client-legacy", "http1", "http2", 
 tokio-rustls.workspace = true
 legion-api.workspace = true
 legion-net.workspace = true
+legion-pki.workspace = true
 legion-proto.workspace = true
 legion-runtime.workspace = true
 legion-sys.workspace = true

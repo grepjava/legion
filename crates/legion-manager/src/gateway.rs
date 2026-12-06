@@ -214,6 +214,8 @@ fn router(gateway: Gateway) -> axum::Router {
         .route("/api/login", post(login))
         .route("/api/oidc/start", get(oidc_start))
         .route("/api/oidc/callback", get(oidc_callback))
+        .route("/.well-known/openid-configuration", get(workload_oidc_discovery))
+        .route("/.well-known/jwks.json", get(workload_oidc_jwks))
         .route("/api/logout", post(logout))
         .route("/api/me", get(me))
         .route("/api/status", get(status))
@@ -676,6 +678,28 @@ fn sso_failed(why: &str) -> Response {
 
 /// Single sign-on (CONSOLE.md phase 6): the browser sent to the provider,
 /// the flow's state, nonce and PKCE verifier kept in a cookie.
+async fn workload_oidc_discovery(State(g): State<Gateway>) -> Response {
+    let issuer = crate::workload_identity::issuer_url(&g.0.api);
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "public, max-age=300")],
+        Json(crate::workload_identity::discovery_json(&issuer)),
+    )
+        .into_response()
+}
+
+async fn workload_oidc_jwks(State(g): State<Gateway>) -> Response {
+    match crate::workload_identity::jwks_json(&g.0.api.store) {
+        Ok(jwks) => (
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, "public, max-age=300")],
+            Json(jwks),
+        )
+            .into_response(),
+        Err(status) => Refused::from(status).into_response(),
+    }
+}
+
 async fn oidc_start(State(g): State<Gateway>) -> Response {
     let r = match crate::console::oidc(&g.0.api.store) {
         Ok(Some(r)) => r,

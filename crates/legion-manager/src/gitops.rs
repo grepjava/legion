@@ -1429,6 +1429,7 @@ mod tests {
             handing_over: Default::default(),
             elections: crate::elections::Elections::new(raft, false),
             leaving: Default::default(),
+                    trust_domain: legion_pki::DEFAULT_TRUST_DOMAIN.to_owned(),
         };
         (api, dir, close_tx)
     }

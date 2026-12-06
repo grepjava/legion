@@ -50,6 +50,8 @@ pub(crate) struct Files {
     mounts: BTreeMap<String, Vec<Mount>>,
     /// Cloud-init `user-data` fetched from a `Secret` or `Config` for a VM pod.
     vm_user_data: Option<Vec<u8>>,
+    /// Initial workload identity state, if the pod enabled `spec.identity`.
+    identity: Option<crate::identity::State>,
 }
 
 impl Files {
@@ -66,6 +68,11 @@ impl Files {
     /// Cloud-init `user-data` bytes fetched from a `Secret` or `Config`, if any.
     pub fn vm_user_data(&self) -> Option<&[u8]> {
         self.vm_user_data.as_deref()
+    }
+
+    /// Takes the initial workload identity state prepared for this pod, if any.
+    pub fn take_identity(&mut self) -> Option<crate::identity::State> {
+        self.identity.take()
     }
 }
 
@@ -94,8 +101,10 @@ fn dir_name(kind: Kind) -> &'static str {
 }
 
 fn wants_files(pod: &PodSpec) -> bool {
-    pod.containers()
-        .any(|c| !c.secrets.is_empty() || !c.configs.is_empty())
+    pod.uses_workload_identity()
+        || pod
+            .containers()
+            .any(|c| !c.secrets.is_empty() || !c.configs.is_empty())
 }
 
 const RESOLV_CONF: &str = "/etc/resolv.conf";
@@ -234,14 +243,26 @@ pub(crate) async fn prepare<C: Control>(
             let source = dir.join("hosts");
             m.push(Mount::nullfs(&source.to_string_lossy(), HOSTS, true));
         }
+        if let Some(id_cfg) = pod.workload_identity() {
+            let source = crate::identity::identity_dir(root, &a.uid);
+            m.push(Mount::nullfs(
+                &source.to_string_lossy(),
+                &id_cfg.mount_path,
+                true,
+            ));
+        }
         files.mounts.insert(c.name.clone(), m);
     }
+    // Two concurrent generations of identity files (cert, key, ca, bundle,
+    // spiffe-id, token) during atomic swap need ~16 pages on tmpfs.
+    let identity_pages = pod.uses_workload_identity().then_some((16 * PAGE) as usize);
     let size = tmpfs_size(
         values
             .values()
             .map(Vec::len)
             .chain(resolv_conf.as_ref().map(String::len))
-            .chain(resolv_conf.as_ref().map(|_| 4096)),
+            .chain(resolv_conf.as_ref().map(|_| 4096))
+            .chain(identity_pages),
     );
     let hosts = resolv_conf
         .as_ref()
@@ -270,6 +291,27 @@ pub(crate) async fn prepare<C: Control>(
         Ok(())
     };
     crate::task::blocking(sys, write).await?;
+    if let Some(id_cfg) = pod.workload_identity() {
+        let state = crate::identity::issue_and_write(control, sys, root, a, 1).await?;
+        let mount_path = id_cfg.mount_path.trim_end_matches('/');
+        let bundle_path = format!("{mount_path}/bundle.pem");
+        let server = control.api_server();
+        for c in pod.containers() {
+            let entry = files.env.entry(c.name.clone()).or_default();
+            let mut set_default = |name: &str, val: String| {
+                if !c.env.iter().any(|e| e.name == name) && !entry.contains_key(name) {
+                    entry.insert(name.to_owned(), val);
+                }
+            };
+            set_default("LEGION_IDENTITY_DIR", mount_path.to_owned());
+            set_default("LEGION_IDENTITY", bundle_path.clone());
+            set_default("LEGION_SPIFFE_ID", state.spiffe_id.clone());
+            if let Some(ref srv) = server {
+                set_default("LEGION_SERVER", srv.clone());
+            }
+        }
+        files.identity = Some(state);
+    }
     Ok(files)
 }
 

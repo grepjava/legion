@@ -121,6 +121,28 @@
     const o = object as LObject | null;
     return (o?.spec?.pod?.containers ?? []).some((c: { vm?: unknown }) => c.vm);
   });
+  const workloadIdentity = $derived.by(() => {
+    const o = object as LObject | null;
+    const pod = o?.spec?.pod ?? o?.spec?.template?.pod;
+    const id = pod?.identity as
+      | { enabled?: boolean; mountPath?: string; ttl?: string; token?: boolean; audiences?: string[] }
+      | undefined;
+    if (!id?.enabled) return null;
+    const principal =
+      kind === 'Service'
+        ? `service:${namespace}/${name}`
+        : kind === 'Job'
+          ? `job:${namespace}/${name}`
+          : kind === 'CronJob'
+            ? `cronjob:${namespace}/${name}`
+            : null;
+    return {
+      mountPath: id.mountPath || '/var/run/legion/identity',
+      ttl: id.ttl || '24h',
+      token: !!id.token,
+      principal
+    };
+  });
   const tabs = $derived([
     { id: 'details', label: t('Details') },
     ...(kind === 'Service' ? [{ id: 'rollout', label: t('Rollout') }] : []),
@@ -374,6 +396,19 @@
             {/if}
           </dd>
         {/if}
+      {/if}
+      {#if workloadIdentity}
+        <dt>{t('Workload identity')}</dt>
+        <dd>
+          <code>{workloadIdentity.mountPath}</code>
+          · {t('TTL {ttl}', { ttl: workloadIdentity.ttl })}
+          {#if workloadIdentity.token}
+            · <span class="tag">{t('OIDC JWT')}</span>
+          {/if}
+          {#if workloadIdentity.principal}
+            <br /><small class="muted">{t('RoleBinding user:')} <code>{workloadIdentity.principal}</code></small>
+          {/if}
+        </dd>
       {/if}
       <dt>{t('Version')}</dt>
       <dd>{t('{version} (generation {generation})', { version: object.metadata.version, generation: object.metadata.generation })}</dd>

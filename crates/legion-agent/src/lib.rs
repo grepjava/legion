@@ -33,6 +33,7 @@ pub mod exports;
 pub mod fake;
 mod files;
 pub mod host;
+mod identity;
 mod image_ops;
 pub mod ingress;
 mod ingress_controls;
@@ -54,6 +55,7 @@ mod volumes;
 
 pub use control::{
     Assignment, Assignments, CaAdvice, Control, ControlError, EndpointPort, Endpoints, GrpcControl,
+    IssuedWorkloadIdentity,
     Offer, Peer, Peers, Registration, ServiceEndpoints, VolumeClaim,
 };
 pub use runtime::Runtime;

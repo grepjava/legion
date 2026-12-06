@@ -140,6 +140,8 @@ test legion stateful a_replicated_volume_fails_over_on_its_own_when_its_node_is_
 test legion replication a_replicated_database_fails_over_and_its_old_primary_rejoins host cluster 3600 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY env:LEGION_PG_IMAGE env:LEGION_PG_PLUGIN env:LEGION_BROWSER env:LEGION_BROWSER_FILES
 # Built-in cluster OCI registry (DESIGN.md 6.10, TODO.MD item 13): Build -> local:// -> multi-node pull -> rollout -> GC.
 test legion registry cluster_registry_builds_pulls_rolls_out_and_gcs_without_secrets host cluster 2400 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY
+# Workload identities (DESIGN.md 6.11, TODO.MD item 14): tmpfs mount, cross-node mTLS, RBAC + live revocation, OIDC JWKS, zero-restart rotation.
+test legion workload_identity workload_identities_mount_mtls_rbac_oidc_and_auto_rotate_without_restart host cluster 2400 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY
 # Scheduled snapshots and backups (TODO.MD item 1): n3 the SSH backup host.
 test legion backups volumes_keep_scheduled_snapshots_and_backups_that_restore host cluster 2400 env:LEGION_CLUSTER_LAB env:LEGION_CLUSTER_HOST env:LEGION_CLUSTER_VMS env:LEGION_CLUSTER_KEY
 # pf set up by legion doctor --fix pf (TODO.MD item 3), on n2's pf.conf, put back after.

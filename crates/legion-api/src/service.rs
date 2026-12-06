@@ -354,6 +354,69 @@ pub struct PodSpec {
     /// update, under the service's update config, and rolled back alike.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restarted_at: Option<String>,
+    /// Short-lived SPIFFE X.509 certificate and optional OIDC JWT token mounted
+    /// into the pod's private tmpfs and auto-rotated by the agent (DESIGN.md §6.11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<WorkloadIdentity>,
+}
+
+/// Default mount directory for workload identity files inside containers.
+pub const DEFAULT_IDENTITY_MOUNT_PATH: &str = "/var/run/legion/identity";
+/// Default workload certificate and token lifetime (24 hours).
+pub const DEFAULT_IDENTITY_TTL_SECS: u64 = 24 * 3600;
+/// Minimum allowed workload certificate lifetime (1 minute).
+pub const MIN_IDENTITY_TTL_SECS: u64 = 60;
+/// Maximum allowed workload certificate lifetime (7 days).
+pub const MAX_IDENTITY_TTL_SECS: u64 = 7 * 24 * 3600;
+
+/// Opt-in workload identity configuration on a pod (DESIGN.md §6.11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkloadIdentity {
+    /// Whether workload identity is enabled for this pod (default `true` when
+    /// the `identity:` block is present).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Directory inside each container where the identity files are nullfs-mounted
+    /// read-only. Defaults to `/var/run/legion/identity`.
+    #[serde(default = "default_identity_mount_path")]
+    pub mount_path: String,
+    /// Lifetime of each issued X.509 certificate (and JWT token, if enabled).
+    /// Defaults to `24h`; allowed range is `1m` to `168h` (7d).
+    #[serde(default = "default_identity_ttl")]
+    pub ttl: Duration,
+    /// Also issue an ES256-signed OIDC JWT at `<mountPath>/token`.
+    /// Implied automatically when `audiences` is non-empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub token: bool,
+    /// Optional JWT `aud` claim values (default `["legion"]` when `token: true`
+    /// and `audiences` is empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audiences: Vec<String>,
+}
+
+impl Default for WorkloadIdentity {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mount_path: default_identity_mount_path(),
+            ttl: default_identity_ttl(),
+            token: false,
+            audiences: Vec::new(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_identity_mount_path() -> String {
+    DEFAULT_IDENTITY_MOUNT_PATH.to_owned()
+}
+
+fn default_identity_ttl() -> Duration {
+    Duration::from_secs(DEFAULT_IDENTITY_TTL_SECS)
 }
 
 /// What a pod does when its node is cut off from the managers, who then
@@ -411,6 +474,16 @@ impl PodSpec {
             .filter_map(|c| crate::registry::parse_local_ref(&c.image).ok())
             .map(|r| r.namespace.to_owned())
             .collect()
+    }
+
+    /// Whether this pod requests an auto-rotated workload identity (protocol 8).
+    pub fn uses_workload_identity(&self) -> bool {
+        self.identity.as_ref().is_some_and(|id| id.enabled)
+    }
+
+    /// Returns the enabled [`WorkloadIdentity`] configuration, if any.
+    pub fn workload_identity(&self) -> Option<&WorkloadIdentity> {
+        self.identity.as_ref().filter(|id| id.enabled)
     }
 
     /// Whether this pod uses persistent VM block volumes or cloud-init data
@@ -706,6 +779,94 @@ impl PodSpec {
                 probe.check_ports(&field(&p, name), self)?;
             }
         }
+        self.admit_identity(path)?;
+        Ok(())
+    }
+
+    fn admit_identity(&mut self, path: &str) -> Result<(), Invalid> {
+        let Some(mut id) = self.identity.clone() else {
+            return Ok(());
+        };
+        let ip = field(path, "identity");
+        // Normalize trailing slashes on mountPath (except "/").
+        while id.mount_path.len() > 1 && id.mount_path.ends_with('/') {
+            id.mount_path.pop();
+        }
+        check_absolute(&field(&ip, "mountPath"), &id.mount_path)?;
+        if id.mount_path == "/" {
+            return Err(Invalid::new(
+                field(&ip, "mountPath"),
+                "must not be the root directory `/`",
+            ));
+        }
+        let ttl_secs = id.ttl.as_std().as_secs();
+        if !(MIN_IDENTITY_TTL_SECS..=MAX_IDENTITY_TTL_SECS).contains(&ttl_secs) {
+            return Err(Invalid::new(
+                field(&ip, "ttl"),
+                "must be between 1m and 168h (7d)",
+            ));
+        }
+        if id.audiences.len() > 16 {
+            return Err(Invalid::new(
+                field(&ip, "audiences"),
+                "at most 16 audiences may be configured",
+            ));
+        }
+        for (i, aud) in id.audiences.iter().enumerate() {
+            if aud.is_empty()
+                || aud.len() > 256
+                || !aud.bytes().all(|b| (0x21..=0x7e).contains(&b))
+            {
+                return Err(Invalid::new(
+                    index(&ip, "audiences", i),
+                    "must be 1 to 256 printable ASCII characters without whitespace",
+                ));
+            }
+        }
+        if !id.audiences.is_empty() {
+            id.token = true;
+        }
+        if id.enabled {
+            if self.vm().is_some() {
+                return Err(Invalid::new(
+                    &ip,
+                    "VM pods do not support nullfs workload identity mounts",
+                ));
+            }
+            if id.mount_path == "/etc/resolv.conf" || id.mount_path == "/etc/hosts" {
+                return Err(Invalid::new(
+                    field(&ip, "mountPath"),
+                    format!("{:?} is reserved for pod networking", id.mount_path),
+                ));
+            }
+            for c in self.containers() {
+                for m in &c.volume_mounts {
+                    if m.path.trim_end_matches('/') == id.mount_path {
+                        return Err(Invalid::new(
+                            field(&ip, "mountPath"),
+                            format!(
+                                "{:?} collides with volumeMount {:?} in container {:?}",
+                                id.mount_path, m.name, c.name
+                            ),
+                        ));
+                    }
+                }
+                for f in c.secrets.iter().chain(&c.configs) {
+                    if let Some(t) = &f.target
+                        && t.trim_end_matches('/') == id.mount_path
+                    {
+                        return Err(Invalid::new(
+                            field(&ip, "mountPath"),
+                            format!(
+                                "{:?} collides with file mount {:?} in container {:?}",
+                                id.mount_path, f.name, c.name
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        self.identity = Some(id);
         Ok(())
     }
 
@@ -2214,5 +2375,80 @@ impl UpdateState {
 
     pub fn paused(self) -> bool {
         matches!(self, UpdateState::Paused | UpdateState::RollbackPaused)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workload_identity_defaults_and_validation() {
+        let mut svc: ServiceSpec = serde_json::from_value(serde_json::json!({
+            "pod": {
+                "containers": [{ "name": "app", "image": "app:1" }],
+                "identity": {}
+            }
+        }))
+        .unwrap();
+        svc.admit().unwrap();
+        let id = svc.pod.workload_identity().unwrap();
+        assert!(id.enabled);
+        assert_eq!(id.mount_path, DEFAULT_IDENTITY_MOUNT_PATH);
+        assert_eq!(id.ttl, Duration::from_secs(DEFAULT_IDENTITY_TTL_SECS));
+        assert!(!id.token);
+        assert!(id.audiences.is_empty());
+
+        // Setting audiences implies token: true and strips trailing slash on mountPath.
+        let mut with_aud: ServiceSpec = serde_json::from_value(serde_json::json!({
+            "pod": {
+                "containers": [{ "name": "app", "image": "app:1" }],
+                "identity": {
+                    "mountPath": "/run/id/",
+                    "ttl": "2m",
+                    "audiences": ["sts.amazonaws.com"]
+                }
+            }
+        }))
+        .unwrap();
+        with_aud.admit().unwrap();
+        let id = with_aud.pod.workload_identity().unwrap();
+        assert_eq!(id.mount_path, "/run/id");
+        assert!(id.token);
+
+        // TTL out of range is rejected.
+        let mut short: ServiceSpec = serde_json::from_value(serde_json::json!({
+            "pod": {
+                "containers": [{ "name": "app", "image": "app:1" }],
+                "identity": { "ttl": "30s" }
+            }
+        }))
+        .unwrap();
+        assert_eq!(short.admit().unwrap_err().path, "pod.identity.ttl");
+
+        // Disabled identity does not require protocol 8.
+        let mut off: ServiceSpec = serde_json::from_value(serde_json::json!({
+            "pod": {
+                "containers": [{ "name": "app", "image": "app:1" }],
+                "identity": { "enabled": false }
+            }
+        }))
+        .unwrap();
+        off.admit().unwrap();
+        assert!(!off.pod.uses_workload_identity());
+
+        // Mount path collision with secret target is rejected.
+        let mut clash: ServiceSpec = serde_json::from_value(serde_json::json!({
+            "pod": {
+                "containers": [{
+                    "name": "app",
+                    "image": "app:1",
+                    "secrets": [{ "name": "s", "target": "/var/run/legion/identity" }]
+                }],
+                "identity": { "enabled": true }
+            }
+        }))
+        .unwrap();
+        assert_eq!(clash.admit().unwrap_err().path, "pod.identity.mountPath");
     }
 }

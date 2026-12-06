@@ -66,6 +66,7 @@ mod tls;
 mod upgrade;
 mod usage;
 pub mod vip;
+mod workload_identity;
 mod volumes;
 
 use std::future::Future;
@@ -84,6 +85,7 @@ pub use join::{Joined, SYSTEM_NAMESPACE, join, join_as};
 pub use legion_proto::tls::Credentials;
 pub use raft_net::{GrpcNetwork, MAX_MESSAGE};
 pub use tls::{Tls, client_config};
+pub use workload_identity::normalize_trust_domain;
 
 use legion_pki::Role;
 
@@ -135,6 +137,9 @@ pub struct ManagerConfig {
     /// quorum may count it, but never stands for leader, so the work a
     /// leader does stays with the full managers.
     pub witness: bool,
+    /// SPIFFE trust domain for workload identities (`spiffe://<domain>/...`,
+    /// DESIGN.md §6.11). Defaults to `legion.local`.
+    pub trust_domain: String,
 }
 
 impl ManagerConfig {
@@ -160,6 +165,7 @@ impl ManagerConfig {
             console: None,
             registry: None,
             witness: false,
+            trust_domain: legion_pki::DEFAULT_TRUST_DOMAIN.to_owned(),
         }
     }
 }
@@ -252,6 +258,7 @@ pub struct Manager {
     usage: std::sync::Arc<usage::Usage>,
     console: Option<gateway::Console>,
     registry: Option<registry::Registry>,
+    trust_domain: String,
     /// Where it keeps what tasks and nodes used (`history::FILE`).
     data_dir: PathBuf,
 }
@@ -322,6 +329,8 @@ impl Manager {
             witness: config.witness,
             console: config.console,
             registry: config.registry,
+            trust_domain: workload_identity::normalize_trust_domain(&config.trust_domain)
+                .unwrap_or_else(|_| legion_pki::DEFAULT_TRUST_DOMAIN.to_owned()),
             protocol: config.protocol,
             speaking,
             heard,
@@ -555,6 +564,7 @@ impl Manager {
             insecure_registries: self.insecure_registries.clone().into(),
             registry: registry_state,
             witness: self.witness,
+            trust_domain: self.trust_domain.clone(),
             handing_over: Default::default(),
             elections: elections::Elections::new(self.store.raft.clone(), self.witness),
             leaving: Default::default(),
@@ -690,7 +700,7 @@ impl Manager {
         let on = self.credentials.is_some();
         // Managers forward writes to the leader as themselves. Users get
         // what their RoleBindings give (authz.rs).
-        const API: &[Role] = &[Role::Admin, Role::Manager, Role::User];
+        const API: &[Role] = &[Role::Admin, Role::Manager, Role::User, Role::Workload];
         const RAFT: &[Role] = &[Role::Manager];
         const DISPATCHER: &[Role] = &[Role::Worker, Role::Manager];
         let router = server

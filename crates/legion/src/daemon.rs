@@ -29,6 +29,8 @@ pub struct Options {
     pub metrics_listen: Option<SocketAddr>,
     pub console: Option<legion_manager::Console>,
     pub registry: Option<legion_manager::Registry>,
+    /// SPIFFE trust domain for workload identities (DESIGN.md §6.11).
+    pub trust_domain: String,
     /// Managers: the floating address.
     pub vip: Option<legion_manager::vip::VipConfig>,
     /// Where the ingress proxy listens, if anywhere: HTTP and HTTPS.
@@ -117,6 +119,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
         audit: opts.audit,
         console: opts.console.clone(),
         registry: opts.registry.clone(),
+        trust_domain: opts.trust_domain.clone(),
         witness,
         ..legion_manager::ManagerConfig::new(&opts.data_dir, &advertise)
     })

@@ -74,7 +74,7 @@ impl Caller {
                 role: Role::Admin, ..
             }) => Ok(Caller::All),
             Some(Identity {
-                role: Role::User,
+                role: Role::User | Role::Workload,
                 name,
             }) => Ok(Caller::User(name)),
             Some(id) => Err(Status::permission_denied(format!(

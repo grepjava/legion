@@ -1676,6 +1676,7 @@ dependencies = [
  "legion-api",
  "legion-manager",
  "legion-net",
+ "legion-pki",
  "legion-proto",
  "legion-runtime",
  "legion-store",

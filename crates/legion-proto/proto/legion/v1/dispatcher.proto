@@ -50,6 +50,10 @@ service Dispatcher {
   // A new certificate for the calling worker, as its current one names
   // it, for the key `csr_pem` was made with. Managers issue their own.
   rpc Renew(RenewRequest) returns (RenewResponse);
+  // Issues or rotates a short-lived workload X.509 certificate (and optional
+  // ES256 OIDC JWT) for an active task assigned to the calling worker node
+  // (DESIGN.md §6.11).
+  rpc IssueWorkloadIdentity(IssueWorkloadIdentityRequest) returns (IssueWorkloadIdentityResponse);
   // The calling worker, asked to become a manager (its heartbeats say so),
   // certified as one and added to Raft as a learner, as a manager joining
   // is.
@@ -305,4 +309,26 @@ message HeartbeatResponse {
   uint32 down_after_heartbeats = 7;
   // Canonical `host:port` of the cluster's built-in OCI registry; empty when disabled.
   string registry_address = 8;
+}
+
+message IssueWorkloadIdentityRequest {
+  string node = 1;
+  string namespace = 2;
+  string task = 3;
+  string uid = 4;
+  // PKCS#10 CSR in PEM; private key stays on the worker node's tmpfs.
+  string csr_pem = 5;
+}
+
+message IssueWorkloadIdentityResponse {
+  string cert_pem = 1;
+  // Full cluster CA trust bundle in PEM (issuing CA first).
+  string ca_pem = 2;
+  string spiffe_id = 3;
+  // Certificate expiration timestamp, milliseconds since Unix epoch.
+  int64 expires_ms = 4;
+  // Optional ES256-signed OIDC JWT; empty unless requested by pod.identity.
+  string token = 5;
+  // Digest of the CA that signed `cert_pem` (matches HeartbeatResponse.issuer).
+  string issuer = 6;
 }

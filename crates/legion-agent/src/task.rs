@@ -227,6 +227,14 @@ struct Worker<R, C> {
     paused: bool,
     /// A member of a replicated database: what it last applied.
     member: member::State,
+    /// Current workload identity state (DESIGN.md §6.11), when enabled.
+    identity: Option<crate::identity::State>,
+    /// Next scheduled workload identity rotation or retry.
+    identity_due: Option<Instant>,
+    /// Backoff for failed workload identity rotations.
+    identity_backoff: Duration,
+    /// Cluster CA advice stream to trigger immediate rotation on CA rollover.
+    ca_rx: Option<tokio::sync::watch::Receiver<Option<crate::control::CaAdvice>>>,
 }
 
 /// How a worker ended: the state it last reported, and that status if the
@@ -245,6 +253,7 @@ pub(crate) async fn run<R: Runtime, C: Control>(
     let status = a.status.clone();
     let paused = a.spec.paused;
     let (probe_tx, probe_rx) = mpsc::unbounded_channel();
+    let ca_rx = ctx.control.cluster_ca_advice();
     let mut w = Worker {
         ctx,
         a,
@@ -259,6 +268,10 @@ pub(crate) async fn run<R: Runtime, C: Control>(
         tap: None,
         paused,
         member: Default::default(),
+        identity: None,
+        identity_due: None,
+        identity_backoff: crate::identity::INITIAL_BACKOFF,
+        ca_rx,
     };
     let span = tracing::info_span!("task", task = %w.a.key, uid = %w.a.uid);
     w.main().instrument(span).await;
@@ -564,6 +577,7 @@ impl<R: Runtime, C: Control> Worker<R, C> {
                 match self.attach(&infra.id, true).await {
                     Ok(()) => {
                         tracing::info!("adopted running pod");
+                        self.adopt_identity().await;
                         return Ok(Some(Pod {
                             infra: infra.id.clone(),
                             members,
@@ -701,7 +715,7 @@ impl<R: Runtime, C: Control> Worker<R, C> {
             .net
             .get()
             .map(|n| legion_net::dns::pod_resolv_conf(&self.a.key.namespace, n.gateway()));
-        let files = files::prepare(
+        let mut files = files::prepare(
             self.ctx.control.as_ref(),
             &self.ctx.sys,
             &self.ctx.files_dir,
@@ -710,6 +724,9 @@ impl<R: Runtime, C: Control> Worker<R, C> {
         )
         .await
         .map_err(Abort::Failed)?;
+        if let Some(state) = files.take_identity() {
+            self.set_identity(state);
+        }
         // After the files: their tmpfs would hide mount points made before.
         let sources = volumes::prepare(
             self.ctx.control.as_ref(),
@@ -1305,6 +1322,8 @@ impl<R: Runtime, C: Control> Worker<R, C> {
             } else {
                 self.member.due
             };
+            let identity_due = self.identity_due;
+            let uses_identity = self.pod().uses_workload_identity();
             tokio::select! {
                 msg = self.rx.recv() => match msg {
                     // The agent is shutting down; the pod keeps running.
@@ -1394,6 +1413,22 @@ impl<R: Runtime, C: Control> Worker<R, C> {
                         }
                     }
                 }
+                _ = sleep_until(identity_due) => {
+                    self.rotate_identity().await;
+                }
+                Some(new_issuer) = ca_changed(&mut self.ca_rx), if uses_identity => {
+                    if self
+                        .identity
+                        .as_ref()
+                        .is_some_and(|s| !s.issuer.is_empty() && s.issuer != new_issuer)
+                    {
+                        tracing::info!(
+                            new_issuer = %new_issuer,
+                            "cluster CA rotated; refreshing workload identity"
+                        );
+                        self.rotate_identity().await;
+                    }
+                }
             }
         }
     }
@@ -1404,6 +1439,75 @@ impl<R: Runtime, C: Control> Worker<R, C> {
     /// over, as for a container just started. If a container cannot be
     /// paused, those already are are let go again, and the task runs on,
     /// saying why; a resync tries again, as it does a resume that failed.
+    fn set_identity(&mut self, state: crate::identity::State) {
+        let delay = crate::identity::next_rotation_delay(state.expires_ms, state.ttl);
+        self.identity_due = Some(Instant::now() + delay);
+        self.identity_backoff = crate::identity::INITIAL_BACKOFF;
+        self.identity = Some(state);
+    }
+
+    async fn adopt_identity(&mut self) {
+        let Some(id_cfg) = self.pod().workload_identity() else {
+            return;
+        };
+        let ttl = id_cfg.ttl.as_std();
+        let (root, uid) = (self.ctx.files_dir.clone(), self.a.uid.clone());
+        let existing = tokio::task::spawn_blocking(move || {
+            crate::identity::inspect_existing(&root, &uid, ttl)
+        })
+        .await
+        .ok()
+        .flatten();
+        match existing {
+            Some(state) => {
+                let stale_ca = self.ca_rx.as_ref().is_some_and(|rx| {
+                    rx.borrow()
+                        .as_ref()
+                        .is_some_and(|a| !state.issuer.is_empty() && a.issuer != state.issuer)
+                });
+                self.set_identity(state);
+                if stale_ca {
+                    self.identity_due = Some(Instant::now());
+                }
+            }
+            None => {
+                self.identity_due = Some(Instant::now());
+            }
+        }
+    }
+
+    async fn rotate_identity(&mut self) {
+        if !self.pod().uses_workload_identity() {
+            self.identity_due = None;
+            return;
+        }
+        let next_gen = self.identity.as_ref().map_or(1, |s| s.generation.saturating_add(1));
+        match crate::identity::issue_and_write(
+            self.ctx.control.as_ref(),
+            &self.ctx.sys,
+            &self.ctx.files_dir,
+            &self.a,
+            next_gen,
+        )
+        .await
+        {
+            Ok(state) => {
+                tracing::info!(
+                    spiffe_id = %state.spiffe_id,
+                    generation = state.generation,
+                    "rotated workload identity"
+                );
+                self.set_identity(state);
+            }
+            Err(why) => {
+                let wait = self.identity_backoff;
+                self.identity_backoff = (wait * 2).min(crate::identity::MAX_BACKOFF);
+                self.identity_due = Some(Instant::now() + wait);
+                tracing::warn!(retry_in = ?wait, "rotating workload identity: {why}");
+            }
+        }
+    }
+
     async fn apply_pause(&mut self, pod: &mut Pod) {
         let want = self.paused;
         if self.status.paused == want {
@@ -1656,6 +1760,18 @@ fn finished(pod: &Pod) -> Option<(TaskState, String, Option<i32>)> {
         )),
         Some(d) => Some((TaskState::Failed, d.what.clone(), Some(d.code))),
     }
+}
+
+async fn ca_changed(
+    rx: &mut Option<tokio::sync::watch::Receiver<Option<crate::control::CaAdvice>>>,
+) -> Option<String> {
+    let Some(rx) = rx else {
+        return std::future::pending().await;
+    };
+    if rx.changed().await.is_err() {
+        return std::future::pending().await;
+    }
+    rx.borrow().as_ref().map(|a| a.issuer.clone())
 }
 
 async fn sleep_until(t: Option<Instant>) {
