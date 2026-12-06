@@ -23,7 +23,14 @@ pub struct Assignment {
     pub uid: String,
     pub spec: TaskSpec,
     pub status: TaskStatus,
+    /// Merged labels from the owning Service/Job and the Task itself, used by
+    /// protocol-10 agents to match `LogSink.spec.selector` (DESIGN.md §6.15).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
 }
+
+/// Every resolved `LogSink` active for a node (DESIGN.md §6.15).
+pub type LogSinks = Vec<crate::logsink::ResolvedLogSink>;
 
 /// Every task assigned to a node, by uid.
 pub type Assignments = BTreeMap<String, Assignment>;

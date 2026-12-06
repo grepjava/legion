@@ -1502,6 +1502,29 @@ impl Objects for ApiService {
                         )?;
                     }
                 }
+                if kind == Kind::LogSink {
+                    let spec: serde_json::Value =
+                        serde_json::from_slice(&o.spec_json).unwrap_or_default();
+                    if spec
+                        .get("allNamespaces")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
+                        caller.require_all("ship logs from all namespaces")?;
+                    }
+                    if spec
+                        .get("s3")
+                        .and_then(|s| s.get("target"))
+                        .is_some_and(|v| !v.is_null())
+                    {
+                        caller.check(
+                            &self.store,
+                            Verb::Read,
+                            Kind::BackupTarget,
+                            legion_api::CLUSTER_SCOPE,
+                        )?;
+                    }
+                }
             }
             Ok(Response::new(self.apply_local(req.into_inner()).await?))
         }

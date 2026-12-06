@@ -124,7 +124,8 @@ const KINDS = [
   'Build',
   'AlertReceiver',
   'BackupTarget',
-  'GitRepo'
+  'GitRepo',
+  'LogSink'
 ];
 const byId = new Map(topics.map((t) => [t.id, t]));
 const generic = (t: Topic | null) => !t || t.pages.every((p) => p.startsWith('/k/*'));

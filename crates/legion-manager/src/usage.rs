@@ -11,6 +11,7 @@ use std::time::Duration;
 use legion_api::dispatch::{
     LATENCY_BUCKET_COUNT, NodeTelemetry, ServiceIngressMetrics, TaskUsage, p95_from_buckets,
 };
+use legion_api::logsink::{LogSinkReport, NodeLogSinkStatus};
 use legion_api::replication::MemberReport;
 use tokio::time::Instant;
 
@@ -56,6 +57,9 @@ pub struct Usage {
     /// Bumped whenever a scale-to-zero wake or active ingress report arrives so
     /// the controller loop runs promptly instead of waiting for its 5s period.
     wake_seq: tokio::sync::watch::Sender<u64>,
+    /// By node name: latest per-LogSink delivery stats reported by protocol-10
+    /// agents and when reported (DESIGN.md §6.15).
+    logsinks: Mutex<HashMap<String, (Instant, Vec<LogSinkReport>)>>,
 }
 
 /// Cluster-wide HTTP ingress metrics aggregated across all reporting nodes for
@@ -227,6 +231,42 @@ impl Usage {
         wakes.insert((namespace.to_owned(), service.to_owned()), now);
         drop(wakes);
         self.signal_wake();
+    }
+
+    /// Records per-LogSink delivery stats reported by `node` (DESIGN.md §6.15).
+    pub fn record_logsinks(&self, node: &str, reported: Vec<LogSinkReport>) {
+        let now = Instant::now();
+        let sanitized: Vec<LogSinkReport> = reported
+            .into_iter()
+            .take(MAX_REPORTED)
+            .filter(|r| !r.namespace.is_empty() && !r.name.is_empty())
+            .collect();
+        let mut map = self.logsinks.lock().unwrap();
+        map.retain(|_, (at, _)| now.duration_since(*at) < FRESH);
+        if sanitized.is_empty() {
+            map.remove(node);
+        } else {
+            map.insert(node.to_owned(), (now, sanitized));
+        }
+    }
+
+    /// Fresh per-LogSink delivery stats by `(namespace, sink, node)`.
+    pub fn logsinks(&self) -> BTreeMap<(String, String, String), NodeLogSinkStatus> {
+        let now = Instant::now();
+        let guard = self.logsinks.lock().unwrap();
+        let mut out = BTreeMap::new();
+        for (node, (at, list)) in guard.iter() {
+            if now.duration_since(*at) >= FRESH {
+                continue;
+            }
+            for r in list {
+                out.insert(
+                    (r.namespace.clone(), r.name.clone(), node.clone()),
+                    r.status.clone(),
+                );
+            }
+        }
+        out
     }
 
     /// Recent wake-up timestamps by `(namespace, service)`.

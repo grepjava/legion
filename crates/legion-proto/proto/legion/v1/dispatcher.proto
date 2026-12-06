@@ -66,6 +66,9 @@ service Dispatcher {
   // Asks the leader to wake a scale-to-zero Service (`autoscale.min == 0`)
   // immediately when an ingress proxy receives traffic for it (DESIGN.md §6.13).
   rpc WakeService(WakeServiceRequest) returns (WakeServiceResponse);
+  // Resolved LogSink configurations active for the calling node (DESIGN.md
+  // §6.15, protocol 10): the complete set first, and again after every change.
+  rpc LogSinks(LogSinksRequest) returns (stream LogSinksUpdate);
 }
 
 message StandingRequest {}
@@ -169,6 +172,15 @@ message RoutesUpdate {
   bytes routes_json = 1;
 }
 
+message LogSinksRequest {
+  string node = 1;
+}
+
+message LogSinksUpdate {
+  // A JSON array of legion_api::logsink::ResolvedLogSink.
+  bytes sinks_json = 1;
+}
+
 message PoliciesUpdate {
   // A JSON object: isolation by namespace, and the policies.
   bytes policies_json = 1;
@@ -244,6 +256,9 @@ message HeartbeatRequest {
   // Per-Service HTTP ingress metrics from this node's Route proxy: a JSON
   // array of legion_api::dispatch::ServiceIngressMetrics (DESIGN.md §6.13).
   optional bytes ingress_json = 8;
+  // Per-LogSink delivery stats from this node: a JSON array of
+  // legion_api::logsink::LogSinkReport (DESIGN.md §6.15, protocol 10).
+  optional bytes logsinks_json = 9;
 }
 
 message NodeTelemetry {

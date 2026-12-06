@@ -2637,6 +2637,35 @@ experiments graduate straight into GitOps repositories.
     `--tls-secret <secret>`, `-l/--label KEY=VALUE`, and `--dry-run`
     (`-o yaml|json`, offline).
 
+### 6.15 Multiplexed Service logs and log shipping (`LogSink`)
+
+Two complementary observability primitives cover interactive multi-replica debugging and durable off-node log retention:
+
+- **Multiplexed Service and label-selector log tailing (`legion logs`)**:
+  - Bare `legion logs <task-or-service>` keeps its existing single-task stream behavior for backward compatibility.
+  - `legion logs [-f] service/<name>` (alias `svc/<name>`), `legion logs [-f] job/<name>`, and `legion logs [-f] -l key=val` (repeatable label selector in `-n/--namespace`, matching owning Services/Jobs and Tasks) stream all matching replicas and their app containers concurrently (filtered to `--container <name>` when given).
+  - Each line is line-buffered per `(task, container)` stream so concurrent replicas never interleave mid-line, and printed with a deterministic ANSI-colored `[task/container]` prefix (plain prefix when stdout is not a TTY, `NO_COLOR` is set, or `--no-color` is passed; optional `--timestamps` prepends RFC 3339 timestamps).
+  - With `-f/--follow`, the CLI watches `Kind::Task` (and `Kind::Service`/`Kind::Job` for `-l` selectors) via `Objects.Watch` from the initial list version: newly spawned tasks during rolling updates or scale-ups are attached automatically (with `tail: None` so startup lines of new replicas are never dropped, retrying transient `NotFound` while containers start), and completed or deleted task streams close cleanly without ending the session. No new server RPC is required; standard RBAC applies.
+- **Off-node log shipping (`Kind::LogSink`, agent protocol 10)**:
+  - **Scope & credentials**: `Kind::LogSink` is namespaced (`namespace` defaults to `default`). By default a sink ships logs only from tasks in its own namespace (optionally narrowed by `spec.service` and/or `spec.selector` matching the owning Service/Job or Task labels). Setting `spec.allNamespaces: true` ships across every namespace and is restricted to the cluster admin on `Objects.Apply`. All inline credential secrets (`loki.authSecret`, `loki.caSecret`, `otlp.headersSecret`, `otlp.caSecret`, `s3.authSecret`, `s3.caSecret`, `syslog.caSecret`) reference `Secret` objects in the sink's own namespace. `s3.target` may reference a cluster-scoped `BackupTarget` (requiring `Verb::Read` on `Kind::BackupTarget` on `Objects.Apply`, matching external S3 secrets).
+  - **Structured JSON record format**: every captured container line is formatted as JSON containing `ts` (RFC 3339 UTC with nanosecond precision), `ts_ns`, `namespace`, `service`, `task`, `container`, `node`, `stream` (`"stdout"` or `"stderr"`), and `line`.
+  - **Destinations** (exactly one of four):
+    - `loki`: pushes batched streams to Loki `/loki/api/v1/push` with labels `{namespace, service, task, container, node, stream}` plus optional static `labels`, `tenantId` (`X-Scope-OrgID`), `authSecret` (`user:pass` Basic or Bearer token), and `caSecret`.
+    - `otlp`: pushes OpenTelemetry OTLP/HTTP JSON (`ExportLogsServiceRequest`) to `endpoint` with resource/log attributes, optional `headersSecret` (`Key: Value` lines or JSON object), and `caSecret`.
+    - `s3`: uploads batched NDJSON (or gzip-compressed `.ndjson.gz` when `compress: true`, the default) via AWS SigV4 `PUT` under `<prefix>/<namespace>/<service>/<YYYY>/<MM>/<DD>/<node>-<ts_ms>-<seq>.ndjson[.gz]`, using either a `BackupTarget` (`target`) or inline `endpoint`/`region`/`bucket`/`accessKeyId`/`authSecret`/`virtualHosted`/`caSecret`.
+    - `syslog`: delivers RFC 5424 structured messages (`<PRI>1 <ts> <node> <appName> - - - <json>`) over `udp`, `tcp`, or `tls` (with optional `caSecret`, `facility` default `local0`, and `appName`).
+  - **Agent backpressure & bounded buffering**:
+    - Agents tail active containers asynchronously via `Runtime::logs` (reading the container's on-disk log file without ever interposing on jail stdout/stderr pipes, so an unreachable sink never stalls a jail or `legion logs`).
+    - Each `LogSink` owns a two-tier bounded queue with configurable `spec.buffer`:
+      1. In-memory FIFO bounded strictly by `maxMemoryBytes` (default `4Mi`, range `64Ki..=64Mi`).
+      2. Optional on-disk spill ring under `<data-dir>/log-buffers/<namespace>--<name>/` bounded strictly by `maxDiskBytes` (default `16Mi`, range `0..=512Mi`; `0` disables disk spill) stored as fixed-cap segment files.
+    - Enqueueing is O(1) and non-blocking: when memory fills, the shipper spills oldest batches to disk up to `maxDiskBytes`; when both tiers are full, oldest records are dropped and counted in `dropped`. Delivery batches up to `batchLines` (default `200`, max `5000`) or `flushInterval` (default `2s`, range `200ms..=60s`), retries failures with capped exponential backoff (`1s..=30s`), and cleans up its spill directory when the `LogSink` is deleted.
+  - **Control plane & protocol 10**:
+    - `protocol::SPEAKS` bumps to `10` (`OLDEST` remains `1`).
+    - New `Dispatcher.LogSinks` server-streaming RPC delivers resolved `LogSink` configs (with credentials resolved on the manager) scoped strictly to sinks that match namespaces with tasks assigned to that node or `allNamespaces: true`, preserving worker secret isolation.
+    - Agents report per-sink counters (`sent`, `dropped`, `errors`, `bufferedBytes`, `lastSentMs`, `lastError`, `lastErrorMs`) via `HeartbeatRequest.logsinks_json` (throttled and on error transitions); the leader aggregates per-node status onto `LogSink.status.nodes` and exposes `legion_logsink_lines_sent_total`, `legion_logsink_lines_dropped_total`, `legion_logsink_errors_total`, and `legion_logsink_buffered_bytes` on `/metrics`.
+    - Protocol < 10 agents ignore `LogSink` shipping cleanly; protocol-10 agents tolerate `Unimplemented` from protocol < 10 managers without disrupting workloads.
+
 ## 7. Object model
 
 Every object has the same envelope:

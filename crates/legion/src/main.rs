@@ -9,6 +9,7 @@ mod daemon;
 mod doctor;
 mod imperative;
 mod local;
+mod logs;
 mod metrics;
 mod pki;
 mod registry;
@@ -742,21 +743,35 @@ enum Command {
         #[arg(long)]
         from: Option<u64>,
     },
-    /// Print a container's output. A service name picks one of its running
-    /// tasks.
+    /// Print a container's output, or stream all matching tasks concurrently.
+    ///
+    /// Pass a task name (or a bare service name to pick one running task),
+    /// `service/<name>` (`svc/<name>`) to multiplex all replicas across rolling
+    /// updates, `job/<name>` for all tasks of a Job, or `-l key=val` to stream
+    /// every matching task in the namespace.
     Logs {
-        task: String,
+        /// Task name, `service/<name>` (`svc/<name>`), or `job/<name>`.
+        target: Option<String>,
         #[arg(short, long)]
         namespace: Option<String>,
-        /// The container, when the pod has more than one.
+        /// The container, when the pod has more than one (or filter in multiplexed mode).
         #[arg(short, long)]
         container: Option<String>,
-        /// Keep printing until the container stops.
+        /// Label selector, `key=value` (repeatable; all must match).
+        #[arg(short = 'l', long = "selector")]
+        selector: Vec<String>,
+        /// Keep printing until the container(s) stop (follows new tasks during rolling updates).
         #[arg(short, long)]
         follow: bool,
-        /// Only the last lines.
+        /// Only the last lines per container.
         #[arg(long)]
         tail: Option<u32>,
+        /// Prepend each line's RFC3339 timestamp.
+        #[arg(long)]
+        timestamps: bool,
+        /// Disable ANSI colors on `[task/container]` prefixes.
+        #[arg(long)]
+        no_color: bool,
     },
     /// Print a Build's log: as it is written with --follow while the
     /// build runs, else what is kept of it.

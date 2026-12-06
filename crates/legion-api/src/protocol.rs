@@ -24,8 +24,11 @@ use serde::{Deserialize, Serialize};
 /// which an agent before would not mount or rotate. 9: agents report
 /// per-Service HTTP ingress metrics (RPS, in-flight, latency histogram) with
 /// heartbeats and hold/wake scale-to-zero Services via
-/// `Dispatcher.WakeService` (DESIGN.md §6.13).
-pub const SPEAKS: u32 = 9;
+/// `Dispatcher.WakeService` (DESIGN.md §6.13). 10: agents stream resolved
+/// `LogSink` configurations via `Dispatcher.LogSinks`, ship structured JSON
+/// task logs off-node with bounded buffers, and report delivery stats on
+/// heartbeats (DESIGN.md §6.15).
+pub const SPEAKS: u32 = 10;
 /// The oldest protocol this build works with.
 pub const OLDEST: u32 = 1;
 

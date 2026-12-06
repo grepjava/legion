@@ -74,7 +74,8 @@ const kinds: Record<string, IconComponent> = {
   Build: Hammer,
   AlertReceiver: BellRing,
   BackupTarget: DatabaseBackup,
-  GitRepo: GitBranch
+  GitRepo: GitBranch,
+  LogSink: ScrollText
 };
 
 /** A kind's icon; a task running a VM shows a monitor, as its circle does. */

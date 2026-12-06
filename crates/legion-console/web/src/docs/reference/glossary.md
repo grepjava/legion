@@ -146,6 +146,10 @@ The manager that currently decides for the cluster: it writes every change to th
 
 A manager that has joined Raft but does not vote yet, while it catches up. It becomes a voter once it has.
 
+### LogSink
+
+A namespaced object (or cluster-wide when `allNamespaces: true` is set by the cluster admin) that configures node agents to ship structured JSON task logs off-node to Loki, OpenTelemetry (OTLP/HTTP), S3, or RFC 5424 syslog with bounded local buffering. See [Log sinks](/docs/observe/log-sinks).
+
 ### Load balancer address
 
 A Service's `endpoint.loadBalancer` address: a VIP held by one ready node at a time through CARP, so clients have one address that survives losing a node.

@@ -331,7 +331,7 @@
           >{t('Create one')}</button
         >
         {t('or')} <a href="/apply">{t('Write YAML')}</a>
-      {:else if ['Service', 'Job', 'CronJob', 'Volume', 'Secret', 'Config', 'NetworkPolicy', 'GitRepo'].includes(kind)}
+      {:else if ['Service', 'Job', 'CronJob', 'Volume', 'Secret', 'Config', 'NetworkPolicy', 'GitRepo', 'LogSink'].includes(kind)}
         <a href={kind === 'Service' ? '/deploy' : '/apply'}
           >{kind === 'Service' ? t('Deploy one') : t('Write one')}</a
         >

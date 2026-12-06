@@ -409,6 +409,67 @@ export function columns(kind: string): Column[] {
           value: (o) => (o.spec?.ssh ? t('ZFS over SSH') : o.spec?.s3 ? t('S3 bucket') : t('directory'))
         }
       ];
+    case 'LogSink': {
+      type NodeSink = {
+        sent?: number;
+        dropped?: number;
+        errors?: number;
+        bufferedBytes?: number;
+        lastError?: string;
+      };
+      const nodeEntries = (o: LObject): [string, NodeSink][] =>
+        Object.entries((o.status?.nodes ?? {}) as Record<string, NodeSink>);
+      const sum = (o: LObject, field: 'sent' | 'dropped' | 'bufferedBytes') =>
+        nodeEntries(o).reduce((acc, [, n]) => acc + Number(n?.[field] ?? 0), 0);
+      const firstError = (o: LObject) => {
+        const hit = nodeEntries(o).find(([, n]) => Boolean(n?.lastError));
+        return hit ? `${hit[0]}: ${hit[1].lastError}` : '';
+      };
+      return [
+        {
+          label: t('Destination'),
+          value: (o) =>
+            o.spec?.loki
+              ? 'loki'
+              : o.spec?.otlp
+                ? 'otlp'
+                : o.spec?.s3
+                  ? 's3'
+                  : o.spec?.syslog
+                    ? 'syslog'
+                    : ''
+        },
+        {
+          label: t('Scope'),
+          value: (o) => {
+            if (o.spec?.allNamespaces) return t('all namespaces');
+            const svc = o.spec?.service as string | undefined;
+            const sel = (o.spec?.selector as Record<string, string> | undefined) ?? {};
+            const parts: string[] = [];
+            if (svc) parts.push(svc);
+            const pairs = Object.entries(sel).map(([k, v]) => `${k}=${v}`);
+            if (pairs.length) parts.push(pairs.join(', '));
+            return parts.length ? parts.join(' · ') : t('all in namespace');
+          }
+        },
+        { label: t('Sent'), value: (o) => String(sum(o, 'sent')) },
+        { label: t('Dropped'), value: (o) => String(sum(o, 'dropped')) },
+        {
+          label: t('Buffered'),
+          only: 'details',
+          value: (o) => {
+            const b = sum(o, 'bufferedBytes');
+            return b >= 1024 * 1024
+              ? `${(b / (1024 * 1024)).toFixed(1)} MiB`
+              : b >= 1024
+                ? `${(b / 1024).toFixed(1)} KiB`
+                : `${b} B`;
+          }
+        },
+        { label: t('State'), value: (o) => (firstError(o) ? 'failing' : 'ready'), state: true },
+        { label: t('Why'), value: (o) => firstError(o) }
+      ];
+    }
     case 'AlertReceiver':
       return [
         {

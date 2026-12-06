@@ -45,6 +45,20 @@ pub fn format(unix: i64) -> String {
     )
 }
 
+/// `2026-10-28T09:30:00.123456789Z` from Unix epoch nanoseconds.
+pub fn format_nanos(unix_nanos: u128) -> String {
+    let secs = (unix_nanos / 1_000_000_000) as i64;
+    let nanos = (unix_nanos % 1_000_000_000) as u32;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{nanos:09}Z",
+        rem / 3600,
+        rem / 60 % 60,
+        rem % 60
+    )
+}
+
 /// Reads what [`format`] writes.
 pub fn parse(s: &str) -> Option<i64> {
     let b = s.as_bytes();

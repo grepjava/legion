@@ -121,6 +121,7 @@
     Job: t('Its tasks are stopped and removed.'),
     CronJob: t('It makes no more runs.'),
     GitRepo: t('Automatic reconciliation stops; objects it already applied stay.'),
+    LogSink: t('Agents stop shipping logs to this destination and clear its local spill buffer.'),
     Node: t('It leaves the cluster: its tasks are placed elsewhere, and it has to join again to come back.'),
     Volume: t('Its data is destroyed. The API refuses while a task uses it.'),
     Namespace: t('It is deleted only if it holds nothing: otherwise it is refused, saying what it holds. Delete with everything in it takes that too.')
@@ -128,7 +129,7 @@
 
   // A namespace's kinds in the order they go with it: what runs first, its
   // Volumes' data last (crates/legion-manager/src/namespaces.rs ORDER).
-  const CONTENTS = ['GitRepo', 'CronJob', 'Job', 'Service', 'Route', 'NetworkPolicy', 'Build', 'Config', 'Secret', 'RoleBinding', 'Volume'];
+  const CONTENTS = ['GitRepo', 'LogSink', 'CronJob', 'Job', 'Service', 'Route', 'NetworkPolicy', 'Build', 'Config', 'Secret', 'RoleBinding', 'Volume'];
 
   /** Deletes a namespace with everything in it, once what goes has been
    * said and its name typed. */

@@ -26,7 +26,7 @@ In order of priority:
 15. [Auto-rollout on `Config`/`Secret` change and external secrets](#15-auto-rollout-on-configsecret-change-and-external-secrets): built
 16. [Request-based autoscaling and scale-to-zero](#16-request-based-autoscaling-and-scale-to-zero): built
 17. [Imperative one-liner CLI (`legion run` and `legion expose`)](#17-imperative-one-liner-cli-legion-run-and-legion-expose): built
-18. [Multiplexed Service logs and log shipping (`LogSink`)](#18-multiplexed-service-logs-and-log-shipping-logsink): proposed (Tier 3)
+18. [Multiplexed Service logs and log shipping (`LogSink`)](#18-multiplexed-service-logs-and-log-shipping-logsink): built
 19. [Multi-cluster CLI contexts, `maxReplicasPerNode`, `aarch64` and FreeBSD port](#19-multi-cluster-cli-contexts-maxreplicaspernode-aarch64-and-freebsd-port): proposed (Tier 3)
 
 ## 1. Scheduled Volume snapshots and backups
@@ -682,6 +682,39 @@ rotated or the node is replaced.
 **Done when** `legion logs -f service/<name>` streams across a live
 rolling update without dropping the new replica, and a `LogSink` delivers
 task logs to a test receiver with zero impact when the receiver is down.
+
+**Built** (6 December 2026; settled in `docs/DESIGN.md` §6.15, protocol 10):
+- *Multiplexed CLI log tailing (`crates/legion/src/logs.rs`, `session.rs`,
+  `main.rs`, `cli.rs`)*: `legion logs service/<name>` (`svc/<name>`),
+  `job/<name>`, and repeatable `-l/--selector key=val` stream all matching
+  tasks and containers concurrently with deterministic FNV-1a ANSI-colored
+  `[task/container]` prefixes (respecting `--no-color`, `NO_COLOR`, non-TTY,
+  `--timestamps`, `--container`, `--tail`), line-buffered per stream so
+  concurrent replicas never interleave mid-line. With `-f/--follow`, watches
+  `Objects.Watch` and automatically attaches to replacement replicas across
+  rolling updates with `tail: None` and startup retry on bidirectional
+  `Pods.Session` errors so zero startup lines are dropped.
+- *Log shipping (`Kind::LogSink`, `crates/legion-api/src/logsink.rs`,
+  `crates/legion-manager/src/logsinks.rs`, `crates/legion-agent/src/logsinks.rs`)*:
+  namespaced resource (with cluster-admin-only `allNamespaces: true` and
+  `BackupTarget` read RBAC for `s3.target`) streamed to agents via
+  `Dispatcher.LogSinks` (protocol 10). Agents tail container log files
+  asynchronously outside jail stdout/stderr pipes into a strictly bounded
+  two-tier memory + optional disk-spill FIFO ring (`maxMemoryBytes`,
+  `maxDiskBytes`, `batchLines`, `flushInterval`) and deliver structured JSON
+  `LogRecord` batches to Grafana Loki (`/loki/api/v1/push`), OpenTelemetry
+  OTLP/HTTP JSON (`/v1/logs`), S3-compatible buckets (NDJSON/gzip with SigV4),
+  or RFC 5424 syslog (`udp`/`tcp`/`tls`). Per-node `sent`, `dropped`,
+  `errors`, `bufferedBytes`, and `lastError` flow back on
+  `HeartbeatRequest.logsinks_json` into `LogSink.status.nodes`, Prometheus
+  `/metrics`, `legion list logsink`, `legion top`, and the Web Console
+  (**Observe → LogSinks**, Apply YAML starter, and built-in `observe/log-sinks`
+  docs).
+- *Qualified live* on FreeBSD 15.1 (`crates/legion/tests/logs_and_sinks.rs` ->
+  `multiplexed_service_logs_and_logsink_work_live`, registered in
+  `scripts/legion.qualify`): verified concurrent multiplexed streaming across
+  a live rolling update, selector + `--timestamps` mode, live Loki delivery,
+  receiver outage with zero workload/CLI stall, and clean delivery recovery.
 
 ## 19. Multi-cluster CLI contexts, `maxReplicasPerNode`, `aarch64` and FreeBSD port
 

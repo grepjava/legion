@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub use legion_api::dispatch::{
-    Assignment, Assignments, EndpointPort, Endpoints, Peer, Peers, Policies, Routes,
+    Assignment, Assignments, EndpointPort, Endpoints, LogSinks, Peer, Peers, Policies, Routes,
     ServiceEndpoints, VolumeClaim,
 };
 use legion_api::dispatch::{NodeTelemetry, ServiceIngressMetrics, TaskUsage};
@@ -21,9 +21,9 @@ use legion_proto::tls::Credentials;
 use legion_proto::v1::dispatcher_client::DispatcherClient;
 use legion_proto::v1::{
     AssignmentsRequest, ClaimVolumeRequest, DataRequest, EndpointsRequest, HeartbeatRequest,
-    IssueWorkloadIdentityRequest,
-    PeersRequest, PoliciesRequest, RegisterRequest, RenewRequest, ReportRequest, RoutesRequest,
-    SessionFrame, SessionOffer, SessionsRequest, WakeServiceRequest,
+    IssueWorkloadIdentityRequest, LogSinksRequest, PeersRequest, PoliciesRequest, RegisterRequest,
+    RenewRequest, ReportRequest, RoutesRequest, SessionFrame, SessionOffer, SessionsRequest,
+    WakeServiceRequest,
 };
 use legion_sys::Ipv4Net;
 use tokio::sync::{mpsc, watch};
@@ -97,6 +97,13 @@ pub trait Control: Send + Sync + 'static {
     /// first known.
     fn routes(&self) -> watch::Receiver<Routes>;
 
+    /// Resolved `LogSink`s active for this node (DESIGN.md §6.15, protocol 10);
+    /// empty until first known or when talking to an older manager.
+    fn log_sinks(&self) -> watch::Receiver<LogSinks> {
+        let (_tx, rx) = watch::channel(LogSinks::new());
+        rx
+    }
+
     /// Writes a task's status. A task that is gone, or was replaced by one
     /// with another uid, is ignored.
     fn report(
@@ -151,6 +158,7 @@ pub trait Control: Send + Sync + 'static {
         host: Option<legion_api::node::HostReport>,
         members: Vec<legion_api::replication::MemberReport>,
         ingress: Option<Vec<ServiceIngressMetrics>>,
+        logsinks: Option<Vec<legion_api::logsink::LogSinkReport>>,
     ) -> impl Future<Output = Result<Duration, ControlError>> + Send;
 
     /// Days between scrubs of the node's pools, as the last heartbeat's
@@ -639,9 +647,17 @@ impl GrpcControl {
                     }
                 }
                 Ok(Err(status)) => {
+                    let unimpl = status.code() == tonic::Code::Unimplemented;
                     tracing::debug!("opening a dispatcher stream: {status}");
                     if matches!(error(status), ControlError::Unavailable(_)) {
                         self.failed(generation);
+                    }
+                    if unimpl {
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+                            _ = tx.closed() => return,
+                        }
+                        continue;
                     }
                 }
                 Err(_) => self.failed(generation),
@@ -881,6 +897,21 @@ impl Control for GrpcControl {
         rx
     }
 
+    fn log_sinks(&self) -> watch::Receiver<LogSinks> {
+        let (tx, rx) = watch::channel(LogSinks::new());
+        let node = self.node.clone();
+        tokio::spawn(self.clone().follow(
+            tx,
+            move |mut c| {
+                let node = node.clone();
+                async move { c.log_sinks(LogSinksRequest { node }).await }
+            },
+            |m: legion_proto::v1::LogSinksUpdate| decode(&m.sinks_json),
+            publish_changed,
+        ));
+        rx
+    }
+
     async fn report(
         &self,
         key: &ObjectKey,
@@ -1005,6 +1036,7 @@ impl Control for GrpcControl {
         host: Option<legion_api::node::HostReport>,
         members: Vec<legion_api::replication::MemberReport>,
         ingress: Option<Vec<ServiceIngressMetrics>>,
+        logsinks: Option<Vec<legion_api::logsink::LogSinkReport>>,
     ) -> Result<Duration, ControlError> {
         let members_json =
             (!members.is_empty()).then(|| serde_json::to_vec(&members).expect("serialises"));
@@ -1060,6 +1092,7 @@ impl Control for GrpcControl {
             lacks_json: lacks.and_then(|l| serde_json::to_vec(&l).ok()),
             host_json: host.and_then(|h| serde_json::to_vec(&h).ok()),
             ingress_json: ingress.and_then(|v| serde_json::to_vec(&v).ok()),
+            logsinks_json: logsinks.and_then(|v| serde_json::to_vec(&v).ok()),
         };
         let home = match self.home_channel() {
             Some(channel) => {

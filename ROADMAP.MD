@@ -531,7 +531,7 @@ binary (no CRDs, admission webhooks or Helm). Actionable proposals live in
 
 #### Tier 3 — Day-2 operations, multi-cluster & distribution
 
-- **P4.8 — Multiplexed Service log tailing & log shipping (`LogSink`)** ([TODO.MD #18](TODO.MD#18-multiplexed-service-logs-and-log-shipping-logsink)):
+- **P4.8 — Multiplexed Service log tailing & log shipping (`LogSink`)** ([TODO.MD #18](TODO.MD#18-multiplexed-service-logs-and-log-shipping-logsink)) — *built*:
   support `legion logs -f service/<name>` across all replicas and
   containers with colored prefixes, plus an optional `LogSink` resource
   forwarding JSON logs to Loki, S3, OpenTelemetry or syslog.

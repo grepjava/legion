@@ -101,6 +101,7 @@ impl ManagerMetrics {
             }
             storage(store, &self.usage, &mut m);
             ingress_metrics(&self.usage, &mut m);
+            logsink_metrics(&self.usage, &mut m);
         }
         if let Some(reg) = self.registry.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
             let (stats, last_gc) = reg.metrics_snapshot();
@@ -173,6 +174,78 @@ fn ingress_metrics(usage: &crate::usage::Usage, m: &mut Metrics) {
                     f64::from(ms),
                 );
             }
+        }
+    }
+}
+
+/// Per-LogSink delivery metrics reported by protocol-10 agents (DESIGN.md §6.15).
+fn logsink_metrics(usage: &crate::usage::Usage, m: &mut Metrics) {
+    let stats = usage.logsinks();
+    if stats.is_empty() {
+        return;
+    }
+    {
+        let mut sent = m.counter(
+            "legion_logsink_lines_sent_total",
+            "Total log lines successfully shipped by each node for a LogSink.",
+        );
+        for ((ns, sink, node), st) in &stats {
+            sent.sample(
+                &[
+                    ("namespace", ns.as_str()),
+                    ("sink", sink.as_str()),
+                    ("node", node.as_str()),
+                ],
+                st.sent as f64,
+            );
+        }
+    }
+    {
+        let mut dropped = m.counter(
+            "legion_logsink_lines_dropped_total",
+            "Total log lines dropped due to local buffer backpressure for a LogSink.",
+        );
+        for ((ns, sink, node), st) in &stats {
+            dropped.sample(
+                &[
+                    ("namespace", ns.as_str()),
+                    ("sink", sink.as_str()),
+                    ("node", node.as_str()),
+                ],
+                st.dropped as f64,
+            );
+        }
+    }
+    {
+        let mut errors = m.counter(
+            "legion_logsink_errors_total",
+            "Total failed delivery attempts for a LogSink on each node.",
+        );
+        for ((ns, sink, node), st) in &stats {
+            errors.sample(
+                &[
+                    ("namespace", ns.as_str()),
+                    ("sink", sink.as_str()),
+                    ("node", node.as_str()),
+                ],
+                st.errors as f64,
+            );
+        }
+    }
+    {
+        let mut buffered = m.gauge(
+            "legion_logsink_buffered_bytes",
+            "Bytes currently queued (memory + disk spill) for a LogSink on each node.",
+        );
+        for ((ns, sink, node), st) in &stats {
+            buffered.sample(
+                &[
+                    ("namespace", ns.as_str()),
+                    ("sink", sink.as_str()),
+                    ("node", node.as_str()),
+                ],
+                st.buffered_bytes as f64,
+            );
         }
     }
 }

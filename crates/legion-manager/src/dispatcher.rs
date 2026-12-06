@@ -36,9 +36,10 @@ use legion_proto::v1::dispatcher_server::Dispatcher;
 use legion_proto::v1::{
     AssignmentsRequest, AssignmentsUpdate, ClaimVolumeRequest, ClaimVolumeResponse, DataRequest,
     DataResponse, EndpointsRequest, EndpointsUpdate, HeartbeatRequest, HeartbeatResponse,
-    PeersRequest, PeersUpdate, PoliciesRequest, PoliciesUpdate, RegisterRequest, RegisterResponse,
-    RenewRequest, RenewResponse, ReportRequest, ReportResponse, RoutesRequest, RoutesUpdate,
-    SessionFrame, SessionOffer, SessionsRequest, WakeServiceRequest, WakeServiceResponse,
+    LogSinksRequest, LogSinksUpdate, PeersRequest, PeersUpdate, PoliciesRequest, PoliciesUpdate,
+    RegisterRequest, RegisterResponse, RenewRequest, RenewResponse, ReportRequest, ReportResponse,
+    RoutesRequest, RoutesUpdate, SessionFrame, SessionOffer, SessionsRequest, WakeServiceRequest,
+    WakeServiceResponse,
 };
 use legion_store::{Command, Event, Outcome, Precondition, Store, WatchError};
 use tokio::sync::watch;
@@ -92,7 +93,12 @@ pub(crate) struct DispatcherService {
     policies: watch::Receiver<Option<Policies>>,
     /// Every route, once first listed.
     routes: watch::Receiver<Option<Routes>>,
+    /// Throttle for writing per-node LogSink status to Raft:
+    /// `(namespace, sink, node) -> (last_write, last_error)`.
+    logsink_written: LogSinkWriteThrottle,
 }
+
+type LogSinkWriteThrottle = Arc<Mutex<HashMap<(String, String, String), (Instant, String)>>>;
 
 impl DispatcherService {
     /// Starts following the cluster's endpoints and peers and, while this
@@ -115,6 +121,7 @@ impl DispatcherService {
             peers,
             policies,
             routes,
+            logsink_written: Arc::default(),
             api,
         };
         let follow = tokio::spawn(follow_cluster(
@@ -311,7 +318,7 @@ impl DispatcherService {
             .map_err(internal)?
             .objects
             .iter()
-            .filter_map(|o| assignment(o, node))
+            .filter_map(|o| assignment(self.store(), o, node))
             .filter(|a| !a.status.state.is_terminal())
             .collect())
     }
@@ -515,6 +522,71 @@ impl DispatcherService {
         Err(Status::unavailable(format!("{key} keeps changing")))
     }
 
+    /// Records per-node `LogSink` delivery stats onto `LogSink.status.nodes`,
+    /// throttled per `(ns, name, node)` every 10s unless `last_error` changed.
+    async fn record_logsinks(
+        &self,
+        node: &str,
+        reports: &[legion_api::logsink::LogSinkReport],
+    ) {
+        let now = Instant::now();
+        for report in reports {
+            let throttle_key = (
+                report.namespace.clone(),
+                report.name.clone(),
+                node.to_owned(),
+            );
+            let should_write = {
+                let guard = self.logsink_written.lock().unwrap();
+                match guard.get(&throttle_key) {
+                    None => true,
+                    Some((at, prev_err)) => {
+                        *prev_err != report.status.last_error
+                            || now.duration_since(*at) >= Duration::from_secs(10)
+                    }
+                }
+            };
+            if !should_write {
+                continue;
+            }
+            let key = ObjectKey::new(Kind::LogSink, &report.namespace, &report.name);
+            for _ in 0..ATTEMPTS {
+                let Ok(Some(mut object)) = self.get(&key) else {
+                    break;
+                };
+                let mut status: legion_api::logsink::LogSinkStatus = if object.status.is_null() {
+                    Default::default()
+                } else {
+                    serde_json::from_value(object.status.clone()).unwrap_or_default()
+                };
+                if status.nodes.get(node) == Some(&report.status) {
+                    self.logsink_written
+                        .lock()
+                        .unwrap()
+                        .insert(throttle_key.clone(), (now, report.status.last_error.clone()));
+                    break;
+                }
+                status.nodes.insert(node.to_owned(), report.status.clone());
+                let Ok(val) = serde_json::to_value(&status) else {
+                    break;
+                };
+                object.status = val;
+                let precondition = Precondition::Version(object.metadata.version);
+                match self.write(object, precondition).await {
+                    Ok(Outcome::Written(_)) => {
+                        self.logsink_written
+                            .lock()
+                            .unwrap()
+                            .insert(throttle_key.clone(), (now, report.status.last_error.clone()));
+                        break;
+                    }
+                    Ok(Outcome::Conflict { .. }) => continue,
+                    _ => break,
+                }
+            }
+        }
+    }
+
     async fn record_lacks(
         &self,
         node: &str,
@@ -621,7 +693,7 @@ impl DispatcherService {
             if task.metadata.uid != uid || task.status == status {
                 return Ok(());
             }
-            if assignment(&task, node).is_none() {
+            if assignment(self.store(), &task, node).is_none() {
                 return Err(Status::permission_denied(format!(
                     "{key} is not assigned to node {node}"
                 )));
@@ -1362,6 +1434,30 @@ impl Dispatcher for DispatcherService {
         Ok(Response::new(WakeServiceResponse { accepted: eligible }))
     }
 
+    type LogSinksStream = ReceiverStream<Result<LogSinksUpdate, Status>>;
+
+    async fn log_sinks(
+        &self,
+        req: Request<LogSinksRequest>,
+    ) -> Result<Response<Self::LogSinksStream>, Status> {
+        let (node, removal) = self.streaming(&req, &req.get_ref().node).await?;
+        let (tx, rx) = watch::channel(None);
+        tokio::spawn(follow_log_sinks(
+            self.store().clone(),
+            node,
+            tx,
+            self.api.closing.clone(),
+        ));
+        Ok(Response::new(stream(
+            &self.api.closing,
+            removal,
+            rx,
+            |set| LogSinksUpdate {
+                sinks_json: serde_json::to_vec(set).expect("logsinks serialize"),
+            },
+        )))
+    }
+
     async fn standing(
         &self,
         req: Request<legion_proto::v1::StandingRequest>,
@@ -1593,6 +1689,7 @@ impl Dispatcher for DispatcherService {
                 host_json,
                 members_json,
                 ingress_json,
+                logsinks_json,
                 ..
             } = req.into_inner();
             let mut forwarded = to_leader(
@@ -1605,6 +1702,7 @@ impl Dispatcher for DispatcherService {
                     host_json,
                     members_json,
                     ingress_json,
+                    logsinks_json,
                 },
                 &worker,
             )?;
@@ -1631,6 +1729,7 @@ impl Dispatcher for DispatcherService {
             host_json,
             members_json,
             ingress_json,
+            logsinks_json,
             ..
         } = req.into_inner();
         if let Some(json) = host_json {
@@ -1728,6 +1827,15 @@ impl Dispatcher for DispatcherService {
             match serde_json::from_slice::<Vec<legion_api::dispatch::ServiceIngressMetrics>>(&json) {
                 Ok(metrics) => self.api.usage.record_ingress(&node, metrics),
                 Err(e) => tracing::warn!(%node, "its ingress metrics, unread: {e}"),
+            }
+        }
+        if let Some(json) = logsinks_json {
+            match serde_json::from_slice::<Vec<legion_api::logsink::LogSinkReport>>(&json) {
+                Ok(reports) => {
+                    self.api.usage.record_logsinks(&node, reports.clone());
+                    self.record_logsinks(&node, &reports).await;
+                }
+                Err(e) => tracing::warn!(%node, "its logsink reports, unread: {e}"),
             }
         }
         self.api.usage.record(
@@ -1931,7 +2039,7 @@ async fn follow_assignments(
         let mut current: Assignments = listing
             .objects
             .iter()
-            .filter_map(|o| assignment(o, &node))
+            .filter_map(|o| assignment(&store, o, &node))
             .map(|a| (a.uid.clone(), a))
             .collect();
         // A fresh listing is always published, even if equal: the first one
@@ -1954,7 +2062,7 @@ async fn follow_assignments(
             match event {
                 Ok(Event::Put(o)) => {
                     current.retain(|_, a| a.key != o.key());
-                    if let Some(a) = assignment(&o, &node) {
+                    if let Some(a) = assignment(&store, &o, &node) {
                         current.insert(a.uid.clone(), a);
                     }
                 }
@@ -2558,7 +2666,76 @@ fn to_leader<U>(inner: U, worker: &Worker) -> Result<Request<U>, Status> {
     Ok(req)
 }
 
-fn assignment(o: &Object, node: &str) -> Option<Assignment> {
+/// Follows resolved `LogSink`s active for `node`, re-resolving whenever
+/// `LogSink`, `Secret`, `BackupTarget`, or `Task` objects change.
+async fn follow_log_sinks(
+    store: Store,
+    node: String,
+    tx: watch::Sender<Option<legion_api::dispatch::LogSinks>>,
+    mut closing: watch::Receiver<bool>,
+) {
+    loop {
+        let since = match store.list(Kind::LogSink, None) {
+            Ok(l) => l.version,
+            Err(e) => {
+                tracing::warn!("listing LogSinks: {e}");
+                if pause(&mut closing).await {
+                    return;
+                }
+                continue;
+            }
+        };
+        let mut current = match crate::logsinks::resolve_for_node(&store, &node) {
+            Ok(list) => list,
+            Err(e) => {
+                tracing::warn!("resolving LogSinks for {node}: {e}");
+                if pause(&mut closing).await {
+                    return;
+                }
+                continue;
+            }
+        };
+        tx.send_replace(Some(current.clone()));
+        let mut watcher = match store.watch(since, None) {
+            Ok(w) => w,
+            Err(WatchError::Closed) => return,
+            Err(e) => {
+                tracing::debug!("watching LogSinks: {e}; listing again");
+                continue;
+            }
+        };
+        loop {
+            let event = tokio::select! {
+                ev = watcher.next() => ev,
+                _ = tx.closed() => return,
+                _ = closing.wait_for(|c| *c) => return,
+            };
+            let relevant = match event {
+                Ok(Event::Put(o)) | Ok(Event::Delete(o)) => matches!(
+                    o.kind,
+                    Kind::LogSink | Kind::Secret | Kind::BackupTarget | Kind::Task
+                ),
+                Err(WatchError::Closed) => return,
+                Ok(Event::Reset(_)) | Err(_) => break,
+            };
+            if !relevant {
+                continue;
+            }
+            match crate::logsinks::resolve_for_node(&store, &node) {
+                Ok(next) => {
+                    current = next;
+                    tx.send_if_modified(|old| replace(old, Some(&current)));
+                }
+                Err(e) => {
+                    tracing::warn!("resolving LogSinks for {node}: {e}");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn assignment(store: &Store, o: &Object, node: &str) -> Option<Assignment> {
     let spec: TaskSpec = match legion_api::parse(&o.spec) {
         Ok(s) => s,
         Err(e) => {
@@ -2579,11 +2756,24 @@ fn assignment(o: &Object, node: &str) -> Option<Assignment> {
     if status.state == TaskState::Pending {
         return None;
     }
+    // Merge owning Service/Job labels with the Task's own labels so
+    // protocol-10 agents can match `LogSink.spec.selector`.
+    let owner_kind = if spec.job { Kind::Job } else { Kind::Service };
+    let mut labels = store
+        .get(&ObjectKey::new(owner_kind, &o.metadata.namespace, &spec.service))
+        .ok()
+        .flatten()
+        .map(|owner| owner.metadata.labels)
+        .unwrap_or_default();
+    for (k, v) in &o.metadata.labels {
+        labels.insert(k.clone(), v.clone());
+    }
     Some(Assignment {
         key: o.key(),
         uid: o.metadata.uid.clone(),
         spec,
         status,
+        labels,
     })
 }
 

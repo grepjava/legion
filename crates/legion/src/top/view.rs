@@ -77,6 +77,7 @@ impl Tab {
                 Kind::RoleBinding,
                 Kind::ImagePolicy,
                 Kind::AlertReceiver,
+                Kind::LogSink,
             ],
             Tab::Log | Tab::Activity => &[],
         }
@@ -3059,11 +3060,39 @@ fn config_rows(model: &Model) -> Vec<TableRow> {
             Some(key(r)),
         )
     });
+    let sinks = model.of(Kind::LogSink).map(|s| {
+        let spec: Option<legion_api::logsink::LogSinkSpec> =
+            serde_json::from_value(s.spec.clone()).ok();
+        let status: legion_api::logsink::LogSinkStatus =
+            serde_json::from_value(s.status.clone()).unwrap_or_default();
+        let dest = spec
+            .as_ref()
+            .map(|sp| sp.destination_kind())
+            .unwrap_or("?");
+        let sent: u64 = status.nodes.values().map(|n| n.sent).sum();
+        let dropped: u64 = status.nodes.values().map(|n| n.dropped).sum();
+        let errors: u64 = status.nodes.values().map(|n| n.errors).sum();
+        let what = if errors > 0 {
+            format!("to {dest}, sent {sent}, dropped {dropped}, errors {errors}")
+        } else {
+            format!("to {dest}, sent {sent}, dropped {dropped}")
+        };
+        TableRow::new(
+            vec![
+                text(s.metadata.namespace.clone()),
+                text(s.metadata.name.clone()),
+                text("log sink"),
+                text(what),
+            ],
+            Some(key(s)),
+        )
+    });
     namespaces
         .chain(data)
         .chain(bindings)
         .chain(policies)
         .chain(receivers)
+        .chain(sinks)
         .collect()
 }
 
