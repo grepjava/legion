@@ -6,10 +6,23 @@
 
 | Flag | Environment | Default | Description |
 |---|---|---|---|
-| `--server <HOST:PORT>` | `LEGION_SERVER` | `127.0.0.1:7470` | Manager gRPC endpoint |
-| `--identity <PATH>` | `LEGION_IDENTITY` | `/var/db/legion/admin.pem` | Client certificate, key, and cluster CA PEM |
+| `--context <NAME>` | `LEGION_CONTEXT` | `current` in `contexts.yaml` | Named cluster context (`~/.config/legion/contexts.yaml`) |
+| `--server <HOST:PORT>` | `LEGION_SERVER` | context or `127.0.0.1:7470` | Manager gRPC endpoint |
+| `--identity <PATH>` | `LEGION_IDENTITY` | context or `/var/db/legion/admin.pem` | Client certificate, key, and cluster CA PEM |
+| `-n`, `--namespace <NS>` | `LEGION_NAMESPACE` | context or `default` | Default namespace for namespaced subcommands |
 | `-h`, `--help` | — | — | Print help |
 | `-V`, `--version` | — | — | Print version |
+
+Precedence: explicit CLI flags > `LEGION_*` environment variables > `--context` / `LEGION_CONTEXT` / active `current` context > built-in defaults. Override the contexts file location with `LEGION_CONTEXTS_FILE` (or `XDG_CONFIG_HOME`).
+
+### `legion context <SUBCOMMAND>` (alias `ctx`)
+Manage named cluster contexts in `~/.config/legion/contexts.yaml` (mode `0600`, atomic writes; stores endpoints and identity paths only, never raw private keys):
+- `add <NAME> --server <HOST:PORT> --identity <PATH> [-n <NS>] [--use]`: Add or update a context (and optionally switch to it)
+- `use <NAME>`: Switch the active context
+- `current`: Print the active context name
+- `unset`: Clear the active context
+- `list [-o <table|yaml|json>]` (alias `ls`): List configured contexts
+- `rm <NAME>` (alias `delete`): Remove a context
 
 ---
 
@@ -188,7 +201,7 @@ unless `--keep` or a step failed.
 ## Observability, Storage, Network & Sessions
 
 - `legion top [-n <NS>] [--once]`: Live terminal dashboard (nodes with their load and ZFS pools, workloads with their Linux images and moved tags marked, tasks, resource graphs over the polls or up to 30 days (`w`), logs, shell, alerts, long operations), one panel at a time as ISPF shows them: Enter opens a list, a row or a node's tasks, F3 goes back, 0–8 go to the graphs or a list, F10 pulls down the action bar, Space marks rows for one letter to act on all; the command line (`:` or `=`) takes `=N`, `find`, `sort`, `range` and others, else runs any `legion` command; `E` edits the selected object, F1 or `?` lists the keys.
-- `legion logs <TASK|SERVICE> [-c <CONTAINER>] [-f] [--tail <N>]`
+- `legion logs <TASK|service/NAME|job/NAME> [-l key=val]... [-c <CONTAINER>] [-f] [--tail <N>] [--timestamps] [--no-color]`
 - `legion build-logs <BUILD> [-n <NS>] [-f]`
 - `legion logs-search <SERVICE|JOB> [--since <DUR>] [--until <DUR>] [TEXT]`
 - `legion exec <TASK|SERVICE> [-c <CONTAINER>] [-i] [-t] -- <CMD...>`

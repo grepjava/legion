@@ -1740,9 +1740,9 @@ mod tests {
     use axum::extract::{Path as AxumPath, Query as AxumQuery, State};
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::any;
+    use legion_api::Object;
     use legion_api::backup::{BackupTargetSpec, S3Target, SecretRef};
     use legion_api::data::DataSpec;
-    use legion_api::Object;
     use std::sync::{Arc, Mutex};
 
     async fn exercise_storage(storage: &Storage) {
@@ -1833,7 +1833,11 @@ mod tests {
             .await
             .unwrap();
         let refs = storage
-            .list_referrers("default/app", &m.digest, Some("application/vnd.example.sbom+json"))
+            .list_referrers(
+                "default/app",
+                &m.digest,
+                Some("application/vnd.example.sbom+json"),
+            )
             .await
             .unwrap();
         assert_eq!(refs.len(), 1);
@@ -1844,8 +1848,18 @@ mod tests {
         assert_eq!(blobs.len(), 2);
         assert!(storage.delete_manifest("default/app", "v1").await.unwrap());
         assert!(storage.list_tags("default/app").await.unwrap().is_empty());
-        assert!(storage.delete_manifest("default/app", &r_meta.digest).await.unwrap());
-        assert!(storage.delete_manifest("default/app", &m.digest).await.unwrap());
+        assert!(
+            storage
+                .delete_manifest("default/app", &r_meta.digest)
+                .await
+                .unwrap()
+        );
+        assert!(
+            storage
+                .delete_manifest("default/app", &m.digest)
+                .await
+                .unwrap()
+        );
         assert!(storage.delete_blob(&digest).await.unwrap());
         assert!(storage.delete_blob(&combined_digest).await.unwrap());
         assert!(storage.head_blob(&digest).await.unwrap().is_none());
@@ -1945,17 +1959,17 @@ mod tests {
                             let end: usize = if b.is_empty() {
                                 v.len().saturating_sub(1)
                             } else {
-                                b.parse().unwrap_or(v.len().saturating_sub(1)).min(v.len() - 1)
+                                b.parse()
+                                    .unwrap_or(v.len().saturating_sub(1))
+                                    .min(v.len() - 1)
                             };
                             let slice = v[start..=end].to_vec();
                             out_headers.insert(
                                 "content-range",
                                 format!("bytes {start}-{end}/{}", v.len()).parse().unwrap(),
                             );
-                            out_headers.insert(
-                                "content-length",
-                                slice.len().to_string().parse().unwrap(),
-                            );
+                            out_headers
+                                .insert("content-length", slice.len().to_string().parse().unwrap());
                             return (StatusCode::PARTIAL_CONTENT, out_headers, slice);
                         }
                         out_headers.insert("content-length", v.len().to_string().parse().unwrap());
@@ -1990,14 +2004,9 @@ mod tests {
         let network = crate::GrpcNetwork::new(None, speaking, Default::default());
         let store_dir = dir.path().join("store");
         std::fs::create_dir_all(&store_dir).unwrap();
-        let store = Store::open(
-            1,
-            &store_dir,
-            crate::default_raft_config(),
-            network,
-        )
-        .await
-        .unwrap();
+        let store = Store::open(1, &store_dir, crate::default_raft_config(), network)
+            .await
+            .unwrap();
         store
             .raft
             .initialize(BTreeMap::from([(

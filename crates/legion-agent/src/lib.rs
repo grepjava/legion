@@ -57,8 +57,7 @@ mod volumes;
 
 pub use control::{
     Assignment, Assignments, CaAdvice, Control, ControlError, EndpointPort, Endpoints, GrpcControl,
-    IssuedWorkloadIdentity,
-    Offer, Peer, Peers, Registration, ServiceEndpoints, VolumeClaim,
+    IssuedWorkloadIdentity, Offer, Peer, Peers, Registration, ServiceEndpoints, VolumeClaim,
 };
 pub use runtime::Runtime;
 

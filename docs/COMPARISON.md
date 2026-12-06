@@ -81,7 +81,7 @@ Linux hosts, an ecosystem of tools and charts, or proven production use.
 | Spreading over a label (such as zone) | `spread` preferences, nested | `--placement-pref spread` | topologySpreadConstraints |
 | Affinity and anti-affinity between pods | Between services: `placement.affinity` and `antiAffinity`, required or preferred | No | Yes |
 | Taints and tolerations | `NoSchedule`, `PreferNoSchedule`, `NoExecute` | No | Yes |
-| Most replicas per node | No (spread one per node by default) | `--replicas-max-per-node` | Through spread constraints or anti-affinity |
+| Most replicas per node | Yes (`placement.maxReplicasPerNode`; Compose `deploy.placement.max_replicas_per_node`) | `--replicas-max-per-node` | Through spread constraints or anti-affinity |
 | Priority and preemption | A service's `priority`; a task that fits nowhere stops lower ones | No | PriorityClass |
 
 ## Networking
@@ -151,11 +151,12 @@ Linux hosts, an ecosystem of tools and charts, or proven production use.
 | Exec into a task | `legion exec`, through any manager | Only on the node (`docker exec`) | `kubectl exec` |
 | Port forwarding | `legion port-forward` | No | `kubectl port-forward` |
 | Watching objects | `legion watch` | `docker events` | `kubectl get --watch` |
+| Multi-cluster CLI contexts | `legion context add|use|list|current|rm|unset` and `--context` / `LEGION_CONTEXT` (`0600` `~/.config/legion/contexts.yaml`) | `docker context` | `kubectl config use-context` (`kubeconfig`) |
 | Live view in the terminal | `legion top`: every kind of object, CPU and memory with graphs, details and YAML, a log of changes, and keys to drain, scale, roll back, move, delete, follow logs and open shells | `docker stats` (one node), `docker service ps` | `kubectl top`; k9s and others, separately |
 | Web UI | Built in (`--console-listen`): every kind of object, deploying, logs, shells, files, image details and scans, alerts, usage over 30 days, topology, replication, pools, long operations, checks before a drain or deletion, as the signed-in user; a Grafana dashboard for its metrics | No; Portainer and others, separately | The Kubernetes Dashboard, an add-on |
 | Metrics | Prometheus endpoint: cluster state (each task's state, node, image and start), ZFS space per node and Volume, and each container's CPU, memory and I/O; a Grafana dashboard | Engine metrics endpoint | metrics-server, kube-state-metrics, cAdvisor in kubelet |
 | Alerts sent | Built in: node down, pool degraded, replica stale and others, sent by `AlertReceiver`s by webhook, ntfy or SMTP | No | Prometheus Alertmanager (add-on) |
-| Packaging | rc.d script under daemon(8), newsyslog entry, release tarballs built by a script, a FreeBSD port (not yet in the ports tree); release tarballs for amd64 on GitHub | Distribution packages | Distribution packages, many installers |
+| Packaging | rc.d script under daemon(8), newsyslog entry, release tarballs built by a script, FreeBSD port (`sysutils/legion`, synced in `packaging/freebsd/port/` with CI-checked `Makefile.crates`); release tarballs for amd64 on GitHub | Distribution packages | Distribution packages, many installers |
 | Running containers by hand beside the cluster | Yes; Legion touches only its own jails and pf anchors | Yes | Not recommended |
 
 ## Not in Legion

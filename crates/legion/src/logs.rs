@@ -650,20 +650,21 @@ async fn stream_container(
         if tx.is_closed() {
             return;
         }
-        let mut stream = match LogStream::open_timed(&channel, &target, follow, tail, timestamps).await {
-            Ok(s) => s,
-            Err(_) if retry_open && !got_any_chunk && attempt < 60 => {
-                attempt += 1;
-                let backoff_ms = match attempt {
-                    1..=4 => 200,
-                    5..=12 => 350,
-                    _ => 500,
-                };
-                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                continue;
-            }
-            Err(_) => return,
-        };
+        let mut stream =
+            match LogStream::open_timed(&channel, &target, follow, tail, timestamps).await {
+                Ok(s) => s,
+                Err(_) if retry_open && !got_any_chunk && attempt < 60 => {
+                    attempt += 1;
+                    let backoff_ms = match attempt {
+                        1..=4 => 200,
+                        5..=12 => 350,
+                        _ => 500,
+                    };
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    continue;
+                }
+                Err(_) => return,
+            };
 
         let mut split = LineSplitter::default();
         let mut retryable_err = false;

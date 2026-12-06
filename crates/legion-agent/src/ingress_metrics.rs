@@ -404,8 +404,7 @@ impl WakeCoordinator {
     ) -> Result<Instant, WakeError> {
         let state = self.state(namespace, service);
         let _guard = Self::acquire_slot(&state, cfg.max_wake_queue).ok_or(WakeError::QueueFull)?;
-        let deadline =
-            Instant::now() + Duration::from_millis(cfg.wake_timeout_ms.max(100));
+        let deadline = Instant::now() + Duration::from_millis(cfg.wake_timeout_ms.max(100));
 
         // Check once before firing an RPC in case endpoints updated concurrently.
         match check_endpoint(endpoints, namespace, service) {

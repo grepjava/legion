@@ -6484,7 +6484,12 @@ pod:
         .collect();
     assert_eq!(initial_static.len(), 2);
     for t in w.tasks.iter().filter(|t| t.spec.service == "static") {
-        assert!(!t.object.metadata.labels.contains_key(legion_api::data::LABEL_DATA_DIGEST));
+        assert!(
+            !t.object
+                .metadata
+                .labels
+                .contains_key(legion_api::data::LABEL_DATA_DIGEST)
+        );
     }
     w.services
         .iter_mut()
@@ -6498,7 +6503,10 @@ pod:
         .filter(|t| t.spec.service == "static" && t.status.state == TaskState::Running)
         .map(|t| t.object.metadata.name.clone())
         .collect();
-    assert_eq!(initial_static, after_static, "opt-out service must not roll on data change");
+    assert_eq!(
+        initial_static, after_static,
+        "opt-out service must not roll on data change"
+    );
 
     // Opt-in: rollOnDataChange: true stamps digest and rolls when it changes.
     let spec_on = r#"
@@ -6532,7 +6540,11 @@ pod:
         .filter(|t| t.spec.service == "auto" && t.status.state == TaskState::Running)
         .map(|t| {
             assert_eq!(
-                t.object.metadata.labels.get(legion_api::data::LABEL_DATA_DIGEST).map(String::as_str),
+                t.object
+                    .metadata
+                    .labels
+                    .get(legion_api::data::LABEL_DATA_DIGEST)
+                    .map(String::as_str),
                 Some(d1)
             );
             t.object.metadata.name.clone()
@@ -6564,14 +6576,21 @@ pod:
         .filter(|t| t.spec.service == "auto" && t.status.state == TaskState::Running)
         .map(|t| {
             assert_eq!(
-                t.object.metadata.labels.get(legion_api::data::LABEL_DATA_DIGEST).map(String::as_str),
+                t.object
+                    .metadata
+                    .labels
+                    .get(legion_api::data::LABEL_DATA_DIGEST)
+                    .map(String::as_str),
                 Some(d2)
             );
             t.object.metadata.name.clone()
         })
         .collect();
     assert_eq!(after_auto.len(), 2);
-    assert_ne!(before_auto, after_auto, "opt-in service must replace tasks on data change");
+    assert_ne!(
+        before_auto, after_auto,
+        "opt-in service must replace tasks on data change"
+    );
     let st_after: ServiceStatus = serde_json::from_value(
         w.services
             .iter()
@@ -6655,8 +6674,8 @@ pod:
 
 #[test]
 fn compute_data_digest_hashes_runtime_refs_and_ignores_pull_secrets() {
-    use std::collections::BTreeMap;
     use crate::controller::plan::compute_data_digest;
+    use std::collections::BTreeMap;
     let spec: ServiceSpec = serde_yaml_ng::from_str(
         r#"
 replicas: 1
@@ -6682,32 +6701,58 @@ pod:
     .unwrap();
 
     let mut data: BTreeMap<(Kind, String, String), Option<Vec<u8>>> = BTreeMap::new();
-    data.insert((Kind::Config, "shop".into(), "cfg-a".into()), Some(b"v1".to_vec()));
-    data.insert((Kind::Secret, "shop".into(), "sec-b".into()), Some(b"s1".to_vec()));
-    data.insert((Kind::Secret, "shop".into(), "sec-env".into()), Some(b"e1".to_vec()));
-    data.insert((Kind::Secret, "shop".into(), "reg-cred".into()), Some(b"pull-1".to_vec()));
-    data.insert((Kind::Config, "shop".into(), "unrelated".into()), Some(b"u1".to_vec()));
+    data.insert(
+        (Kind::Config, "shop".into(), "cfg-a".into()),
+        Some(b"v1".to_vec()),
+    );
+    data.insert(
+        (Kind::Secret, "shop".into(), "sec-b".into()),
+        Some(b"s1".to_vec()),
+    );
+    data.insert(
+        (Kind::Secret, "shop".into(), "sec-env".into()),
+        Some(b"e1".to_vec()),
+    );
+    data.insert(
+        (Kind::Secret, "shop".into(), "reg-cred".into()),
+        Some(b"pull-1".to_vec()),
+    );
+    data.insert(
+        (Kind::Config, "shop".into(), "unrelated".into()),
+        Some(b"u1".to_vec()),
+    );
 
     let d0 = compute_data_digest("shop", &spec.pod, &data);
     assert_eq!(d0.len(), 32);
     assert_eq!(d0, compute_data_digest("shop", &spec.pod, &data));
 
     // Mutating imagePullSecrets or unrelated Config does not change digest.
-    data.insert((Kind::Secret, "shop".into(), "reg-cred".into()), Some(b"pull-2".to_vec()));
-    data.insert((Kind::Config, "shop".into(), "unrelated".into()), Some(b"u2".to_vec()));
+    data.insert(
+        (Kind::Secret, "shop".into(), "reg-cred".into()),
+        Some(b"pull-2".to_vec()),
+    );
+    data.insert(
+        (Kind::Config, "shop".into(), "unrelated".into()),
+        Some(b"u2".to_vec()),
+    );
     assert_eq!(d0, compute_data_digest("shop", &spec.pod, &data));
 
     // Mutating referenced Config changes digest.
-    data.insert((Kind::Config, "shop".into(), "cfg-a".into()), Some(b"v2".to_vec()));
+    data.insert(
+        (Kind::Config, "shop".into(), "cfg-a".into()),
+        Some(b"v2".to_vec()),
+    );
     let d1 = compute_data_digest("shop", &spec.pod, &data);
     assert_ne!(d0, d1);
 
     // Mutating referenced env Secret changes digest.
-    data.insert((Kind::Secret, "shop".into(), "sec-env".into()), Some(b"e2".to_vec()));
+    data.insert(
+        (Kind::Secret, "shop".into(), "sec-env".into()),
+        Some(b"e2".to_vec()),
+    );
     let d2 = compute_data_digest("shop", &spec.pod, &data);
     assert_ne!(d1, d2);
 }
-
 
 #[test]
 fn autoscale_by_rps_concurrency_and_p95_latency() {
@@ -6825,13 +6870,17 @@ pod:
 
     // Stale wake timestamp from BEFORE it scaled to 0 does NOT wake it.
     let stale_wake = w.now - Duration::from_secs(5);
-    w.memory.wakes.insert(("shop".into(), "api".into()), stale_wake);
+    w.memory
+        .wakes
+        .insert(("shop".into(), "api".into()), stale_wake);
     w.settle();
     assert_eq!(w.running().len(), 0);
 
     // Fresh WakeService timestamp wakes 0 -> 1 immediately.
     let fresh_wake = w.now;
-    w.memory.wakes.insert(("shop".into(), "api".into()), fresh_wake);
+    w.memory
+        .wakes
+        .insert(("shop".into(), "api".into()), fresh_wake);
     w.settle();
     assert_eq!(w.running().len(), 1);
     assert!(!w.scaled("api").scaled_to_zero);
@@ -6847,7 +6896,9 @@ pod:
 
     // Burst wake with 6 queued in-flight requests (concurrency target 2) wakes directly to 3!
     let burst_wake = w.now;
-    w.memory.wakes.insert(("shop".into(), "api".into()), burst_wake);
+    w.memory
+        .wakes
+        .insert(("shop".into(), "api".into()), burst_wake);
     w.memory.ingress.insert(
         ("shop".into(), "api".into()),
         crate::usage::AggregatedIngress {
@@ -6885,7 +6936,11 @@ pod:
         w.advance(5);
         let p = w.plan();
         w.apply(p.actions);
-        assert_eq!(w.scaled("api").replicas, 1, "must not scale to 0 while Preparing");
+        assert_eq!(
+            w.scaled("api").replicas,
+            1,
+            "must not scale to 0 while Preparing"
+        );
         assert!(!w.scaled("api").scaled_to_zero);
     }
 
@@ -6900,4 +6955,71 @@ pod:
     w.settle();
     assert_eq!(w.running().len(), 0);
     assert!(w.scaled("api").scaled_to_zero);
+}
+
+#[test]
+fn max_replicas_per_node_caps_placement_and_unblocks_when_raised() {
+    let mut w = World::new();
+    for n in ["n1", "n2"] {
+        w.node(n, &[]);
+    }
+    w.service(
+        "web",
+        "replicas: 3\npod: { containers: [{ name: w, image: \"w:1\" }] }\n\
+         placement: { maxReplicasPerNode: 1 }",
+    );
+    w.settle();
+    assert_eq!(w.placed("web"), ["n1", "n2"]);
+    assert_eq!(
+        waiting(&w, "web"),
+        ["no node can run it: 2 maxReplicasPerNode"]
+    );
+
+    // Raising the cap to 2 allows the 3rd replica to place immediately.
+    w.service(
+        "web",
+        "replicas: 3\npod: { containers: [{ name: w, image: \"w:1\" }] }\n\
+         placement: { maxReplicasPerNode: 2 }",
+    );
+    w.settle();
+    assert_eq!(w.placed("web").len(), 3);
+    assert!(waiting(&w, "web").is_empty());
+}
+
+#[test]
+fn dry_run_drain_flags_unschedulable_replicas_under_max_replicas_per_node() {
+    let mut w = World::new();
+    for n in ["n1", "n2"] {
+        w.node(n, &[]);
+    }
+    w.service(
+        "web",
+        "replicas: 2\npod: { containers: [{ name: w, image: \"w:1\" }] }\n\
+         placement: { maxReplicasPerNode: 1 }",
+    );
+    w.settle();
+    assert_eq!(w.placed("web"), ["n1", "n2"]);
+
+    let report = crate::controller::plan::dryrun::dry_run(
+        crate::controller::plan::dryrun::Cluster {
+            services: w.services.clone(),
+            jobs: Default::default(),
+            tasks: w.tasks.clone(),
+            nodes: w.nodes.clone(),
+            volumes: w.volumes.clone(),
+            namespaces: w.namespaces.clone(),
+        },
+        &legion_api::dryrun::Change::Drain { node: "n1".into() },
+        &crate::controller::plan::dryrun::Facts::default(),
+        w.now,
+    )
+    .unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.reason == "unplaced" && f.message.contains("maxReplicasPerNode")),
+        "expected dry_run finding for lost replica capacity, got: {:?}",
+        report.findings
+    );
 }

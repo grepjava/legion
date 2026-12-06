@@ -162,6 +162,16 @@
           >{t('Replicas')}
           <input type="number" min="0" bind:value={form.replicas} aria-label={t('Replicas')} /></label
         >
+        <label
+          >{t('Max replicas per node')} <span class="muted">{t('(empty: no limit)')}</span>
+          <input
+            type="number"
+            min="1"
+            placeholder="1"
+            bind:value={() => form.maxReplicasPerNode || null, (v) => (form.maxReplicasPerNode = Number(v) || 0)}
+            aria-label={t('Max replicas per node')}
+          />
+        </label>
         {#if isVm}
           <div class="vm-row">
             <label>

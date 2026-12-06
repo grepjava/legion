@@ -108,11 +108,7 @@ pub(crate) async fn list(
                 updated_ms: t.updated_ms,
             })
             .collect();
-        let all_manifests = reg
-            .storage
-            .list_manifests(&repo)
-            .await
-            .map_err(internal)?;
+        let all_manifests = reg.storage.list_manifests(&repo).await.map_err(internal)?;
         let tagged_digests: std::collections::HashSet<&str> =
             tags.iter().map(|t| t.digest.as_str()).collect();
         let untagged_manifests = all_manifests
@@ -134,7 +130,11 @@ pub(crate) async fn delete(
     api: &ApiService,
     req: Request<pb::RegistryDeleteRequest>,
 ) -> Result<Response<pb::RegistryDeleteResponse>, Status> {
-    let target = crate::audit::target("RegistryImage", &req.get_ref().repository, &req.get_ref().reference);
+    let target = crate::audit::target(
+        "RegistryImage",
+        &req.get_ref().repository,
+        &req.get_ref().reference,
+    );
     let audit = api.audit_point(&req, "registry-delete", target);
     let res = async {
         let caller = api.caller(&req)?;
@@ -173,7 +173,15 @@ pub(crate) async fn run_gc(
     api: &ApiService,
     req: Request<pb::RegistryGcRequest>,
 ) -> Result<Response<pb::RegistryGcResponse>, Status> {
-    let target = crate::audit::target("Registry", "", if req.get_ref().dry_run { "dry-run" } else { "gc" });
+    let target = crate::audit::target(
+        "Registry",
+        "",
+        if req.get_ref().dry_run {
+            "dry-run"
+        } else {
+            "gc"
+        },
+    );
     let audit = api.audit_point(&req, "registry-gc", target);
     let res = async {
         let caller = api.caller(&req)?;

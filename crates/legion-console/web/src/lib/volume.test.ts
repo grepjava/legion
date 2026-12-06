@@ -209,4 +209,15 @@ describe('a Route', () => {
     expect(moving.value(v)).toBe('to n2, finishing');
     expect(moving.value(volume({}, { node: 'n1' }))).toBe('');
   });
+
+  it('emits placement.maxReplicasPerNode from Guided Deploy when set', () => {
+    const out = objects({
+      ...blank('shop'),
+      name: 'web',
+      image: 'nginx:1',
+      replicas: 4,
+      maxReplicasPerNode: 2
+    }) as Record<string, Record<string, unknown>>[];
+    expect(out[0].spec.placement).toEqual({ maxReplicasPerNode: 2 });
+  });
 });

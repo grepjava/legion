@@ -1241,7 +1241,10 @@ impl Control for GrpcControl {
             namespace: namespace.to_owned(),
             service: service.to_owned(),
         };
-        match self.call(|mut c| async move { c.wake_service(req).await }).await {
+        match self
+            .call(|mut c| async move { c.wake_service(req).await })
+            .await
+        {
             Ok(resp) => Ok(resp.accepted),
             // Managers before protocol 9 lack WakeService.
             Err(ControlError::Incompatible(_)) => Ok(false),

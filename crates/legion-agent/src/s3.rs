@@ -90,7 +90,11 @@ pub(crate) async fn put_object_with_client(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        return Err(format!("PUT s3://{}/{key}: {status}{}", t.bucket, said(&text)));
+        return Err(format!(
+            "PUT s3://{}/{key}: {status}{}",
+            t.bucket,
+            said(&text)
+        ));
     }
     Ok(())
 }

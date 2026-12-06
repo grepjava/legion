@@ -97,21 +97,21 @@ pub fn parse_local_ref(image: &str) -> Result<LocalRef<'_>, String> {
     })
 }
 
-
 /// Validates a repository path `<namespace>/<name>[/<subpath>...]` and returns
 /// `(namespace, name)`.
 pub fn validate_repo(repo: &str) -> Result<(&str, &str), String> {
     if repo.contains(':') || repo.contains('@') {
         return Err(format!("invalid repository name {repo:?}"));
     }
-    let (namespace, tail) = repo.split_once('/').ok_or_else(|| {
-        format!("repository {repo:?} must be <namespace>/<name>")
-    })?;
-    crate::validate_name(namespace).map_err(|e| {
-        format!("repository {repo:?}: namespace {namespace:?}: {e}")
-    })?;
+    let (namespace, tail) = repo
+        .split_once('/')
+        .ok_or_else(|| format!("repository {repo:?} must be <namespace>/<name>"))?;
+    crate::validate_name(namespace)
+        .map_err(|e| format!("repository {repo:?}: namespace {namespace:?}: {e}"))?;
     if tail.is_empty() {
-        return Err(format!("repository {repo:?} is missing a name after {namespace}/"));
+        return Err(format!(
+            "repository {repo:?} is missing a name after {namespace}/"
+        ));
     }
     for seg in tail.split('/') {
         if !valid_repo_segment(seg) {

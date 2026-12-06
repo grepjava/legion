@@ -240,7 +240,11 @@ pub async fn sync_secret(
     };
     loop {
         let mut object = read(api.get(r#ref.clone()).await?)?;
-        let Some(ext) = object.spec.get_mut("external").and_then(|v| v.as_object_mut()) else {
+        let Some(ext) = object
+            .spec
+            .get_mut("external")
+            .and_then(|v| v.as_object_mut())
+        else {
             return Err(Status::failed_precondition(format!(
                 "{} is a static Secret (no spec.external configured)",
                 object.key()

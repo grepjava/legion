@@ -72,7 +72,12 @@ pub struct Cli {
     pub ca_cert: Option<PathBuf>,
 
     /// Built-in Legion cluster registry endpoint (`host:port`) for `local://` image references
-    #[arg(long, env = "LEGION_CLUSTER_REGISTRY", global = true, value_name = "HOST[:PORT]")]
+    #[arg(
+        long,
+        env = "LEGION_CLUSTER_REGISTRY",
+        global = true,
+        value_name = "HOST[:PORT]"
+    )]
     pub cluster_registry: Option<String>,
 
     #[command(subcommand)]
@@ -963,8 +968,8 @@ fn build_registry_client(cli: &Cli) -> Result<Client> {
             .map_err(|e| anyhow::anyhow!("loading --ca-cert: {e}"))?;
     }
     if let Some(endpoint) = &cli.cluster_registry {
-        let handle = legion_build::ClusterRegistryHandle::new(
-            legion_build::ClusterRegistryConfig {
+        let handle =
+            legion_build::ClusterRegistryHandle::new(legion_build::ClusterRegistryConfig {
                 endpoint: endpoint
                     .trim()
                     .trim_start_matches("https://")
@@ -974,8 +979,7 @@ fn build_registry_client(cli: &Cli) -> Result<Client> {
                 ca_pem: ca_pem.unwrap_or_default(),
                 cert_pem: None,
                 key_pem: None,
-            },
-        );
+            });
         client = client.with_cluster_registry(handle);
     }
     Ok(client)

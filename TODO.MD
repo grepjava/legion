@@ -27,7 +27,7 @@ In order of priority:
 16. [Request-based autoscaling and scale-to-zero](#16-request-based-autoscaling-and-scale-to-zero): built
 17. [Imperative one-liner CLI (`legion run` and `legion expose`)](#17-imperative-one-liner-cli-legion-run-and-legion-expose): built
 18. [Multiplexed Service logs and log shipping (`LogSink`)](#18-multiplexed-service-logs-and-log-shipping-logsink): built
-19. [Multi-cluster CLI contexts, `maxReplicasPerNode`, `aarch64` and FreeBSD port](#19-multi-cluster-cli-contexts-maxreplicaspernode-aarch64-and-freebsd-port): proposed (Tier 3)
+19. [Multi-cluster CLI contexts, `maxReplicasPerNode`, `aarch64` and FreeBSD port](#19-multi-cluster-cli-contexts-maxreplicaspernode-aarch64-and-freebsd-port): built
 
 ## 1. Scheduled Volume snapshots and backups
 
@@ -740,3 +740,13 @@ is not yet submitted to the ports tree.
 **Done when** `legion context use` switches seamlessly between clusters,
 `maxReplicasPerNode` is enforced in planner unit/integration tests,
 `aarch64` passes qualification, and `poudriere testport` passes cleanly.
+
+**Built** (6 December 2026), settled in `DESIGN.md` §6.16:
+- *Multi-cluster CLI contexts (`crates/legion/src/context.rs`, `main.rs`, `cli.rs`, `imperative.rs`)*:
+  stores named cluster contexts (`server`, `identity`, optional default `namespace`) in `~/.config/legion/contexts.yaml` (override via `$LEGION_CONTEXTS_FILE` or `$XDG_CONFIG_HOME/legion/contexts.yaml`) with atomic temp-file + `fsync` + `rename` writes, `0700` parent directory and `0600` file permissions on Unix (warning on looser modes). Added offline `legion context` (alias `ctx`) `list|current|use|add|rm|unset`, global `--context` / `LEGION_CONTEXT`, strict precedence (`--server`/`--identity` > `LEGION_SERVER`/`LEGION_IDENTITY` > `--context`/`LEGION_CONTEXT` > active `current` context > built-in defaults; `-n` > `LEGION_NAMESPACE` > context `namespace` > `default`), and namespace-scoped defaulting (never leaking into cluster-scoped, `-A`, stack, or manifest commands). Updated `CLI.md` and `man/legion.1`.
+- *`placement.maxReplicasPerNode` (`crates/legion-api`, `crates/legion-manager`, `crates/legion-console`)*:
+  added optional `placement.maxReplicasPerNode` (`>= 1`, `Some(0)` rejected at admission; Compose `deploy.placement.max_replicas_per_node` mapped directly) on `Service` and `Job`. Enforced in the scheduler (`controller/plan.rs`, recording rejection reason `maxReplicasPerNode`), stateful Volume migration (`controller/plan/migrate.rs`), and drain `dry_run` checks (`controller/plan/dryrun.rs`), plus Web Console Guided Deploy Basic tab and built-in `apps/services.md` docs.
+- *FreeBSD port & `aarch64` packaging/CI (`packaging/freebsd/`, `.github/workflows/ci.yml`)*:
+  regenerated `packaging/freebsd/port/Makefile.crates` against `Cargo.lock` (518 registry crates), added POSIX `packaging/freebsd/update-crates.sh` (`--check` wired into `.github/workflows/ci.yml` alongside the existing FreeBSD 15.1 `x86_64` and `aarch64` CI test matrix), and updated `packaging/freebsd/port/README.md`. Upstream `sysutils/legion` is already in the FreeBSD ports tree; bumping `DISTVERSION`/`distinfo` and running `poudriere testport` runs on release tags (`docs/RELEASING.md`), and bare-metal/VM `aarch64` lab qualification remains tracked under P0.1.
+- *Tests & qualification*:
+  unit tests in `legion-api` (`placement_max_replicas_per_node_admission`, `deploy_placement_max_replicas_per_node_maps_directly`), `legion-manager` (`max_replicas_per_node_caps_placement_and_unblocks_when_raised`, `dry_run_drain_flags_unschedulable_replicas_under_max_replicas_per_node`), `legion` (`context::tests::*`, `clap_cli_definition_is_valid`, `default_namespace_applies_to_namespaced_commands_only`, offline `cli_context_lifecycle_and_permissions`), `legion-console` web (`vitest`, `svelte-check`, `messages --check`, `vite build`), native FreeBSD `sh packaging/freebsd/update-crates.sh --check` and `mandoc -Tlint man/legion.1`, FreeBSD workspace `clippy --workspace --all-targets -- -D warnings`, and live FreeBSD 15.1 lab qualification (`crates/legion/tests/contexts_and_placement.rs::contexts_and_max_replicas_per_node_work_live`, registered in `scripts/legion.qualify`: passed in 46s on `lab1`, `15.1-RELEASE-p7`, 0 leftovers / 0 foreign).

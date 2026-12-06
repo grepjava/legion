@@ -2468,7 +2468,6 @@ fn fit_widths_caps_wide_text_columns_on_narrow_terminals() {
     assert!(widths[7] < 64, "{widths:?}");
 }
 
-
 #[test]
 fn git_repos_are_listed_and_support_sync_suspend_and_events() {
     let mut m = cluster();
@@ -2575,7 +2574,8 @@ fn network_tab_shows_weighted_canary_route_controls() {
             && row.contains("api-v2")
             && row.contains("20%")
             && row.contains("stripPrefix")
-            && row.contains("rate=50/s") && row.contains("matches=1")
+            && row.contains("rate=50/s")
+            && row.contains("matches=1")
             && row.contains("cors"),
         "{row}"
     );
@@ -2608,5 +2608,8 @@ fn summary_shows_enabled_cluster_registry() {
         ..Default::default()
     });
     let text = draw::plain_summary(&m);
-    assert!(text.contains("registry 10.0.0.1:7490 (3 repos, 4Mi)"), "{text}");
+    assert!(
+        text.contains("registry 10.0.0.1:7490 (3 repos, 4Mi)"),
+        "{text}"
+    );
 }

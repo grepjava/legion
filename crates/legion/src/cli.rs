@@ -77,7 +77,11 @@ pub(crate) fn marked_image(image: &str, status: &serde_json::Value) -> String {
 
 /// A Volume's mode in a cell: `filesystem`, `block`, or `block (thin)`.
 pub(crate) fn volume_mode_cell(spec: &serde_json::Value) -> String {
-    match spec.get("volumeMode").and_then(|v| v.as_str()).unwrap_or("") {
+    match spec
+        .get("volumeMode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+    {
         "block" => {
             if spec
                 .get("sparse")
@@ -424,7 +428,9 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
         }
     }
     match command {
-        Command::Daemon { .. } | Command::NodeResolver { .. } => unreachable!("handled in main"),
+        Command::Daemon { .. } | Command::NodeResolver { .. } | Command::Context { .. } => {
+            unreachable!("handled in main")
+        }
         Command::Init => {
             let status = cluster.init(InitRequest {}).await?.into_inner();
             println!(
@@ -971,7 +977,7 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
         }
         Command::Run(run_args) => {
             let to_apply = crate::imperative::build_run_objects(&run_args)?;
-            let namespace = run_args.namespace.trim();
+            let namespace = run_args.namespace.as_deref().unwrap_or("default").trim();
             if namespace != "default" {
                 let found = objects
                     .get(ObjectRef {
@@ -2838,7 +2844,7 @@ async fn connect(server: &str, identity: &Path) -> anyhow::Result<Channel> {
 }
 
 /// Accepts `Service`, `service`, `services` and short forms such as `svc`.
-fn parse_kind(s: &str) -> anyhow::Result<Kind> {
+pub(crate) fn parse_kind(s: &str) -> anyhow::Result<Kind> {
     let lower = s.to_ascii_lowercase();
     let alias = match lower.as_str() {
         "svc" => Some(Kind::Service),
@@ -3152,7 +3158,9 @@ fn print_objects(
                             .unwrap_or_else(|| "-".into());
                         let scope = match spec.as_ref() {
                             Some(sp) if sp.all_namespaces => "all-namespaces".to_owned(),
-                            Some(sp) if sp.service.is_some() => sp.service.clone().unwrap_or_default(),
+                            Some(sp) if sp.service.is_some() => {
+                                sp.service.clone().unwrap_or_default()
+                            }
                             Some(sp) if !sp.selector.is_empty() => sp
                                 .selector
                                 .iter()
@@ -3176,7 +3184,15 @@ fn print_objects(
                     })
                     .collect();
                 print_table(
-                    ["NAMESPACE", "NAME", "DESTINATION", "SCOPE", "SENT", "DROPPED", "ERRORS"],
+                    [
+                        "NAMESPACE",
+                        "NAME",
+                        "DESTINATION",
+                        "SCOPE",
+                        "SENT",
+                        "DROPPED",
+                        "ERRORS",
+                    ],
                     &rows,
                 );
             }
@@ -3225,7 +3241,15 @@ fn print_objects(
                     })
                     .collect();
                 print_table(
-                    ["NAMESPACE", "NAME", "REF", "COMMIT", "MANAGED", "STATE", "LAST SYNC"],
+                    [
+                        "NAMESPACE",
+                        "NAME",
+                        "REF",
+                        "COMMIT",
+                        "MANAGED",
+                        "STATE",
+                        "LAST SYNC",
+                    ],
                     &rows,
                 );
             }
@@ -3236,7 +3260,12 @@ fn print_objects(
                         let source = o
                             .spec
                             .get("external")
-                            .and_then(|e| serde_json::from_value::<legion_api::data::ExternalSecret>(e.clone()).ok())
+                            .and_then(|e| {
+                                serde_json::from_value::<legion_api::data::ExternalSecret>(
+                                    e.clone(),
+                                )
+                                .ok()
+                            })
                             .map(|ext| ext.provider_name().to_owned())
                             .unwrap_or_else(|| "static".to_owned());
                         let state = if source == "static" {
@@ -3272,21 +3301,18 @@ fn print_objects(
                 let rows: Vec<[String; 7]> = objects
                     .iter()
                     .map(|o| {
-                        let sp = serde_json::from_value::<legion_api::route::RouteSpec>(
-                            o.spec.clone(),
-                        )
-                        .unwrap_or_else(|_| legion_api::route::RouteSpec {
-                            path: "/".into(),
-                            ..Default::default()
-                        });
+                        let sp =
+                            serde_json::from_value::<legion_api::route::RouteSpec>(o.spec.clone())
+                                .unwrap_or_else(|_| legion_api::route::RouteSpec {
+                                    path: "/".into(),
+                                    ..Default::default()
+                                });
                         let backends = if !sp.backends.is_empty() {
-                            let total: u64 =
-                                sp.backends.iter().map(|b| u64::from(b.weight)).sum();
+                            let total: u64 = sp.backends.iter().map(|b| u64::from(b.weight)).sum();
                             sp.backends
                                 .iter()
                                 .map(|b| {
-                                    let port =
-                                        b.port.map(|p| format!(":{p}")).unwrap_or_default();
+                                    let port = b.port.map(|p| format!(":{p}")).unwrap_or_default();
                                     let pct = (u64::from(b.weight) * 100 + total / 2)
                                         .checked_div(total)
                                         .unwrap_or(0);
@@ -3347,7 +3373,15 @@ fn print_objects(
                     })
                     .collect();
                 print_table(
-                    ["NAMESPACE", "NAME", "HOST", "PATH", "BACKENDS", "CONTROLS", "TLS"],
+                    [
+                        "NAMESPACE",
+                        "NAME",
+                        "HOST",
+                        "PATH",
+                        "BACKENDS",
+                        "CONTROLS",
+                        "TLS",
+                    ],
                     &rows,
                 );
             }
@@ -4333,10 +4367,7 @@ async fn secret_cmd(objects: &mut Objects, command: crate::SecretCommand) -> any
                 if updated {
                     match st.state {
                         legion_api::data::ExternalSecretState::Synced => {
-                            println!(
-                                "{ns}/{name}: synced ({}, {})",
-                                st.provider, st.digest
-                            );
+                            println!("{ns}/{name}: synced ({}, {})", st.provider, st.digest);
                             return Ok(());
                         }
                         legion_api::data::ExternalSecretState::Error => {
@@ -4484,7 +4515,11 @@ async fn gitrepo(objects: &mut Objects, command: crate::GitRepoCommand) -> anyho
             println!("State:      {phase}");
             println!(
                 "Commit:     {}",
-                if st.commit.is_empty() { "-" } else { &st.commit }
+                if st.commit.is_empty() {
+                    "-"
+                } else {
+                    &st.commit
+                }
             );
             let last_sync = st
                 .last_sync_ms
@@ -4530,11 +4565,16 @@ async fn gitrepo(objects: &mut Objects, command: crate::GitRepoCommand) -> anyho
             }
             if diff {
                 if st.diff.is_empty() {
-                    println!("
-(no diff from last sync)");
+                    println!(
+                        "
+(no diff from last sync)"
+                    );
                 } else {
-                    println!("
-{}", st.diff);
+                    println!(
+                        "
+{}",
+                        st.diff
+                    );
                 }
             }
             Ok(())

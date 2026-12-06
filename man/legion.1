@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
-.Dd November 16, 2026
+.Dd December 6, 2026
 .Dt LEGION 1
 .Os
 .Sh NAME
@@ -7,6 +7,7 @@
 .Nd container and VM orchestrator, image builder, and local jail runner for FreeBSD
 .Sh SYNOPSIS
 .Nm
+.Op Fl -context Ar name
 .Op Fl -server Ar host:port
 .Op Fl -identity Ar path
 .Ar command
@@ -44,6 +45,14 @@ and the standalone local jail/VM runner
 .Pq Nm Cm local .
 .Sh GLOBAL OPTIONS
 .Bl -tag -width Ds
+.It Fl -context Ar name
+Named cluster context from
+.Pa ~/.config/legion/contexts.yaml .
+Overrides
+.Ev LEGION_CONTEXT
+and the file's active
+.Li current
+context.
 .It Fl -server Ar host:port
 Manager gRPC endpoint.
 Overrides
@@ -97,6 +106,12 @@ Initialize a new cluster with the reached manager as its first member.
 Print or rotate the cluster join token for the given role.
 .It Cm join Ar token Fl -manager Ar host:port Op Ar options
 Join an existing cluster before starting the daemon.
+.It Cm context Ar list|current|use|add|rm|unset
+Manage named cluster contexts in
+.Pa ~/.config/legion/contexts.yaml
+(alias
+.Cm ctx ,
+mode 0600, atomic writes).
 .It Cm status
 Show the reached manager's view of the cluster.
 .It Cm doctor Oo Fl -zfs-root Ar dataset Oc Oo Fl -json Oc
@@ -142,6 +157,12 @@ prints the check, changes nothing, and exits 1 if anything blocks.
 .El
 .Sh WORKLOAD AND OBSERVABILITY COMMANDS
 .Bl -tag -width Ds
+.It Cm run Ar name Fl -image Ar image Op Ar options
+Create or update a Service (and optional Volume or Route) from flags, or emit YAML with
+.Fl -dry-run .
+.It Cm expose Ar service Fl -host Ar host Op Ar options
+Create or update a Route exposing a Service, or emit YAML with
+.Fl -dry-run .
 .It Cm apply Fl f Ar file|-
 Create or update objects from YAML or JSON.
 .It Cm diff Fl f Ar file|-
@@ -317,6 +338,14 @@ unless it still holds containers.
 .It Ev LEGION_SERVER
 Default manager address for
 .Fl -server .
+.It Ev LEGION_CONTEXT
+Default cluster context name for
+.Fl -context .
+.It Ev LEGION_CONTEXTS_FILE
+Override the path to
+.Pa contexts.yaml .
+.It Ev LEGION_NAMESPACE
+Default namespace for namespaced subcommands (overrides context namespace).
 .It Ev LEGION_IDENTITY
 Default client credentials PEM path for
 .Fl -identity .
@@ -336,6 +365,8 @@ and
 .El
 .Sh FILES
 .Bl -tag -width Ds
+.It Pa ~/.config/legion/contexts.yaml
+Multi-cluster CLI contexts (mode 0600).
 .It Pa /var/db/legion/
 Default daemon data directory and
 .Pa admin.pem

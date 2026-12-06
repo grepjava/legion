@@ -2447,6 +2447,12 @@ fn schedule(
                 *reasons.entry("anti-affinity").or_default() += 1;
                 continue;
             }
+            if let Some(cap) = placement.max_replicas_per_node
+                && on(name) >= cap
+            {
+                *reasons.entry("maxReplicasPerNode").or_default() += 1;
+                continue;
+            }
             let l = load.get(name).cloned().unwrap_or_default();
             let alloc = n.status.allocatable;
             if exceeds(l.cpu, requests.cpu.0, alloc.cpu.0)

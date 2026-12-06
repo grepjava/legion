@@ -86,9 +86,8 @@ impl BareGitHttp {
                                 let _ = stream.write_all(&bytes);
                                 continue;
                             }
-                            let _ = stream.write_all(
-                                b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n",
-                            );
+                            let _ = stream
+                                .write_all(b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n");
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -128,16 +127,12 @@ fn http_get(addr: &str, host: &str, path: &str) -> Result<(u16, String), String>
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
-    let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-    );
+    let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     stream
         .write_all(req.as_bytes())
         .map_err(|e| e.to_string())?;
     let mut raw = String::new();
-    stream
-        .read_to_string(&mut raw)
-        .map_err(|e| e.to_string())?;
+    stream.read_to_string(&mut raw).map_err(|e| e.to_string())?;
     let (head, body) = raw
         .split_once("\r\n\r\n")
         .ok_or_else(|| format!("malformed HTTP response: {raw:?}"))?;
@@ -288,15 +283,20 @@ fn a_git_repo_reconciles_heals_drift_and_prunes() {
                 && t["status"]["ready"] == Value::Bool(true)
         })
     });
-    wait("ingress serves from-git-v1", 60, || {
-        matches!(http_get(INGRESS, "gitops.test", "/"), Ok((200, ref body)) if body == "from-git-v1")
-    });
+    wait(
+        "ingress serves from-git-v1",
+        60,
+        || matches!(http_get(INGRESS, "gitops.test", "/"), Ok((200, ref body)) if body == "from-git-v1"),
+    );
 
     step("introduce out-of-band drift on Config/banner and Service/web, then heal on sync");
     let drift_file = lab.dir.join("drift.yaml");
     let svc_drift = std::fs::read_to_string(work.join("deploy/02-service.yaml"))
         .unwrap()
-        .replace("metadata: { name: web }", "metadata: { name: web, namespace: gitops }")
+        .replace(
+            "metadata: { name: web }",
+            "metadata: { name: web, namespace: gitops }",
+        )
         .replace("replicas: 1", "replicas: 2");
     std::fs::write(
         &drift_file,
@@ -320,7 +320,9 @@ fn a_git_repo_reconciles_heals_drift_and_prunes() {
     let healed_spec: legion_api::data::DataSpec =
         serde_json::from_value(healed_cfg["spec"].clone()).unwrap();
     assert_eq!(
-        String::from_utf8(healed_spec.bytes().unwrap()).unwrap().trim(),
+        String::from_utf8(healed_spec.bytes().unwrap())
+            .unwrap()
+            .trim(),
         "from-git-v1"
     );
     let svc_json: Value =
@@ -337,7 +339,10 @@ fn a_git_repo_reconciles_heals_drift_and_prunes() {
     .unwrap();
     std::fs::remove_file(work.join("deploy/03-route.yaml")).unwrap();
     git(&work, &["add", "-A"]);
-    git(&work, &["commit", "-m", "v2: update banner and prune route"]);
+    git(
+        &work,
+        &["commit", "-m", "v2: update banner and prune route"],
+    );
     git(&work, &["push", "origin", "main"]);
     git(&bare, &["update-server-info"]);
 
@@ -359,7 +364,9 @@ fn a_git_repo_reconciles_heals_drift_and_prunes() {
     let banner_spec: legion_api::data::DataSpec =
         serde_json::from_value(cfg_json["spec"].clone()).unwrap();
     assert_eq!(
-        String::from_utf8(banner_spec.bytes().unwrap()).unwrap().trim(),
+        String::from_utf8(banner_spec.bytes().unwrap())
+            .unwrap()
+            .trim(),
         "from-git-v2"
     );
 

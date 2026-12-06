@@ -537,8 +537,11 @@ async fn external_secrets_providers_failure_retention_rbac_and_auto_rollout() {
                 last_st = Some((bytes, st));
                 tokio::time::sleep(Duration::from_millis(80)).await;
             }
-        }).await;
-        if res.is_err() { panic!("timed out on {name}: last={last_st:?}"); }
+        })
+        .await;
+        if res.is_err() {
+            panic!("timed out on {name}: last={last_st:?}");
+        }
     }
 
     // Verify AWS SigV4 & Vault headers were actually sent.
@@ -667,11 +670,11 @@ async fn external_secrets_providers_failure_retention_rbac_and_auto_rollout() {
         .into_inner();
     tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(snap) = alert_stream.message().await.unwrap() {
-            if snap
-                .alerts
-                .iter()
-                .any(|a| a.kind == "external-secret-sync-failed" && a.object == "Secret/db-pass" && a.namespace == "default")
-            {
+            if snap.alerts.iter().any(|a| {
+                a.kind == "external-secret-sync-failed"
+                    && a.object == "Secret/db-pass"
+                    && a.namespace == "default"
+            }) {
                 return;
             }
         }
@@ -758,14 +761,12 @@ async fn external_secrets_providers_failure_retention_rbac_and_auto_rollout() {
                     .await
                     .unwrap()
                     .into_inner();
-                let auto = list
-                    .objects
-                    .iter()
-                    .find(|t| t.labels.get("legion.service").map(String::as_str) == Some("svc-auto"))?;
-                let stat = list
-                    .objects
-                    .iter()
-                    .find(|t| t.labels.get("legion.service").map(String::as_str) == Some("svc-static"))?;
+                let auto = list.objects.iter().find(|t| {
+                    t.labels.get("legion.service").map(String::as_str) == Some("svc-auto")
+                })?;
+                let stat = list.objects.iter().find(|t| {
+                    t.labels.get("legion.service").map(String::as_str) == Some("svc-static")
+                })?;
                 let d = auto.labels.get(LABEL_DATA_DIGEST)?.clone();
                 assert!(!stat.labels.contains_key(LABEL_DATA_DIGEST));
                 Some((
@@ -842,11 +843,11 @@ async fn external_secrets_providers_failure_retention_rbac_and_auto_rollout() {
     // Alert MUST clear once `db-pass` recovers.
     tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(snap) = alert_stream.message().await.unwrap() {
-            if !snap
-                .alerts
-                .iter()
-                .any(|a| a.kind == "external-secret-sync-failed" && a.object == "Secret/db-pass" && a.namespace == "default")
-            {
+            if !snap.alerts.iter().any(|a| {
+                a.kind == "external-secret-sync-failed"
+                    && a.object == "Secret/db-pass"
+                    && a.namespace == "default"
+            }) {
                 return;
             }
         }

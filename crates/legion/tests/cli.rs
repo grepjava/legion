@@ -199,14 +199,18 @@ spec: { pod: { containers: [{ name: db, image: postgres:17 }] } }
         "{selected}"
     );
     // A list of one is still a list, in JSON; a get is the object.
-    let one: serde_json::Value =
-        serde_json::from_str(&ok(&d, &["list", "svc", "-A", "-l", "tier=front", "-o", "json"]))
-            .unwrap();
+    let one: serde_json::Value = serde_json::from_str(&ok(
+        &d,
+        &["list", "svc", "-A", "-l", "tier=front", "-o", "json"],
+    ))
+    .unwrap();
     assert_eq!(one.as_array().map(Vec::len), Some(1), "{one}");
     assert_eq!(one[0]["metadata"]["name"], "web", "{one}");
-    let got: serde_json::Value =
-        serde_json::from_str(&ok(&d, &["get", "service", "web", "-n", "shop", "-o", "json"]))
-            .unwrap();
+    let got: serde_json::Value = serde_json::from_str(&ok(
+        &d,
+        &["get", "service", "web", "-n", "shop", "-o", "json"],
+    ))
+    .unwrap();
     assert_eq!(got["metadata"]["name"], "web", "{got}");
 
     let yaml = ok(&d, &["get", "service", "web", "-n", "shop"]);
@@ -1148,7 +1152,6 @@ fn the_audit_trail_lists_changes_and_narrows() {
     assert!(table.contains("Namespace/kept"), "{table}");
 }
 
-
 /// End-to-end GitOps through the real daemon and CLI: reconcile from a live
 /// bare Git repo over HTTP, detect and heal out-of-band drift on sync,
 /// suspend/resume, update on commit 2, and prune removed manifests.
@@ -1232,7 +1235,8 @@ fn gitops_reconciles_heals_drift_and_prunes_via_cli() {
                             let _ = stream.write_all(&bytes);
                             continue;
                         }
-                        let _ = stream.write_all(b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                        let _ = stream
+                            .write_all(b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n");
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1259,10 +1263,16 @@ fn gitops_reconciles_heals_drift_and_prunes_via_cli() {
     assert!(sync1.contains("synced"), "{sync1}");
 
     let table = ok(&d, &["list", "gitrepo", "-n", "gitops"]);
-    assert!(table.contains("demo") && table.contains("synced"), "{table}");
+    assert!(
+        table.contains("demo") && table.contains("synced"),
+        "{table}"
+    );
 
     let status_out = ok(&d, &["gitrepo", "status", "demo", "-n", "gitops", "--diff"]);
-    assert!(status_out.contains("greeting") && status_out.contains("extra"), "{status_out}");
+    assert!(
+        status_out.contains("greeting") && status_out.contains("extra"),
+        "{status_out}"
+    );
 
     // Out-of-band drift on `greeting`: overwrite it manually, then sync to self-heal.
     let drift_file = repo_dir.path().join("drift.yaml");
@@ -1274,9 +1284,11 @@ fn gitops_reconciles_heals_drift_and_prunes_via_cli() {
     ok(&d, &["apply", "-f", drift_file.to_str().unwrap()]);
     let healed = ok(&d, &["gitrepo", "sync", "demo", "-n", "gitops", "--wait"]);
     assert!(healed.contains("synced"), "{healed}");
-    let cfg_json: serde_json::Value =
-        serde_json::from_str(&ok(&d, &["get", "config", "greeting", "-n", "gitops", "-o", "json"]))
-            .unwrap();
+    let cfg_json: serde_json::Value = serde_json::from_str(&ok(
+        &d,
+        &["get", "config", "greeting", "-n", "gitops", "-o", "json"],
+    ))
+    .unwrap();
     let decoded = serde_json::from_value::<legion_api::data::DataSpec>(cfg_json["spec"].clone())
         .unwrap()
         .bytes()
@@ -1302,10 +1314,15 @@ fn gitops_reconciles_heals_drift_and_prunes_via_cli() {
     git(&bare, &["update-server-info"]);
 
     let sync2 = ok(&d, &["gitrepo", "sync", "demo", "-n", "gitops", "--wait"]);
-    assert!(sync2.contains("synced") && sync2.contains("1 managed"), "{sync2}");
-    let cfg2_json: serde_json::Value =
-        serde_json::from_str(&ok(&d, &["get", "config", "greeting", "-n", "gitops", "-o", "json"]))
-            .unwrap();
+    assert!(
+        sync2.contains("synced") && sync2.contains("1 managed"),
+        "{sync2}"
+    );
+    let cfg2_json: serde_json::Value = serde_json::from_str(&ok(
+        &d,
+        &["get", "config", "greeting", "-n", "gitops", "-o", "json"],
+    ))
+    .unwrap();
     let decoded2 = serde_json::from_value::<legion_api::data::DataSpec>(cfg2_json["spec"].clone())
         .unwrap()
         .bytes()
@@ -1362,7 +1379,10 @@ spec:
 
     ok(&d, &["apply", "-f", route_file.to_str().unwrap()]);
     let table = ok(&d, &["list", "route", "-n", "default"]);
-    assert!(table.contains("BACKENDS") && table.contains("CONTROLS"), "{table}");
+    assert!(
+        table.contains("BACKENDS") && table.contains("CONTROLS"),
+        "{table}"
+    );
     assert!(
         table.contains("api-v1 (90%), api-v2:8080 (10%)")
             && table.contains("matches(1)")
@@ -1392,5 +1412,8 @@ spec:
     )
     .unwrap();
     let bad_out = legion(&d, &["apply", "-f", bad_file.to_str().unwrap()]);
-    assert!(!bad_out.status.success(), "expected admission to reject stripPrefix + rewritePath");
+    assert!(
+        !bad_out.status.success(),
+        "expected admission to reject stripPrefix + rewritePath"
+    );
 }

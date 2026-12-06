@@ -662,7 +662,14 @@ async fn fetch_s3(store: &Store, ns: &str, s: &S3SecretSource) -> Result<Vec<u8>
             } else {
                 format!("{}/{}", s3t.prefix.trim_matches('/'), s.key)
             };
-            (ep, s3t.region, s3t.bucket, creds, key_path, s3t.virtual_hosted)
+            (
+                ep,
+                s3t.region,
+                s3t.bucket,
+                creds,
+                key_path,
+                s3t.virtual_hosted,
+            )
         } else {
             let ep = s
                 .endpoint

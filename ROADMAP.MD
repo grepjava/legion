@@ -537,7 +537,7 @@ binary (no CRDs, admission webhooks or Helm). Actionable proposals live in
   forwarding JSON logs to Loki, S3, OpenTelemetry or syslog.
   *Starting points:* `crates/legion/src/cli.rs`, `crates/legion-agent/src/logs.rs`,
   `crates/legion-console/web/`.
-- **P4.9 — Multi-cluster CLI contexts, `maxReplicasPerNode`, `aarch64` & FreeBSD port** ([TODO.MD #19](TODO.MD#19-multi-cluster-cli-contexts-maxreplicaspernode-aarch64-and-freebsd-port)):
+- **P4.9 — Multi-cluster CLI contexts, `maxReplicasPerNode`, `aarch64` & FreeBSD port** ([TODO.MD #19](TODO.MD#19-multi-cluster-cli-contexts-maxreplicaspernode-aarch64-and-freebsd-port)) — *built*:
   add named CLI contexts (`legion context use`), `placement.maxReplicasPerNode`,
   `aarch64` FreeBSD lab qualification, and submit/maintain the FreeBSD port
   (`sysutils/legion`).
@@ -551,10 +551,8 @@ live behavior on the disposable FreeBSD 15 lab (`scripts/qualify`).
 
 ## What is left
 
-- Cut `v0.4.0` from `main` (all TODO items 1–10 and FreeBSD 15.1 lab
-  qualification complete).
-- P4 competitive platform milestones ([TODO.MD](TODO.MD) items 11–19).
-- The FreeBSD port's submission (`sysutils/legion`, `poudriere testport`).
+- Cut `v0.4.0` from `main` (TODO items 1–19 built and live-qualified on FreeBSD 15.1; item 4 explicitly deferred).
+- FreeBSD port release update (`sysutils/legion` `DISTVERSION`/`distinfo` refresh and `poudriere testport` on release tag).
 - Scaling past the measured sizes (P3), parked until a user needs it.
 - From P0.1: `aarch64` and real hardware in qualification.
 - In the web console: pausing a task (`CONSOLE.md`).

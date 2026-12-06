@@ -286,7 +286,11 @@ impl BoundedBuffer {
         } else {
             None
         };
-        for raw in self.front_spill.iter().chain(mem_slice.into_iter().flatten()) {
+        for raw in self
+            .front_spill
+            .iter()
+            .chain(mem_slice.into_iter().flatten())
+        {
             if out.len() >= cap {
                 break;
             }
@@ -1292,7 +1296,12 @@ mod tests {
             task: "web-1-abc".into(),
             container: "app".into(),
             node: "n1".into(),
-            stream: if i.is_multiple_of(2) { "stdout" } else { "stderr" }.into(),
+            stream: if i.is_multiple_of(2) {
+                "stdout"
+            } else {
+                "stderr"
+            }
+            .into(),
             line: format!("log-line-{i:04}-payload-padding-0123456789"),
         }
     }

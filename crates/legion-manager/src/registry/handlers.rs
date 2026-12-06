@@ -17,9 +17,9 @@ use axum::routing::{any, get};
 use futures::StreamExt;
 use legion_api::registry::validate_repo;
 
-use crate::api::ApiService;
 use super::State as RegistryState;
 use super::auth::{self, Action, CallerAuth};
+use crate::api::ApiService;
 
 const API_VERSION_HEADER: HeaderName = HeaderName::from_static("docker-distribution-api-version");
 const DIGEST_HEADER: HeaderName = HeaderName::from_static("docker-content-digest");

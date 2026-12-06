@@ -37,13 +37,7 @@ pub(crate) const INITIAL_BACKOFF: Duration = Duration::from_secs(5);
 pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 /// All files maintained inside the identity directory.
-const CORE_FILES: [&str; 5] = [
-    "cert.pem",
-    "key.pem",
-    "ca.pem",
-    "bundle.pem",
-    "spiffe-id",
-];
+const CORE_FILES: [&str; 5] = ["cert.pem", "key.pem", "ca.pem", "bundle.pem", "spiffe-id"];
 
 /// Current state of a running task's workload identity, tracked by its worker
 /// to schedule auto-rotation at 2/3 TTL and on cluster CA rotation.
@@ -303,10 +297,7 @@ mod tests {
             )
             .unwrap();
         let (not_after, _) = legion_pki::validity(&cert_pem).unwrap();
-        let expires_ms = not_after
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as i64;
+        let expires_ms = not_after.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
         (
             IssuedWorkloadIdentity {
                 cert_pem,
@@ -331,15 +322,28 @@ mod tests {
         let (issued1, key1) = sample_issued(&ca, spiffe, "jwt.one.sig");
         write_atomic(&dir, 1, &issued1, &key1).unwrap();
 
-        assert_eq!(std::fs::read_to_string(dir.join("cert.pem")).unwrap(), issued1.cert_pem);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("cert.pem")).unwrap(),
+            issued1.cert_pem
+        );
         assert_eq!(std::fs::read_to_string(dir.join("key.pem")).unwrap(), key1);
-        assert_eq!(std::fs::read_to_string(dir.join("ca.pem")).unwrap(), issued1.ca_pem);
-        assert_eq!(std::fs::read_to_string(dir.join("spiffe-id")).unwrap().trim(), spiffe);
-        assert_eq!(std::fs::read_to_string(dir.join("token")).unwrap(), "jwt.one.sig");
-        let parsed = legion_pki::Bundle::parse(
-            &std::fs::read_to_string(dir.join("bundle.pem")).unwrap(),
-        )
-        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("ca.pem")).unwrap(),
+            issued1.ca_pem
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("spiffe-id"))
+                .unwrap()
+                .trim(),
+            spiffe
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("token")).unwrap(),
+            "jwt.one.sig"
+        );
+        let parsed =
+            legion_pki::Bundle::parse(&std::fs::read_to_string(dir.join("bundle.pem")).unwrap())
+                .unwrap();
         assert_eq!(parsed.cert_pem, issued1.cert_pem);
         assert_eq!(parsed.key_pem, key1);
 
@@ -352,7 +356,10 @@ mod tests {
         let (issued2, key2) = sample_issued(&ca, spiffe, "");
         write_atomic(&dir, 2, &issued2, &key2).unwrap();
 
-        assert_eq!(std::fs::read_to_string(dir.join("cert.pem")).unwrap(), issued2.cert_pem);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("cert.pem")).unwrap(),
+            issued2.cert_pem
+        );
         assert_ne!(issued1.cert_pem, issued2.cert_pem);
         assert!(!dir.join("..data_1").exists());
         assert!(dir.join("..data_2").exists());
@@ -361,6 +368,9 @@ mod tests {
         let inspected2 = inspect_existing(root.path(), uid, Duration::from_secs(300)).unwrap();
         assert_eq!(inspected2.generation, 2);
         let delay = next_rotation_delay(inspected2.expires_ms, Duration::from_secs(300));
-        assert!(delay > Duration::from_secs(150) && delay <= Duration::from_secs(210), "{delay:?}");
+        assert!(
+            delay > Duration::from_secs(150) && delay <= Duration::from_secs(210),
+            "{delay:?}"
+        );
     }
 }

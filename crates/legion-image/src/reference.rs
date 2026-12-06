@@ -225,7 +225,12 @@ pub fn registry_of(key: &str) -> String {
 impl fmt::Display for Reference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_cluster_registry() {
-            write!(f, "{}{}", legion_api::registry::LOCAL_SCHEME, self.repository)?;
+            write!(
+                f,
+                "{}{}",
+                legion_api::registry::LOCAL_SCHEME,
+                self.repository
+            )?;
         } else {
             write!(f, "{}/{}", self.registry, self.repository)?;
         }
@@ -294,8 +299,14 @@ mod tests {
         assert_eq!(cr.cluster_namespace(), Some("default"));
         assert_eq!(cr.to_string(), "local://default/app:1");
         let d = format!("sha256:{}", "b".repeat(64));
-        assert_eq!(cr.by_digest(&d).to_string(), format!("local://default/app@{d}"));
-        assert_eq!(Reference::parse(&cr.by_digest(&d).to_string()).unwrap(), cr.by_digest(&d));
+        assert_eq!(
+            cr.by_digest(&d).to_string(),
+            format!("local://default/app@{d}")
+        );
+        assert_eq!(
+            Reference::parse(&cr.by_digest(&d).to_string()).unwrap(),
+            cr.by_digest(&d)
+        );
         assert_eq!(local("localhost/app:2"), "localhost/app:2");
         assert_eq!(local("ghcr.io/me/app:v1"), "ghcr.io/me/app:v1");
         assert_eq!(local("registry:5000/app"), "registry:5000/app:latest");

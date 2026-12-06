@@ -2666,6 +2666,42 @@ Two complementary observability primitives cover interactive multi-replica debug
     - Agents report per-sink counters (`sent`, `dropped`, `errors`, `bufferedBytes`, `lastSentMs`, `lastError`, `lastErrorMs`) via `HeartbeatRequest.logsinks_json` (throttled and on error transitions); the leader aggregates per-node status onto `LogSink.status.nodes` and exposes `legion_logsink_lines_sent_total`, `legion_logsink_lines_dropped_total`, `legion_logsink_errors_total`, and `legion_logsink_buffered_bytes` on `/metrics`.
     - Protocol < 10 agents ignore `LogSink` shipping cleanly; protocol-10 agents tolerate `Unimplemented` from protocol < 10 managers without disrupting workloads.
 
+### 6.16 Multi-cluster CLI contexts, `placement.maxReplicasPerNode`, and FreeBSD distribution
+
+Three operational improvements round out multi-cluster workflows, replica density control, and FreeBSD packaging with zero agent protocol changes:
+
+- **Multi-cluster CLI contexts (`legion context`, alias `ctx`)**:
+  - **File location**: `$LEGION_CONTEXTS_FILE` when set and non-empty; else `$XDG_CONFIG_HOME/legion/contexts.yaml`; else `$HOME/.config/legion/contexts.yaml` (`%USERPROFILE%\.config\legion\contexts.yaml` on Windows).
+  - **Schema** (YAML, `deny_unknown_fields`):
+    ```yaml
+    current: prod
+    contexts:
+      prod:
+        server: 10.78.0.10:7470
+        identity: /home/ops/.config/legion/prod-admin.pem
+        namespace: shop       # optional default namespace for namespaced commands
+    ```
+  - **Security & permissions**: `contexts.yaml` stores connection references only (`server`, `identity` file path, optional `namespace`) — never inline private keys. Parent directories are created with mode `0700` and writes are atomic (temp file + rename) with mode `0600` on Unix. Loading an existing file whose permissions expose group/other bits (`mode & 0o077 != 0`) emits a warning to stderr.
+  - **Subcommands** (all offline, requiring no cluster connection):
+    - `legion context add <name> --server <addr> --identity <path> [--namespace <ns>] [--use]`
+    - `legion context use <name>`
+    - `legion context current`
+    - `legion context unset`
+    - `legion context list [-o table|yaml|json]`
+    - `legion context rm <name>`
+  - **Precedence** (highest to lowest):
+    1. Explicit CLI flags (`--server`, `--identity`, subcommand `-n/--namespace`).
+    2. Environment variables (`LEGION_SERVER`, `LEGION_IDENTITY`, `LEGION_NAMESPACE`).
+    3. Selected context (`--context <name>` > `LEGION_CONTEXT` > `current` in `contexts.yaml`). An explicit `--context`/`LEGION_CONTEXT` or `current` pointing to an unknown context fails loudly rather than silently targeting localhost.
+    4. Built-in defaults (`127.0.0.1:7470`, `/var/db/legion/admin.pem`, `default`).
+  - **Default namespace scoping**: a context `namespace` (or `LEGION_NAMESPACE`) replaces the `"default"` fallback on namespaced commands (`get`/`list`/`delete` on namespaced kinds, `run`, `expose`, `logs`, `exec`, `port-forward`, `scale`, `update`, `rollback`, `restart`, `stop`, `start`, `pause`, `resume`, `events`, `volume`, `replication`, `job`, `autoscale`, `secret`, `build`, `app deploy`). Commands whose omitted `-n` intentionally means all namespaces (`audit`, `watch`, `top`, `quota`, `availability`, `alert`, `stack list`), the stack name (`stack deploy|convert|rm`), or the manifest's own namespace (`apply`, `diff`, `volume restore`) keep their existing semantics.
+- **Per-node replica cap (`placement.maxReplicasPerNode`)**:
+  - Optional integer (`u32`, `>= 1`) on `Placement` (`Service.spec.placement` and `Job.spec.placement`), serialized as `maxReplicasPerNode` and omitted when unset. Admission rejects `0`. Docker Compose `deploy.placement.max_replicas_per_node` maps directly to `placement.maxReplicasPerNode`.
+  - Enforced directly in `controller::plan::schedule`: any candidate node already running or assigned at least `maxReplicasPerNode` placed tasks of the same owner (`load[node].per_service[owner] >= cap`) is skipped with rejection reason `maxReplicasPerNode`.
+  - Because `dryrun` and `legion node drain --dry-run` run the same planner simulation (`Sim`), draining or removing a node that leaves too few nodes to satisfy `maxReplicasPerNode` automatically surfaces the unschedulable replicas. As with required self `antiAffinity`, `update.order: start-first` requires spare capacity under the cap (or `stop-first` when `replicas == eligible_nodes * maxReplicasPerNode`).
+- **FreeBSD `amd64`/`aarch64` distribution and port (`sysutils/legion`)**:
+  - `packaging/freebsd/port/` mirrors the upstream FreeBSD port `sysutils/legion` (`ONLY_FOR_ARCHS= aarch64 amd64`, committed in ports via FreeBSD bug 300441). `Makefile.crates` is kept in sync with `Cargo.lock` in `Uses/cargo.mk` format, `packaging/freebsd/release.sh` produces native release tarballs for the host architecture (`amd64` or `aarch64`), and `.github/workflows/ci.yml` runs `cargo test --workspace` on FreeBSD 15.1 for both `x86_64` and `aarch64`.
+
 ## 7. Object model
 
 Every object has the same envelope:
