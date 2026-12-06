@@ -954,6 +954,41 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
                 }
             }
         }
+        Command::Run(run_args) => {
+            let to_apply = crate::imperative::build_run_objects(&run_args)?;
+            let namespace = run_args.namespace.trim();
+            if namespace != "default" {
+                let found = objects
+                    .get(ObjectRef {
+                        kind: Kind::Namespace.as_str().into(),
+                        namespace: String::new(),
+                        name: namespace.to_owned(),
+                    })
+                    .await;
+                if let Err(s) = &found
+                    && s.code() == tonic::Code::NotFound
+                {
+                    let ns = Object::new(
+                        Kind::Namespace,
+                        "",
+                        namespace,
+                        serde_json::to_value(legion_api::admit::NamespaceSpec::default())?,
+                    );
+                    apply(&mut objects, &ns).await?;
+                } else if let Err(s) = found
+                    && s.code() != tonic::Code::PermissionDenied
+                {
+                    return Err(anyhow::Error::from(s).context(format!("namespace {namespace}")));
+                }
+            }
+            for object in &to_apply {
+                apply(&mut objects, object).await?;
+            }
+        }
+        Command::Expose(expose_args) => {
+            let route = crate::imperative::build_expose_object(&expose_args)?;
+            apply(&mut objects, &route).await?;
+        }
         Command::Stack { command } => stack(&mut objects, command).await?,
         Command::App {
             command:

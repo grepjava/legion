@@ -7,6 +7,7 @@ mod ca;
 mod cli;
 mod daemon;
 mod doctor;
+mod imperative;
 mod local;
 mod metrics;
 mod pki;
@@ -493,6 +494,12 @@ enum Command {
         #[arg(long, requires = "with_contents")]
         yes: bool,
     },
+    /// Create or update a Service (and optional Volume/Route) from flags,
+    /// or emit declarative YAML with `--dry-run -o yaml`.
+    Run(imperative::RunArgs),
+    /// Create or update a Route exposing a Service by host and path,
+    /// or emit declarative YAML with `--dry-run -o yaml`.
+    Expose(imperative::ExposeArgs),
     /// Deploy, convert or remove compose stacks.
     Stack {
         #[command(subcommand)]
@@ -1799,6 +1806,10 @@ async fn run(args: Args) -> anyhow::Result<()> {
                 .with_target(false)
                 .init();
             Box::pin(local::run_build(args)).await
+        }
+        Command::Run(ref run_args) if run_args.dry_run => imperative::dry_run_run(run_args),
+        Command::Expose(ref expose_args) if expose_args.dry_run => {
+            imperative::dry_run_expose(expose_args)
         }
         Command::Unlock { key_file } => cli::unlock(&args.server, key_file.as_deref()).await,
         command => Box::pin(cli::run(&args.server, &args.identity, command)).await,
