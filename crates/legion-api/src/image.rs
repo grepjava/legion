@@ -174,7 +174,10 @@ impl crate::admit::Spec for ImagePolicySpec {
 fn pattern_valid(pattern: &str) -> Result<(), String> {
     let mut segments = pattern.split('/');
     let host = segments.next().unwrap_or_default();
-    if !(host.contains(['.', ':']) || host == "localhost" || host == crate::registry::CLUSTER_REGISTRY) {
+    if !(host.contains(['.', ':'])
+        || host == "localhost"
+        || host == crate::registry::CLUSTER_REGISTRY)
+    {
         return Err(format!(
             "{pattern:?} does not start with a registry (a host such as ghcr.io or registry.lab:5000)"
         ));

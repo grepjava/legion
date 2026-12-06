@@ -1481,7 +1481,10 @@ impl<R: Runtime, C: Control> Worker<R, C> {
             self.identity_due = None;
             return;
         }
-        let next_gen = self.identity.as_ref().map_or(1, |s| s.generation.saturating_add(1));
+        let next_gen = self
+            .identity
+            .as_ref()
+            .map_or(1, |s| s.generation.saturating_add(1));
         match crate::identity::issue_and_write(
             self.ctx.control.as_ref(),
             &self.ctx.sys,

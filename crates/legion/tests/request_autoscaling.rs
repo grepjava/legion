@@ -230,15 +230,11 @@ spec:
     );
     assert_eq!(body, "ok /wake-check");
 
-    wait(
-        "service status reflects woken replica",
-        15,
-        || {
-            let s = service_json(&lab);
-            s["status"]["ready"].as_u64().unwrap_or(0) >= 1
-                && s["status"]["autoscale"]["scaledToZero"].as_bool() != Some(true)
-        },
-    );
+    wait("service status reflects woken replica", 15, || {
+        let s = service_json(&lab);
+        s["status"]["ready"].as_u64().unwrap_or(0) >= 1
+            && s["status"]["autoscale"]["scaledToZero"].as_bool() != Some(true)
+    });
 
     step("clean up namespace and verify zero leftover tasks");
     lab.ok(&["delete", "namespace", NS, "--with-contents", "--yes"]);

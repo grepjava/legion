@@ -14,6 +14,8 @@ export interface DeployForm {
   namespace: string;
   image: string;
   replicas: number;
+  /** Optional hard cap on placed tasks per node (`>= 1`); 0 for unlimited. */
+  maxReplicasPerNode: number;
   /** Arguments replacing the image's command, one per line; none keeps it. */
   command: string;
   /** VM vCPUs (used when `workload === 'vm'`). */
@@ -90,6 +92,7 @@ export function blank(namespace: string): DeployForm {
     namespace,
     image: '',
     replicas: 1,
+    maxReplicasPerNode: 0,
     command: '',
     vmCpus: 2,
     vmMemory: '512Mi',
@@ -231,6 +234,9 @@ export function objects(f: DeployForm): object[] | string {
   if (automatic) pod.onPartition = 'stop';
   if (hasVolume) pod.volumes = [{ name: 'data', volume: { name: volume } }];
   const spec: Record<string, unknown> = { mode: 'replicated', replicas: f.replicas, pod };
+  if (f.maxReplicasPerNode > 0) {
+    spec.placement = { maxReplicasPerNode: Math.floor(f.maxReplicasPerNode) };
+  }
   if (f.autoscale) {
     if (f.autoscaleMin < 0) return t('autoscale minimum must be at least 0');
     if (f.autoscaleMax < 1 || f.autoscaleMin > f.autoscaleMax) {

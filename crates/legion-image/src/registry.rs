@@ -77,19 +77,26 @@ impl std::fmt::Debug for ClusterRegistryHandle {
         f.debug_struct("ClusterRegistryHandle")
             .field("endpoint", &s.config.endpoint)
             .field("has_ca", &!s.config.ca_pem.is_empty())
-            .field("has_identity", &(s.config.cert_pem.is_some() && s.config.key_pem.is_some()))
+            .field(
+                "has_identity",
+                &(s.config.cert_pem.is_some() && s.config.key_pem.is_some()),
+            )
             .finish()
     }
 }
 
 impl ClusterRegistryHandle {
     pub fn new(config: ClusterRegistryConfig) -> Self {
-        Self { inner: Arc::new(RwLock::new(ClusterRegistryState { config, http: None })) }
+        Self {
+            inner: Arc::new(RwLock::new(ClusterRegistryState { config, http: None })),
+        }
     }
     pub fn set_endpoint(&self, endpoint: &str) {
         let mut s = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let t = endpoint.trim();
-        if s.config.endpoint != t { s.config.endpoint = t.to_owned(); }
+        if s.config.endpoint != t {
+            s.config.endpoint = t.to_owned();
+        }
     }
     pub fn set_tls(&self, ca_pem: &str, cert_pem: Option<&str>, key_pem: Option<&str>) {
         let mut s = self.inner.write().unwrap_or_else(|e| e.into_inner());
@@ -114,7 +121,9 @@ impl ClusterRegistryHandle {
             return Ok(http.clone());
         }
         let mut s = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(http) = &s.http { return Ok(http.clone()); }
+        if let Some(http) = &s.http {
+            return Ok(http.clone());
+        }
         let built = build_http_client(
             (!s.config.ca_pem.is_empty()).then_some(s.config.ca_pem.as_str()),
             s.config.cert_pem.as_deref(),
@@ -138,16 +147,21 @@ fn build_http_client(
     if let Some(pem) = ca_pem {
         let certs = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
             .map_err(|e| Error::Registry(format!("reading CA certificate bundle: {e}")))?;
-        for cert in certs { b = b.add_root_certificate(cert); }
+        for cert in certs {
+            b = b.add_root_certificate(cert);
+        }
     }
     if let (Some(cert), Some(key)) = (cert_pem, key_pem) {
-        let combined = format!("{cert}
-{key}");
+        let combined = format!(
+            "{cert}
+{key}"
+        );
         let id = reqwest::Identity::from_pem(combined.as_bytes())
             .map_err(|e| Error::Registry(format!("reading client TLS identity: {e}")))?;
         b = b.identity(id);
     }
-    b.build().map_err(|e| Error::Registry(format!("making the HTTP client: {e}")))
+    b.build()
+        .map_err(|e| Error::Registry(format!("making the HTTP client: {e}")))
 }
 
 pub struct Client {
@@ -191,7 +205,11 @@ impl Client {
     }
     fn is_cluster_target(&self, r: &Reference, host: &str) -> bool {
         r.is_cluster_registry()
-            || self.cluster.as_ref().and_then(|h| h.endpoint()).is_some_and(|ep| ep.eq_ignore_ascii_case(host))
+            || self
+                .cluster
+                .as_ref()
+                .and_then(|h| h.endpoint())
+                .is_some_and(|ep| ep.eq_ignore_ascii_case(host))
     }
     fn http_for(&self, r: &Reference, host: &str) -> Result<reqwest::Client, Error> {
         if self.is_cluster_target(r, host)
@@ -210,7 +228,11 @@ impl Client {
         }
     }
     fn url_for(&self, r: &Reference, host: &str, path: &str) -> String {
-        format!("{}://{host}/v2/{}/{path}", self.scheme_for(r, host), r.repository)
+        format!(
+            "{}://{host}/v2/{}/{path}",
+            self.scheme_for(r, host),
+            r.repository
+        )
     }
     fn resolve_location(&self, r: &Reference, host: &str, location: &str) -> String {
         if location.starts_with("http://") || location.starts_with("https://") {
@@ -261,7 +283,9 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_owned();
-            let auth = self.answer(r, &host, &http, &challenge, creds, false).await?;
+            let auth = self
+                .answer(r, &host, &http, &challenge, creds, false)
+                .await?;
             resp = send(Some(auth))
                 .await
                 .map_err(|e| Error::Registry(format!("{url}: {e}")))?;
@@ -309,7 +333,9 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_owned();
-            let auth = self.answer(r, &host, &http, &challenge, creds, true).await?;
+            let auth = self
+                .answer(r, &host, &http, &challenge, creds, true)
+                .await?;
             resp = send(Some(auth))
                 .await
                 .map_err(|e| Error::Registry(format!("{url}: {e}")))?;
@@ -373,7 +399,9 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_owned();
-            let auth = self.answer(r, &host, &http, &challenge, creds, true).await?;
+            let auth = self
+                .answer(r, &host, &http, &challenge, creds, true)
+                .await?;
             auth_header = Some(auth.clone());
             resp = start_post(Some(auth))
                 .await
@@ -478,7 +506,9 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_owned();
-            let auth = self.answer(r, &host, &http, &challenge, creds, true).await?;
+            let auth = self
+                .answer(r, &host, &http, &challenge, creds, true)
+                .await?;
             resp = send(Some(auth))
                 .await
                 .map_err(|e| Error::Registry(format!("{url}: {e}")))?;

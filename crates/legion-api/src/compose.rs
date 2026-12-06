@@ -950,6 +950,9 @@ impl Converter<'_> {
                             "preferences" => {
                                 placement.insert("preferences".into(), pv.clone());
                             }
+                            "max_replicas_per_node" => {
+                                placement.insert("maxReplicasPerNode".into(), pv.clone());
+                            }
                             pk => self.warn(format!("{at}.{pk}: not supported, ignored")),
                         }
                     }

@@ -673,3 +673,20 @@ fn a_stacks_namespace_allows_what_its_containers_ask_for() {
         json!({ "security": { "allow": ["nfsVolumes"] } })
     );
 }
+
+#[test]
+fn deploy_placement_max_replicas_per_node_maps_directly() {
+    let yaml = r#"
+services:
+  web:
+    image: nginx:1
+    deploy:
+      replicas: 4
+      placement:
+        max_replicas_per_node: 2
+"#;
+    let stack = convert_with(yaml, &[]).unwrap();
+    assert!(stack.warnings.is_empty(), "{:?}", stack.warnings);
+    let s = spec(&stack, "web");
+    assert_eq!(s.placement.max_replicas_per_node, Some(2));
+}

@@ -810,7 +810,8 @@ mod tests {
         let ca = Ca::generate().unwrap();
         // Craft a CSR that tries to claim admin + SERVER_NAME; CA must ignore it.
         let key = KeyPair::generate().unwrap();
-        let mut forged = CertificateParams::new(vec!["legion".to_owned(), "evil.local".to_owned()]).unwrap();
+        let mut forged =
+            CertificateParams::new(vec!["legion".to_owned(), "evil.local".to_owned()]).unwrap();
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, "admin");
         dn.push(DnType::OrganizationName, "admin");

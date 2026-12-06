@@ -39,9 +39,9 @@ pub struct RunArgs {
     /// Container image (`<image[:tag]>` or `local://<ns>/<name>:<tag>`).
     #[arg(long)]
     pub image: String,
-    /// Namespace for the Service (and any created Volume or Route).
-    #[arg(short, long, default_value = "default")]
-    pub namespace: String,
+    /// Namespace for the Service (and any created Volume or Route; defaults to active context or `default`).
+    #[arg(short, long)]
+    pub namespace: Option<String>,
     /// Number of replicated tasks to run.
     #[arg(long, default_value_t = 1)]
     pub replicas: u32,
@@ -106,9 +106,9 @@ pub struct ExposeArgs {
     /// Hostname to match, e.g. `app.example.org` or `*.example.org`.
     #[arg(long)]
     pub host: String,
-    /// Namespace of the Service and Route.
-    #[arg(short, long, default_value = "default")]
-    pub namespace: String,
+    /// Namespace of the Service and Route (defaults to active context or `default`).
+    #[arg(short, long)]
+    pub namespace: Option<String>,
     /// Name of the Route object (defaults to `<service>`).
     #[arg(long)]
     pub name: Option<String>,
@@ -335,7 +335,7 @@ fn validate_object(obj: &Object) -> anyhow::Result<()> {
 /// and optional `Route`) described by `legion run`.
 pub fn build_run_objects(args: &RunArgs) -> anyhow::Result<Vec<Object>> {
     let name = args.name.trim();
-    let namespace = args.namespace.trim();
+    let namespace = args.namespace.as_deref().unwrap_or("default").trim();
     let image = args.image.trim();
     if name.is_empty() {
         bail!("service name must not be empty");
@@ -602,7 +602,7 @@ pub fn build_run_objects(args: &RunArgs) -> anyhow::Result<Vec<Object>> {
         let expose = ExposeArgs {
             service: name.to_owned(),
             host: host.clone(),
-            namespace: namespace.to_owned(),
+            namespace: Some(namespace.to_owned()),
             name: Some(name.to_owned()),
             path: args.route_path.clone(),
             port: first_tcp_port,
@@ -626,7 +626,7 @@ pub fn build_run_objects(args: &RunArgs) -> anyhow::Result<Vec<Object>> {
 /// Builds and locally validates the `Route` object described by `legion expose`.
 pub fn build_expose_object(args: &ExposeArgs) -> anyhow::Result<Object> {
     let service = args.service.trim();
-    let namespace = args.namespace.trim();
+    let namespace = args.namespace.as_deref().unwrap_or("default").trim();
     let host = args.host.trim().to_ascii_lowercase();
     let route_name = args
         .name

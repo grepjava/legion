@@ -13,9 +13,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 
+use crate::admit::check_name;
 use crate::admit::{Invalid, Spec};
 use crate::quantity::Duration;
-use crate::admit::check_name;
 
 /// Largest value accepted, as in Swarm.
 pub const MAX_DATA: usize = 500 * 1024;

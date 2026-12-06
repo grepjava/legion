@@ -61,7 +61,11 @@ fn node_status_json() -> Vec<u8> {
             cpu: Cpu(4000),
             memory: Bytes(8 * 1024 * 1024 * 1024),
         },
-        platform: Platform { os: "freebsd".into(), arch: "amd64".into(), ..Default::default() },
+        platform: Platform {
+            os: "freebsd".into(),
+            arch: "amd64".into(),
+            ..Default::default()
+        },
         protocol: legion_api::protocol::Protocol::current(),
         ..Default::default()
     };
@@ -473,7 +477,10 @@ async fn workload_identity_issuance_rbac_registry_and_oidc_jwks() {
     );
     let demo_ref = Reference::parse("local://shop/demo:v1").unwrap();
     assert!(
-        wl_img.manifest(&demo_ref, None, &["freebsd"]).await.is_err(),
+        wl_img
+            .manifest(&demo_ref, None, &["freebsd"])
+            .await
+            .is_err(),
         "workload must not pull from registry without RoleBinding"
     );
 
@@ -603,7 +610,10 @@ async fn workload_identity_issuance_rbac_registry_and_oidc_jwks() {
         "revoked immediately on API"
     );
     assert!(
-        wl_img.manifest(&demo_ref, None, &["freebsd"]).await.is_err(),
+        wl_img
+            .manifest(&demo_ref, None, &["freebsd"])
+            .await
+            .is_err(),
         "revoked immediately on built-in registry"
     );
 

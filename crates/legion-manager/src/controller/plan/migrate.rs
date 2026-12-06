@@ -442,7 +442,15 @@ fn target<'a>(
     };
     nodes
         .iter()
-        .filter(|n| n.name() != from && eligible(n, s, volumes, &mounts).is_ok() && fits(n))
+        .filter(|n| {
+            n.name() != from
+                && eligible(n, s, volumes, &mounts).is_ok()
+                && s.spec
+                    .placement
+                    .max_replicas_per_node
+                    .is_none_or(|cap| homes.get(n.name()).copied().unwrap_or(0) < cap as usize)
+                && fits(n)
+        })
         .min_by_key(|n| (homes.get(n.name()).copied().unwrap_or(0), n.name()))
         .map(Node::name)
 }

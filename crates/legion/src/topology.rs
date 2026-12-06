@@ -495,9 +495,24 @@ mod tests {
     #[test]
     fn weighted_and_match_routes_appear_under_each_referenced_service() {
         let services = [
-            object(Kind::Service, "web-v1", serde_json::json!({}), serde_json::json!({ "ready": 1, "desired": 1 })),
-            object(Kind::Service, "web-v2", serde_json::json!({}), serde_json::json!({ "ready": 1, "desired": 1 })),
-            object(Kind::Service, "web-qa", serde_json::json!({}), serde_json::json!({ "ready": 1, "desired": 1 })),
+            object(
+                Kind::Service,
+                "web-v1",
+                serde_json::json!({}),
+                serde_json::json!({ "ready": 1, "desired": 1 }),
+            ),
+            object(
+                Kind::Service,
+                "web-v2",
+                serde_json::json!({}),
+                serde_json::json!({ "ready": 1, "desired": 1 }),
+            ),
+            object(
+                Kind::Service,
+                "web-qa",
+                serde_json::json!({}),
+                serde_json::json!({ "ready": 1, "desired": 1 }),
+            ),
         ];
         let routes = [object(
             Kind::Route,

@@ -214,7 +214,10 @@ fn router(gateway: Gateway) -> axum::Router {
         .route("/api/login", post(login))
         .route("/api/oidc/start", get(oidc_start))
         .route("/api/oidc/callback", get(oidc_callback))
-        .route("/.well-known/openid-configuration", get(workload_oidc_discovery))
+        .route(
+            "/.well-known/openid-configuration",
+            get(workload_oidc_discovery),
+        )
         .route("/.well-known/jwks.json", get(workload_oidc_jwks))
         .route("/api/logout", post(logout))
         .route("/api/me", get(me))

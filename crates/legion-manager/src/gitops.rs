@@ -169,8 +169,8 @@ fn configure_git_cmd(
             .host_key
             .as_deref()
             .ok_or_else(|| "SSH URL requires `hostKey`".to_owned())?;
-        let (host, port) =
-            ssh_host_port(&cfg.url).ok_or_else(|| format!("cannot parse SSH host from {}", cfg.url))?;
+        let (host, port) = ssh_host_port(&cfg.url)
+            .ok_or_else(|| format!("cannot parse SSH host from {}", cfg.url))?;
         let known_hosts = auth_dir.join("known_hosts");
         let host_entry = if port == 22 {
             host
@@ -247,7 +247,13 @@ async fn run_git(
     configure_git_cmd(&mut cmd, cfg, auth_dir)?;
     let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
         .await
-        .map_err(|_| format!("git {} timed out after {}s", args.first().copied().unwrap_or(""), GIT_TIMEOUT.as_secs()))?
+        .map_err(|_| {
+            format!(
+                "git {} timed out after {}s",
+                args.first().copied().unwrap_or(""),
+                GIT_TIMEOUT.as_secs()
+            )
+        })?
         .map_err(|e| format!("running git: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
@@ -256,15 +262,18 @@ async fn run_git(
         } else {
             stderr.lines().take(5).collect::<Vec<_>>().join("; ")
         };
-        return Err(format!("git {} failed: {detail}", args.first().copied().unwrap_or("")));
+        return Err(format!(
+            "git {} failed: {detail}",
+            args.first().copied().unwrap_or("")
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Resolve `rel` inside `repo_root`, rejecting any `..` or symlink that escapes `repo_root`.
 fn confined_path(repo_root: &Path, rel: Option<&str>) -> Result<PathBuf, String> {
-    let root = std::fs::canonicalize(repo_root)
-        .map_err(|e| format!("canonicalizing repo root: {e}"))?;
+    let root =
+        std::fs::canonicalize(repo_root).map_err(|e| format!("canonicalizing repo root: {e}"))?;
     let target = match rel {
         Some(p) if !p.is_empty() => root.join(p),
         _ => return Ok(root),
@@ -281,9 +290,12 @@ fn confined_path(repo_root: &Path, rel: Option<&str>) -> Result<PathBuf, String>
 }
 
 /// Walk YAML files under `target` (confined within `repo_root`), sorted deterministically.
-fn collect_yaml_files(repo_root: &Path, rel: Option<&str>) -> Result<Vec<(String, String)>, String> {
-    let root = std::fs::canonicalize(repo_root)
-        .map_err(|e| format!("canonicalizing repo root: {e}"))?;
+fn collect_yaml_files(
+    repo_root: &Path,
+    rel: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+    let root =
+        std::fs::canonicalize(repo_root).map_err(|e| format!("canonicalizing repo root: {e}"))?;
     let target = confined_path(repo_root, rel)?;
     let mut files = Vec::new();
     let mut total_bytes: usize = 0;
@@ -300,8 +312,8 @@ fn collect_yaml_files(repo_root: &Path, rel: Option<&str>) -> Result<Vec<(String
             .unwrap_or(&target)
             .to_string_lossy()
             .replace('\\', "/");
-        let text = std::fs::read_to_string(&target)
-            .map_err(|e| format!("reading {rel_name}: {e}"))?;
+        let text =
+            std::fs::read_to_string(&target).map_err(|e| format!("reading {rel_name}: {e}"))?;
         files.push((rel_name, text));
         return Ok(files);
     }
@@ -321,8 +333,8 @@ fn collect_yaml_files(repo_root: &Path, rel: Option<&str>) -> Result<Vec<(String
                 continue;
             }
             let path = entry.path();
-            let canonical = std::fs::canonicalize(&path)
-                .map_err(|e| format!("resolving {}: {e}", name_str))?;
+            let canonical =
+                std::fs::canonicalize(&path).map_err(|e| format!("resolving {}: {e}", name_str))?;
             if !canonical.starts_with(&root) {
                 return Err(format!("symlink {} escapes repository root", name_str));
             }
@@ -332,7 +344,9 @@ fn collect_yaml_files(repo_root: &Path, rel: Option<&str>) -> Result<Vec<(String
                 let is_yaml = canonical
                     .extension()
                     .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"));
+                    .is_some_and(|e| {
+                        e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml")
+                    });
                 if !is_yaml {
                     continue;
                 }
@@ -341,8 +355,8 @@ fn collect_yaml_files(repo_root: &Path, rel: Option<&str>) -> Result<Vec<(String
                         "repository path has more than {MAX_MANIFEST_FILES} YAML files"
                     ));
                 }
-                let meta = std::fs::metadata(&canonical)
-                    .map_err(|e| format!("stat {}: {e}", name_str))?;
+                let meta =
+                    std::fs::metadata(&canonical).map_err(|e| format!("stat {}: {e}", name_str))?;
                 total_bytes = total_bytes.saturating_add(meta.len() as usize);
                 if total_bytes > MAX_MANIFEST_TOTAL_BYTES {
                     return Err(format!(
@@ -475,9 +489,14 @@ impl GitFetcher for CliGitFetcher {
                         .await?;
                     } else {
                         // Full fetch fallback (dumb HTTP or unadvertised commit SHA).
-                        if run_git(&["fetch", "--no-tags", "origin", r], Some(&work_dir), cfg, &auth_dir)
-                            .await
-                            .is_ok()
+                        if run_git(
+                            &["fetch", "--no-tags", "origin", r],
+                            Some(&work_dir),
+                            cfg,
+                            &auth_dir,
+                        )
+                        .await
+                        .is_ok()
                         {
                             run_git(
                                 &["checkout", "--quiet", "--detach", "FETCH_HEAD"],
@@ -499,7 +518,15 @@ impl GitFetcher for CliGitFetcher {
                     }
                 }
             } else if run_git(
-                &["clone", "--depth", "1", "--single-branch", "--", &cfg.url, &work_str],
+                &[
+                    "clone",
+                    "--depth",
+                    "1",
+                    "--single-branch",
+                    "--",
+                    &cfg.url,
+                    &work_str,
+                ],
                 None,
                 cfg,
                 &auth_dir,
@@ -534,8 +561,8 @@ pub(crate) fn parse_and_validate_manifests(
     let mut seen: BTreeSet<(Kind, String)> = BTreeSet::new();
 
     for (rel_path, content) in files {
-        let parsed = legion_api::manifest::parse(content)
-            .map_err(|e| format!("{rel_path}: {e}"))?;
+        let parsed =
+            legion_api::manifest::parse(content).map_err(|e| format!("{rel_path}: {e}"))?;
         for mut obj in parsed {
             if obj.kind.is_cluster_scoped() {
                 return Err(format!(
@@ -638,7 +665,13 @@ fn diff_yaml(o: &Object) -> String {
 fn unified_diff(label: &str, before: &str, after: &str) -> String {
     let diff = TextDiff::from_lines(before, after);
     let mut out = String::new();
-    for hunk in diff.unified_diff().context_radius(2).header(&format!("a/{label}"), &format!("b/{label}")).to_string().lines() {
+    for hunk in diff
+        .unified_diff()
+        .context_radius(2)
+        .header(&format!("a/{label}"), &format!("b/{label}"))
+        .to_string()
+        .lines()
+    {
         out.push_str(hunk);
         out.push('\n');
     }
@@ -667,7 +700,11 @@ fn now_ms() -> i64 {
 }
 
 /// Write `status` to `GitRepo` via CAS (preserving any concurrent spec edits).
-async fn write_status(api: &ApiService, key: &ObjectKey, status: &GitRepoStatus) -> Result<(), String> {
+async fn write_status(
+    api: &ApiService,
+    key: &ObjectKey,
+    status: &GitRepoStatus,
+) -> Result<(), String> {
     let status_val = serde_json::to_value(status).map_err(|e| e.to_string())?;
     for _ in 0..5 {
         let Some(mut cur) = api.store.get(key).map_err(|e| e.to_string())? else {
@@ -710,10 +747,9 @@ pub(crate) async fn reconcile_one(
     let ns = &repo_obj.metadata.namespace;
     let name = &repo_obj.metadata.name;
     let generation = repo_obj.metadata.generation;
-    let spec: GitRepoSpec =
-        serde_json::from_value(repo_obj.spec.clone()).map_err(|e| format!("bad GitRepo spec: {e}"))?;
-    let prev: GitRepoStatus =
-        serde_json::from_value(repo_obj.status.clone()).unwrap_or_default();
+    let spec: GitRepoSpec = serde_json::from_value(repo_obj.spec.clone())
+        .map_err(|e| format!("bad GitRepo spec: {e}"))?;
+    let prev: GitRepoStatus = serde_json::from_value(repo_obj.status.clone()).unwrap_or_default();
     let poll_interval = Duration::from_secs(spec.interval_seconds);
 
     if spec.suspend {
@@ -733,7 +769,9 @@ pub(crate) async fn reconcile_one(
     let auth = match resolve_auth(api, ns, &spec) {
         Ok(a) => a,
         Err(msg) => {
-            state.next_poll.insert(key.clone(), Instant::now() + poll_interval);
+            state
+                .next_poll
+                .insert(key.clone(), Instant::now() + poll_interval);
             return record_failure(api, &key, prev, generation, &spec, "", msg).await;
         }
     };
@@ -748,10 +786,9 @@ pub(crate) async fn reconcile_one(
     // Fast path: if we already have cached desired objects for this generation and
     // commit, check remote HEAD with `ls-remote` first. If unchanged, skip full
     // checkout and just verify/heal any out-of-band drift in the store.
-    let cached_hit = state
-        .cache
-        .get(&key)
-        .filter(|c| c.generation == generation && c.commit == prev.commit && !prev.commit.is_empty());
+    let cached_hit = state.cache.get(&key).filter(|c| {
+        c.generation == generation && c.commit == prev.commit && !prev.commit.is_empty()
+    });
 
     let (commit, desired, from_cache) = if let Some(cached) = cached_hit
         && !forced
@@ -764,12 +801,17 @@ pub(crate) async fn reconcile_one(
             Ok(_) => match fetch_and_parse(fetcher, &cfg, ns, name).await {
                 Ok((c, objs)) => (c, objs, false),
                 Err((attempted, msg)) => {
-                    state.next_poll.insert(key.clone(), Instant::now() + poll_interval);
-                    return record_failure(api, &key, prev, generation, &spec, &attempted, msg).await;
+                    state
+                        .next_poll
+                        .insert(key.clone(), Instant::now() + poll_interval);
+                    return record_failure(api, &key, prev, generation, &spec, &attempted, msg)
+                        .await;
                 }
             },
             Err(msg) => {
-                state.next_poll.insert(key.clone(), Instant::now() + poll_interval);
+                state
+                    .next_poll
+                    .insert(key.clone(), Instant::now() + poll_interval);
                 let last_commit = prev.commit.clone();
                 return record_failure(api, &key, prev, generation, &spec, &last_commit, msg).await;
             }
@@ -785,7 +827,9 @@ pub(crate) async fn reconcile_one(
         match fetch_and_parse(fetcher, &cfg, ns, name).await {
             Ok((c, objs)) => (c, objs, false),
             Err((attempted, msg)) => {
-                state.next_poll.insert(key.clone(), Instant::now() + poll_interval);
+                state
+                    .next_poll
+                    .insert(key.clone(), Instant::now() + poll_interval);
                 return record_failure(api, &key, prev, generation, &spec, &attempted, msg).await;
             }
         }
@@ -931,13 +975,16 @@ pub(crate) async fn reconcile_one(
                 continue;
             };
             // Only prune if still owned by this GitRepo.
-            if cur.metadata.labels.get(GITOPS_REPO_LABEL).map(String::as_str) != Some(name.as_str())
+            if cur
+                .metadata
+                .labels
+                .get(GITOPS_REPO_LABEL)
+                .map(String::as_str)
+                != Some(name.as_str())
             {
                 continue;
             }
-            let del = api
-                .delete_key(&obj_key, Some(cur.metadata.version))
-                .await;
+            let del = api.delete_key(&obj_key, Some(cur.metadata.version)).await;
             api.audit.record(
                 actor.clone(),
                 "delete",
@@ -978,7 +1025,9 @@ pub(crate) async fn reconcile_one(
             desired,
         },
     );
-    state.next_poll.insert(key.clone(), Instant::now() + poll_interval);
+    state
+        .next_poll
+        .insert(key.clone(), Instant::now() + poll_interval);
 
     let ts = now_ms();
     let changed_any = created > 0 || updated > 0 || pruned > 0;
@@ -986,7 +1035,12 @@ pub(crate) async fn reconcile_one(
     let healed = from_cache && changed_any;
 
     // Fast-path no-op: commit unchanged, no drift, no error, and no forced request.
-    if from_cache && !changed_any && errors.is_empty() && !forced && prev.phase == GitRepoPhase::Synced {
+    if from_cache
+        && !changed_any
+        && errors.is_empty()
+        && !forced
+        && prev.phase == GitRepoPhase::Synced
+    {
         let mut next = prev;
         next.last_sync_ms = Some(ts);
         return write_status(api, &key, &next).await;
@@ -1158,11 +1212,7 @@ async fn lead(api: ApiService, fetcher: Arc<dyn GitFetcher>) {
     }
 }
 
-async fn reconcile_due(
-    api: &ApiService,
-    fetcher: &dyn GitFetcher,
-    state: &mut ReconcilerState,
-) {
+async fn reconcile_due(api: &ApiService, fetcher: &dyn GitFetcher, state: &mut ReconcilerState) {
     let repos = match api.store.list(Kind::GitRepo, None) {
         Ok(list) => list.objects,
         Err(e) => {
@@ -1183,8 +1233,7 @@ async fn reconcile_due(
             Ok(s) => s,
             Err(_) => continue,
         };
-        let status: GitRepoStatus =
-            serde_json::from_value(repo.status.clone()).unwrap_or_default();
+        let status: GitRepoStatus = serde_json::from_value(repo.status.clone()).unwrap_or_default();
 
         let due = if spec.suspend {
             status.phase != GitRepoPhase::Suspended
@@ -1294,8 +1343,12 @@ pub(crate) fn check_webhook_request(
         .get(&key)
         .map_err(|_| (http::StatusCode::INTERNAL_SERVER_ERROR, "store error"))?
         .ok_or((http::StatusCode::NOT_FOUND, "GitRepo not found"))?;
-    let spec: GitRepoSpec = serde_json::from_value(repo.spec)
-        .map_err(|_| (http::StatusCode::INTERNAL_SERVER_ERROR, "invalid GitRepo spec"))?;
+    let spec: GitRepoSpec = serde_json::from_value(repo.spec).map_err(|_| {
+        (
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+            "invalid GitRepo spec",
+        )
+    })?;
     let Some(secret_name) = spec.webhook_secret else {
         return Err((
             http::StatusCode::FORBIDDEN,
@@ -1329,8 +1382,8 @@ pub(crate) fn files_from(map: std::collections::BTreeMap<&str, &str>) -> Vec<(St
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use axum::response::IntoResponse;
+    use std::collections::BTreeMap;
 
     use super::*;
     use std::sync::Mutex;
@@ -1370,7 +1423,8 @@ mod tests {
             _cfg: &'a FetchConfig,
         ) -> Pin<Box<dyn Future<Output = Result<FetchedRepo, String>> + Send + 'a>> {
             Box::pin(async move {
-                self.fetches.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.fetches
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let (commit, files) = self.state.lock().unwrap().clone();
                 Ok(FetchedRepo { commit, files })
             })
@@ -1381,14 +1435,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let speaking = crate::upgrade::Speaking::new(legion_api::protocol::Protocol::current());
         let network = crate::GrpcNetwork::new(None, speaking.clone(), Default::default());
-        let store = legion_store::Store::open(
-            1,
-            dir.path(),
-            crate::default_raft_config(),
-            network,
-        )
-        .await
-        .unwrap();
+        let store = legion_store::Store::open(1, dir.path(), crate::default_raft_config(), network)
+            .await
+            .unwrap();
         store
             .raft
             .initialize(BTreeMap::from([(
@@ -1434,7 +1483,7 @@ mod tests {
             handing_over: Default::default(),
             elections: crate::elections::Elections::new(raft, false),
             leaving: Default::default(),
-                    trust_domain: legion_pki::DEFAULT_TRUST_DOMAIN.to_owned(),
+            trust_domain: legion_pki::DEFAULT_TRUST_DOMAIN.to_owned(),
         };
         (api, dir, close_tx)
     }
@@ -1477,7 +1526,11 @@ mod tests {
         assert_eq!(objs.len(), 1);
         assert_eq!(objs[0].metadata.namespace, "shop");
         assert_eq!(
-            objs[0].metadata.labels.get(GITOPS_REPO_LABEL).map(String::as_str),
+            objs[0]
+                .metadata
+                .labels
+                .get(GITOPS_REPO_LABEL)
+                .map(String::as_str),
             Some("repo1")
         );
 
@@ -1552,7 +1605,9 @@ mod tests {
             .get(&ObjectKey::new(Kind::GitRepo, "shop", "app"))
             .unwrap()
             .unwrap();
-        reconcile_one(&api, &fetcher, &mut state, &repo).await.unwrap();
+        reconcile_one(&api, &fetcher, &mut state, &repo)
+            .await
+            .unwrap();
         let repo = api
             .store
             .get(&ObjectKey::new(Kind::GitRepo, "shop", "app"))
@@ -1562,8 +1617,15 @@ mod tests {
         assert_eq!(st.phase, GitRepoPhase::Synced);
         assert_eq!(st.commit, "1111111111111111111111111111111111111111");
         assert_eq!(st.managed.len(), 2);
-        assert!(!st.diff.contains("super-secret"), "Secret leaked in diff: {}", st.diff);
-        assert!(st.diff.contains("<redacted>"), "expected redacted marker in diff");
+        assert!(
+            !st.diff.contains("super-secret"),
+            "Secret leaked in diff: {}",
+            st.diff
+        );
+        assert!(
+            st.diff.contains("<redacted>"),
+            "expected redacted marker in diff"
+        );
         assert_eq!(fetcher.fetch_count(), 1);
 
         // 2. Out-of-band edit causes drift; next poll heals without re-cloning!
@@ -1580,8 +1642,14 @@ mod tests {
         .await
         .unwrap();
 
-        reconcile_one(&api, &fetcher, &mut state, &repo).await.unwrap();
-        assert_eq!(fetcher.fetch_count(), 1, "should heal via ls-remote fast path");
+        reconcile_one(&api, &fetcher, &mut state, &repo)
+            .await
+            .unwrap();
+        assert_eq!(
+            fetcher.fetch_count(),
+            1,
+            "should heal via ls-remote fast path"
+        );
         let healed_cfg = api
             .store
             .get(&ObjectKey::new(Kind::Config, "shop", "app-cfg"))
@@ -1605,7 +1673,9 @@ mod tests {
                 "apiVersion: legion/v1\nkind: Config\nmetadata: { name: app-cfg }\nspec: { text: v2 }\n",
             )])),
         );
-        reconcile_one(&api, &fetcher, &mut state, &repo).await.unwrap();
+        reconcile_one(&api, &fetcher, &mut state, &repo)
+            .await
+            .unwrap();
         assert_eq!(fetcher.fetch_count(), 2);
         assert!(
             api.store
@@ -1640,7 +1710,9 @@ mod tests {
             .get(&ObjectKey::new(Kind::GitRepo, "shop", "other"))
             .unwrap()
             .unwrap();
-        reconcile_one(&api, &fetcher, &mut state, &repo2).await.unwrap();
+        reconcile_one(&api, &fetcher, &mut state, &repo2)
+            .await
+            .unwrap();
         let repo2 = api
             .store
             .get(&ObjectKey::new(Kind::GitRepo, "shop", "other"))
@@ -1648,7 +1720,11 @@ mod tests {
             .unwrap();
         let st2: GitRepoStatus = serde_json::from_value(repo2.status.clone()).unwrap();
         assert_eq!(st2.phase, GitRepoPhase::Failed);
-        assert!(st2.message.contains("already managed by GitRepo"), "{}", st2.message);
+        assert!(
+            st2.message.contains("already managed by GitRepo"),
+            "{}",
+            st2.message
+        );
     }
 
     fn git_cmd(dir: &Path, args: &[&str]) {
@@ -1672,7 +1748,6 @@ mod tests {
     #[tokio::test]
     async fn cli_git_fetcher_syncs_heals_and_prunes_over_http() {
         let (api, _dir, _close) = make_api().await;
-
 
         // Build a real bare Git repository served via dumb HTTP (`git update-server-info`).
         let repo_root = tempfile::tempdir().unwrap();
@@ -1759,14 +1834,26 @@ spec:
         let fetcher = CliGitFetcher;
         let mut state = ReconcilerState::default();
         let stored = api.store.get(&gr.key()).unwrap().unwrap();
-        reconcile_one(&api, &fetcher, &mut state, &stored).await.unwrap();
+        reconcile_one(&api, &fetcher, &mut state, &stored)
+            .await
+            .unwrap();
 
         let after1 = api.store.get(&gr.key()).unwrap().unwrap();
         let st1: GitRepoStatus = serde_json::from_value(after1.status.clone()).unwrap();
         assert_eq!(st1.phase, GitRepoPhase::Synced, "msg: {}", st1.message);
         assert_eq!(st1.managed.len(), 2);
-        assert!(api.store.get(&ObjectKey::new(Kind::Config, "demo", "one")).unwrap().is_some());
-        assert!(api.store.get(&ObjectKey::new(Kind::Config, "demo", "two")).unwrap().is_some());
+        assert!(
+            api.store
+                .get(&ObjectKey::new(Kind::Config, "demo", "one"))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            api.store
+                .get(&ObjectKey::new(Kind::Config, "demo", "two"))
+                .unwrap()
+                .is_some()
+        );
 
         // Commit 2: remove cfg2.yaml, update cfg1.yaml, push & update-server-info.
         std::fs::remove_file(work.join("deploy/cfg2.yaml")).unwrap();
@@ -1786,17 +1873,29 @@ spec:
         git_cmd(&work, &["push", "origin", "main"]);
         git_cmd(&bare, &["update-server-info"]);
 
-        reconcile_one(&api, &fetcher, &mut state, &after1).await.unwrap();
+        reconcile_one(&api, &fetcher, &mut state, &after1)
+            .await
+            .unwrap();
         let after2 = api.store.get(&gr.key()).unwrap().unwrap();
         let st2: GitRepoStatus = serde_json::from_value(after2.status.clone()).unwrap();
         assert_eq!(st2.phase, GitRepoPhase::Synced, "msg: {}", st2.message);
         assert_ne!(st2.commit, st1.commit);
         assert_eq!(st2.managed.len(), 1);
-        let one = api.store.get(&ObjectKey::new(Kind::Config, "demo", "one")).unwrap().unwrap();
-        let decoded = serde_json::from_value::<DataSpec>(one.spec).unwrap().bytes().unwrap();
+        let one = api
+            .store
+            .get(&ObjectKey::new(Kind::Config, "demo", "one"))
+            .unwrap()
+            .unwrap();
+        let decoded = serde_json::from_value::<DataSpec>(one.spec)
+            .unwrap()
+            .bytes()
+            .unwrap();
         assert_eq!(decoded, b"updated");
         assert!(
-            api.store.get(&ObjectKey::new(Kind::Config, "demo", "two")).unwrap().is_none(),
+            api.store
+                .get(&ObjectKey::new(Kind::Config, "demo", "two"))
+                .unwrap()
+                .is_none(),
             "removed manifest must be pruned"
         );
 

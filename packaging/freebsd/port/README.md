@@ -12,10 +12,10 @@ tagged, so between releases it lags `Cargo.lock`.
 ## For a release
 
 1. Tag the release (`vX.Y.Z`) and push the tag; set `DISTVERSION` here.
-2. If `Cargo.lock` changed since `Makefile.crates` was made, make it
-   again: `make makesum extract && make cargo-crates > Makefile.crates`
-   (or list the lock file's registry packages in its order, which is
-   what `cargo-crates` prints).
+2. If `Cargo.lock` changed since `Makefile.crates` was made, refresh it
+   with `packaging/freebsd/update-crates.sh` (or on a ports tree:
+   `make makesum extract && make cargo-crates > Makefile.crates`).
+   Verify sync at any time with `packaging/freebsd/update-crates.sh --check`.
 3. `make makesum` fetches the tarball and every crate and writes
    `distinfo`.
 4. Test it: `make stage check-plist stage-qa package` with

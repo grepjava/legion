@@ -5,6 +5,7 @@ mod app;
 mod autolock;
 mod ca;
 mod cli;
+mod context;
 mod daemon;
 mod doctor;
 mod imperative;
@@ -31,23 +32,16 @@ use clap::{Parser, Subcommand};
     about = "Container orchestration for FreeBSD"
 )]
 struct Args {
-    /// Manager to talk to.
-    #[arg(
-        long,
-        global = true,
-        env = "LEGION_SERVER",
-        default_value = "127.0.0.1:7470"
-    )]
-    server: String,
+    /// Named cluster context from `~/.config/legion/contexts.yaml`.
+    #[arg(long, global = true, env = "LEGION_CONTEXT")]
+    context: Option<String>,
+    /// Manager to talk to (overrides context; default `127.0.0.1:7470`).
+    #[arg(long, global = true, env = "LEGION_SERVER")]
+    server: Option<String>,
     /// Credentials: a PEM file with a client certificate, its key and the
-    /// cluster CA. The daemon writes `<data-dir>/admin.pem`.
-    #[arg(
-        long,
-        global = true,
-        env = "LEGION_IDENTITY",
-        default_value = "/var/db/legion/admin.pem"
-    )]
-    identity: PathBuf,
+    /// cluster CA (overrides context; default `/var/db/legion/admin.pem`).
+    #[arg(long, global = true, env = "LEGION_IDENTITY")]
+    identity: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -282,6 +276,12 @@ enum Command {
         /// small machine (no ZFS, no pf) makes two managers three.
         #[arg(long)]
         witness: bool,
+    },
+    /// Manage named cluster contexts (`~/.config/legion/contexts.yaml`).
+    #[command(alias = "ctx")]
+    Context {
+        #[command(subcommand)]
+        command: context::ContextCommand,
     },
     /// Show the reached manager's view of the cluster.
     Status,
@@ -1822,12 +1822,34 @@ async fn run(args: Args) -> anyhow::Result<()> {
                 .init();
             Box::pin(local::run_build(args)).await
         }
-        Command::Run(ref run_args) if run_args.dry_run => imperative::dry_run_run(run_args),
-        Command::Expose(ref expose_args) if expose_args.dry_run => {
-            imperative::dry_run_expose(expose_args)
+        Command::Context { command } => {
+            context::run(command, args.server, args.identity, args.context)
         }
-        Command::Unlock { key_file } => cli::unlock(&args.server, key_file.as_deref()).await,
-        command => Box::pin(cli::run(&args.server, &args.identity, command)).await,
+        Command::Run(mut run_args) if run_args.dry_run => {
+            if run_args.namespace.is_none()
+                && let Ok(target) = context::resolve(args.server, args.identity, args.context)
+            {
+                run_args.namespace = Some(target.namespace);
+            }
+            imperative::dry_run_run(&run_args)
+        }
+        Command::Expose(mut expose_args) if expose_args.dry_run => {
+            if expose_args.namespace.is_none()
+                && let Ok(target) = context::resolve(args.server, args.identity, args.context)
+            {
+                expose_args.namespace = Some(target.namespace);
+            }
+            imperative::dry_run_expose(&expose_args)
+        }
+        Command::Unlock { key_file } => {
+            let target = context::resolve(args.server, args.identity, args.context)?;
+            cli::unlock(&target.server, key_file.as_deref()).await
+        }
+        mut command => {
+            let target = context::resolve(args.server, args.identity, args.context)?;
+            apply_default_namespace(&mut command, &target.namespace);
+            Box::pin(cli::run(&target.server, &target.identity, command)).await
+        }
     }
 }
 
@@ -1898,7 +1920,9 @@ fn secret_encrypt(
 
     if let Some(secret_name) = name {
         let ks = key_secret.ok_or_else(|| {
-            anyhow::anyhow!("--key-secret is required when emitting a Secret YAML manifest (--name)")
+            anyhow::anyhow!(
+                "--key-secret is required when emitting a Secret YAML manifest (--name)"
+            )
         })?;
         let mut out = String::new();
         out.push_str("apiVersion: legion/v1\n");
@@ -1938,9 +1962,198 @@ pub(crate) async fn shutdown_signal() {
     tracing::info!("shutting down");
 }
 
+/// Applies a context's default namespace (or `LEGION_NAMESPACE`) to commands
+/// whose omitted `-n/--namespace` would otherwise fall back to `"default"`.
+/// Commands where omitting `-n` means all namespaces (`audit`, `top`, `alerts`,
+/// `quota`, `availability`, `stack ls`), the stack/app name, or the YAML
+/// manifest's own namespace (`apply`, `diff`, `volume restore`) are left
+/// untouched.
+fn apply_default_namespace(command: &mut Command, default_ns: &str) {
+    if default_ns.is_empty() || default_ns == context::DEFAULT_NAMESPACE {
+        return;
+    }
+    let fill = |ns: &mut Option<String>| {
+        if ns.is_none() {
+            *ns = Some(default_ns.to_owned());
+        }
+    };
+    match command {
+        Command::Get {
+            kind, namespace, ..
+        }
+        | Command::Delete {
+            kind, namespace, ..
+        } => {
+            if !cli::parse_kind(kind).is_ok_and(legion_api::Kind::is_cluster_scoped) {
+                fill(namespace);
+            }
+        }
+        Command::List {
+            kind,
+            namespace,
+            all_namespaces,
+            ..
+        } => {
+            if !*all_namespaces
+                && !cli::parse_kind(kind).is_ok_and(legion_api::Kind::is_cluster_scoped)
+            {
+                fill(namespace);
+            }
+        }
+        Command::Run(a) => fill(&mut a.namespace),
+        Command::Expose(a) => fill(&mut a.namespace),
+        Command::Rollback { namespace, .. }
+        | Command::Restart { namespace, .. }
+        | Command::Stop { namespace, .. }
+        | Command::Start { namespace, .. }
+        | Command::Pause { namespace, .. }
+        | Command::Resume { namespace, .. }
+        | Command::Logs { namespace, .. }
+        | Command::BuildLogs { namespace, .. }
+        | Command::LogsSearch { namespace, .. }
+        | Command::Files { namespace, .. }
+        | Command::Cp { namespace, .. }
+        | Command::Exec { namespace, .. }
+        | Command::PortForward { namespace, .. }
+        | Command::Events { namespace, .. }
+        | Command::Reach { namespace }
+        | Command::Connections { namespace }
+        | Command::Topology { namespace }
+        | Command::LoadBalancers { namespace } => fill(namespace),
+        Command::Cronjob {
+            command: CronJobCommand::Run { namespace, .. },
+        } => fill(namespace),
+        Command::Gitrepo { command } => match command {
+            GitRepoCommand::Sync { namespace, .. }
+            | GitRepoCommand::Suspend { namespace, .. }
+            | GitRepoCommand::Resume { namespace, .. }
+            | GitRepoCommand::Status { namespace, .. } => fill(namespace),
+        },
+        Command::Secret {
+            command: SecretCommand::Sync { namespace, .. },
+        } => fill(namespace),
+        Command::Replication { command } => match command {
+            ReplicationCommand::Status { namespace, .. }
+            | ReplicationCommand::Switchover { namespace, .. }
+            | ReplicationCommand::Restore { namespace, .. }
+            | ReplicationCommand::Failover { namespace, .. } => fill(namespace),
+            ReplicationCommand::Check { .. } => {}
+        },
+        Command::Volume { command } => match command {
+            VolumeCommand::Move { namespace, .. }
+            | VolumeCommand::Promote { namespace, .. }
+            | VolumeCommand::Backup { namespace, .. }
+            | VolumeCommand::Backups { namespace, .. }
+            | VolumeCommand::Snapshots { namespace, .. }
+            | VolumeCommand::Snapshot { namespace, .. }
+            | VolumeCommand::Rollback { namespace, .. }
+            | VolumeCommand::Clone { namespace, .. }
+            | VolumeCommand::RmSnapshot { namespace, .. } => fill(namespace),
+            VolumeCommand::Restore { .. } => {}
+        },
+        Command::Image { command } => match command {
+            ImageCommand::Pull {
+                namespace, secret, ..
+            }
+            | ImageCommand::Push {
+                namespace, secret, ..
+            }
+            | ImageCommand::Search {
+                namespace, secret, ..
+            }
+            | ImageCommand::Sbom {
+                namespace, secret, ..
+            }
+            | ImageCommand::Inspect {
+                namespace, secret, ..
+            } if secret.is_some() => fill(namespace),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::registry_host;
+    use super::{Args, Command, apply_default_namespace, registry_host};
+    use clap::{CommandFactory, Parser};
+
+    fn with_large_stack<F: FnOnce() + Send + 'static>(f: F) {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn clap_cli_definition_is_valid() {
+        with_large_stack(|| {
+            Args::command().debug_assert();
+            let parsed = Args::try_parse_from([
+                "legion",
+                "context",
+                "add",
+                "prod",
+                "--server",
+                "10.78.0.10:7470",
+                "--identity",
+                "/tmp/prod.pem",
+                "-n",
+                "shop",
+                "--use",
+            ])
+            .unwrap();
+            assert_eq!(parsed.server.as_deref(), Some("10.78.0.10:7470"));
+            assert_eq!(
+                parsed.identity.as_deref(),
+                Some(std::path::Path::new("/tmp/prod.pem"))
+            );
+        });
+    }
+
+    #[test]
+    fn default_namespace_applies_to_namespaced_commands_only() {
+        with_large_stack(|| {
+            let mut list_svc = Args::try_parse_from(["legion", "list", "service"])
+                .unwrap()
+                .command;
+            apply_default_namespace(&mut list_svc, "shop");
+            match list_svc {
+                Command::List { namespace, .. } => assert_eq!(namespace.as_deref(), Some("shop")),
+                _ => panic!("expected List"),
+            }
+
+            let mut list_all = Args::try_parse_from(["legion", "list", "service", "-A"])
+                .unwrap()
+                .command;
+            apply_default_namespace(&mut list_all, "shop");
+            match list_all {
+                Command::List { namespace, .. } => assert_eq!(namespace, None),
+                _ => panic!("expected List"),
+            }
+
+            let mut list_nodes = Args::try_parse_from(["legion", "list", "node"])
+                .unwrap()
+                .command;
+            apply_default_namespace(&mut list_nodes, "shop");
+            match list_nodes {
+                Command::List { namespace, .. } => assert_eq!(namespace, None),
+                _ => panic!("expected List"),
+            }
+
+            let mut explicit =
+                Args::try_parse_from(["legion", "get", "service", "web", "-n", "other"])
+                    .unwrap()
+                    .command;
+            apply_default_namespace(&mut explicit, "shop");
+            match explicit {
+                Command::Get { namespace, .. } => assert_eq!(namespace.as_deref(), Some("other")),
+                _ => panic!("expected Get"),
+            }
+        });
+    }
 
     #[test]
     fn an_insecure_registry_is_a_host_and_port() {

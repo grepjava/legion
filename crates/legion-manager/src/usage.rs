@@ -161,7 +161,11 @@ impl Usage {
             .into_iter()
             .take(MAX_REPORTED)
             .filter_map(|mut m| {
-                if !m.rps.is_finite() || m.rps < 0.0 || m.namespace.is_empty() || m.service.is_empty() {
+                if !m.rps.is_finite()
+                    || m.rps < 0.0
+                    || m.namespace.is_empty()
+                    || m.service.is_empty()
+                {
                     return None;
                 }
                 if m.rps > 0.0 || m.in_flight > 0 {

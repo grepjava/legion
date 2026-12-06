@@ -686,7 +686,13 @@ pub async fn load_image(
     zfs_root: &str,
 ) -> anyhow::Result<()> {
     // Loading reaches no registry.
-    let store = image_store(Arc::new(legion_sys::Shell::new()), data_dir, zfs_root, &[], None)?;
+    let store = image_store(
+        Arc::new(legion_sys::Shell::new()),
+        data_dir,
+        zfs_root,
+        &[],
+        None,
+    )?;
     let image = store
         .load(file, name)
         .await

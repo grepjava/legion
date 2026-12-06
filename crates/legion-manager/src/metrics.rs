@@ -103,7 +103,12 @@ impl ManagerMetrics {
             ingress_metrics(&self.usage, &mut m);
             logsink_metrics(&self.usage, &mut m);
         }
-        if let Some(reg) = self.registry.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(reg) = self
+            .registry
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
             let (stats, last_gc) = reg.metrics_snapshot();
             m.gauge(
                 "legion_registry_repositories",

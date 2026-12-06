@@ -147,6 +147,18 @@ spec:
 
 When a Service scales to zero (`0/0 (idle)`), incoming HTTP/HTTPS requests to its `Route` are held transparently by the ingress proxy while a fast-path wake RPC signals the leader to start replicas and forward the first request as soon as a task is ready.
 
+## Placement
+
+`spec.placement` controls where tasks run:
+
+| Field | Meaning |
+|---|---|
+| `constraints` | Hard node filters such as `node.labels.disk == ssd` or `node.platform.arch == arm64`. |
+| `preferences` | Soft spread across label values (`spread: node.labels.zone`). |
+| `tolerations` | Allow scheduling on tainted nodes (`NoSchedule`, `PreferNoSchedule`, `NoExecute`). |
+| `affinity` / `antiAffinity` | Keep tasks near or away from another Service's tasks (soft, or hard with `required: true`). |
+| `maxReplicasPerNode` | Hard cap (`>= 1`) on how many tasks of this Service may run on any single node. Also checked by `legion node drain --dry-run`. |
+
 ## Updates
 
 Any change to the spec is an update. The `update` part of the spec decides how tasks are replaced:

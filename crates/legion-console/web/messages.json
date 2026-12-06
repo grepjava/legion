@@ -678,6 +678,7 @@
   "Managers": "",
   "Manual": "",
   "Match type": "",
+  "Max replicas per node": "",
   "Max-Age (s)": "",
   "Maximum replicas": "",
   "May connect, as the nodes enforce it": "",

@@ -154,8 +154,7 @@ impl State {
 
     pub(crate) async fn status(&self) -> Result<RegistryStatus, String> {
         let stats = self.refresh_stats().await?;
-        let endpoints: Vec<RegistryEndpoint> =
-            read_endpoints(&self.store)?.into_values().collect();
+        let endpoints: Vec<RegistryEndpoint> = read_endpoints(&self.store)?.into_values().collect();
         let canonical = canonical_address(&self.store).unwrap_or_else(|| self.address.clone());
         let last_gc = self
             .last_gc
@@ -643,7 +642,14 @@ pub(crate) async fn run(
         };
         loop {
             let _ = pub_state.refresh_stats().await;
-            if pub_api.store.raft.metrics().borrow().current_leader.is_some() {
+            if pub_api
+                .store
+                .raft
+                .metrics()
+                .borrow()
+                .current_leader
+                .is_some()
+            {
                 if let Err(e) = auth::ensure_token_key(&pub_api).await {
                     tracing::debug!("registry token key init: {e}");
                 }
@@ -761,7 +767,8 @@ pub(crate) fn refresh_handle(
     creds: Option<&Credentials>,
     local_address: Option<&str>,
 ) {
-    let Some(address) = canonical_address(store).or_else(|| local_address.map(ToOwned::to_owned)) else {
+    let Some(address) = canonical_address(store).or_else(|| local_address.map(ToOwned::to_owned))
+    else {
         handle.set_endpoint("");
         return;
     };

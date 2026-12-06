@@ -14,7 +14,9 @@ mod store;
 
 pub use oci::{Config, ImageConfig};
 pub use reference::{CLUSTER_REGISTRY, Reference, registry_of};
-pub use registry::{Client, ClusterRegistryConfig, ClusterRegistryHandle, Credentials, RegistryHit, sha256};
+pub use registry::{
+    Client, ClusterRegistryConfig, ClusterRegistryHandle, Credentials, RegistryHit, sha256,
+};
 pub use store::{GcRoots, Image, Pin, StorageMode, Store, StoreLock, chain_ids, hex_of};
 
 #[derive(Debug, thiserror::Error)]

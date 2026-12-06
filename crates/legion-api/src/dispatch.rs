@@ -305,7 +305,10 @@ mod load_tests {
 
     #[test]
     fn latency_histogram_and_p95() {
-        assert_eq!(super::p95_from_buckets(&[0; super::LATENCY_BUCKET_COUNT]), None);
+        assert_eq!(
+            super::p95_from_buckets(&[0; super::LATENCY_BUCKET_COUNT]),
+            None
+        );
         let mut b = [0u64; super::LATENCY_BUCKET_COUNT];
         // 90 requests at 10ms, 10 requests at 200ms -> p95 is in 200ms bucket.
         b[super::latency_bucket(10)] += 90;

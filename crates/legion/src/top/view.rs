@@ -66,7 +66,13 @@ impl Tab {
     pub(super) fn kinds(self) -> &'static [Kind] {
         match self {
             Tab::Nodes => &[Kind::Node],
-            Tab::Workloads => &[Kind::Service, Kind::Job, Kind::CronJob, Kind::Build, Kind::GitRepo],
+            Tab::Workloads => &[
+                Kind::Service,
+                Kind::Job,
+                Kind::CronJob,
+                Kind::Build,
+                Kind::GitRepo,
+            ],
             Tab::Tasks => &[Kind::Task],
             Tab::Storage => &[Kind::Volume],
             Tab::Network => &[Kind::Route, Kind::NetworkPolicy],
@@ -1556,12 +1562,12 @@ impl View {
             (
                 'e',
                 Kind::Task
-                    | Kind::Service
-                    | Kind::Job
-                    | Kind::Node
-                    | Kind::Volume
-                    | Kind::Build
-                    | Kind::GitRepo,
+                | Kind::Service
+                | Kind::Job
+                | Kind::Node
+                | Kind::Volume
+                | Kind::Build
+                | Kind::GitRepo,
             ) => Request::Events {
                 kind,
                 namespace,
@@ -2644,12 +2650,9 @@ fn workload_rows(model: &Model, view: &View) -> Vec<TableRow> {
             "drifted" | "syncing" | "suspended" => fg(WARN),
             _ => Style::default(),
         };
-        let managed = gr.status["managed"]
-            .as_array()
-            .map_or(0, Vec::len);
-        let commit = legion_api::git_repo::short_commit(
-            gr.status["commit"].as_str().unwrap_or_default(),
-        );
+        let managed = gr.status["managed"].as_array().map_or(0, Vec::len);
+        let commit =
+            legion_api::git_repo::short_commit(gr.status["commit"].as_str().unwrap_or_default());
         let url = gr.spec["url"].as_str().unwrap_or_default();
         let detail = if commit.is_empty() {
             url.to_owned()
@@ -3065,10 +3068,7 @@ fn config_rows(model: &Model) -> Vec<TableRow> {
             serde_json::from_value(s.spec.clone()).ok();
         let status: legion_api::logsink::LogSinkStatus =
             serde_json::from_value(s.status.clone()).unwrap_or_default();
-        let dest = spec
-            .as_ref()
-            .map(|sp| sp.destination_kind())
-            .unwrap_or("?");
+        let dest = spec.as_ref().map(|sp| sp.destination_kind()).unwrap_or("?");
         let sent: u64 = status.nodes.values().map(|n| n.sent).sum();
         let dropped: u64 = status.nodes.values().map(|n| n.dropped).sum();
         let errors: u64 = status.nodes.values().map(|n| n.errors).sum();

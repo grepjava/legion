@@ -359,7 +359,9 @@ impl Spec for GitRepoSpec {
                 self.path = None;
             } else if trimmed.starts_with('/')
                 || trimmed.starts_with('-')
-                || trimmed.split('/').any(|s| s == ".." || s == "." || s.is_empty())
+                || trimmed
+                    .split('/')
+                    .any(|s| s == ".." || s == "." || s.is_empty())
                 || trimmed.chars().any(char::is_control)
                 || trimmed.len() > 512
             {
@@ -401,10 +403,7 @@ impl Spec for GitRepoSpec {
 
         if let Some(req) = &mut self.sync_requested_at {
             let trimmed = req.trim();
-            if trimmed.is_empty()
-                || trimmed.len() > 128
-                || trimmed.chars().any(char::is_control)
-            {
+            if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
                 return Err(Invalid::new(
                     "syncRequestedAt",
                     "must be a non-empty single-line marker of at most 128 characters",

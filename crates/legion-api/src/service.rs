@@ -132,10 +132,10 @@ impl Autoscale {
 
     /// How long ingress proxies hold a request while waking a scaled-to-zero service.
     pub fn effective_wake_timeout(&self) -> std::time::Duration {
-        self.wake_timeout
-            .map_or(std::time::Duration::from_secs(DEFAULT_WAKE_TIMEOUT_SECS), |d| {
-                d.as_std()
-            })
+        self.wake_timeout.map_or(
+            std::time::Duration::from_secs(DEFAULT_WAKE_TIMEOUT_SECS),
+            |d| d.as_std(),
+        )
     }
 
     /// Per-node wake request queue cap when `min == 0`.
@@ -942,9 +942,7 @@ impl PodSpec {
             ));
         }
         for (i, aud) in id.audiences.iter().enumerate() {
-            if aud.is_empty()
-                || aud.len() > 256
-                || !aud.bytes().all(|b| (0x21..=0x7e).contains(&b))
+            if aud.is_empty() || aud.len() > 256 || !aud.bytes().all(|b| (0x21..=0x7e).contains(&b))
             {
                 return Err(Invalid::new(
                     index(&ip, "audiences", i),
@@ -1961,6 +1959,14 @@ pub struct Placement {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub anti_affinity: Vec<Affinity>,
+    /// Maximum number of placed tasks of this Service (or Job) allowed on any
+    /// single node (`>= 1`).
+    #[serde(
+        default,
+        rename = "maxReplicasPerNode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_replicas_per_node: Option<u32>,
 }
 
 /// A service, in the same namespace, a placement keeps near or away from.
@@ -2008,6 +2014,12 @@ impl Placement {
                     Invalid::new(field(&index(path, name, i), "service"), e.to_string())
                 })?;
             }
+        }
+        if self.max_replicas_per_node == Some(0) {
+            return Err(Invalid::new(
+                field(path, "maxReplicasPerNode"),
+                "must be at least 1",
+            ));
         }
         Ok(())
     }
@@ -2623,8 +2635,14 @@ mod tests {
         assert_eq!(s.replicas, Some(0));
         let a = s.autoscale.as_ref().unwrap();
         assert!(a.has_traffic_target());
-        assert_eq!(a.effective_idle_timeout(), std::time::Duration::from_secs(30));
-        assert_eq!(a.effective_wake_timeout(), std::time::Duration::from_secs(15));
+        assert_eq!(
+            a.effective_idle_timeout(),
+            std::time::Duration::from_secs(30)
+        );
+        assert_eq!(
+            a.effective_wake_timeout(),
+            std::time::Duration::from_secs(15)
+        );
         assert_eq!(a.effective_max_wake_queue(), 64);
 
         // min: 0 with only cpu target is rejected (needs an HTTP traffic target).
@@ -2665,5 +2683,28 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(bad_lat.admit().unwrap_err().path, "autoscale.p95Latency");
+    }
+
+    #[test]
+    fn placement_max_replicas_per_node_admission() {
+        let mut ok: ServiceSpec = serde_json::from_value(serde_json::json!({
+            "replicas": 3,
+            "placement": { "maxReplicasPerNode": 2 },
+            "pod": { "containers": [{ "name": "app", "image": "app:1" }] }
+        }))
+        .unwrap();
+        ok.admit().unwrap();
+        assert_eq!(ok.placement.max_replicas_per_node, Some(2));
+        let v = serde_json::to_value(&ok).unwrap();
+        assert_eq!(v["placement"]["maxReplicasPerNode"], 2);
+
+        let mut zero: ServiceSpec = serde_json::from_value(serde_json::json!({
+            "replicas": 3,
+            "placement": { "maxReplicasPerNode": 0 },
+            "pod": { "containers": [{ "name": "app", "image": "app:1" }] }
+        }))
+        .unwrap();
+        let err = zero.admit().unwrap_err();
+        assert_eq!(err.path, "placement.maxReplicasPerNode");
     }
 }

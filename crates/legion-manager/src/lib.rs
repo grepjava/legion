@@ -21,8 +21,8 @@ mod build;
 pub mod ca;
 mod connections;
 pub mod console;
-mod gateway;
 pub mod external_secrets;
+mod gateway;
 mod gitops;
 mod lead;
 pub use gateway::Console;
@@ -68,8 +68,8 @@ mod tls;
 mod upgrade;
 mod usage;
 pub mod vip;
-mod workload_identity;
 mod volumes;
+mod workload_identity;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -418,8 +418,10 @@ impl Manager {
                     address,
                     self.name.clone(),
                 ));
-                *self.registry_metrics.write().unwrap_or_else(|e| e.into_inner()) =
-                    Some(state.clone());
+                *self
+                    .registry_metrics
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(state.clone());
                 Some((std::sync::Arc::new(listener), state))
             }
             None => None,
@@ -839,7 +841,10 @@ impl Manager {
         ended("dispatching", dispatching).await;
         tracing::info!("API stopped; shutting down the store");
         *self.metrics.write().unwrap_or_else(|e| e.into_inner()) = None;
-        *self.registry_metrics.write().unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .registry_metrics
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         self.store.shutdown().await?;
         Ok(())
     }

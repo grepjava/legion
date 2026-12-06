@@ -23,6 +23,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use crate::ingress_controls::{
+    RateLimiter, WeightedPicker, apply_cors_preflight, apply_response_controls,
+    apply_route_headers, cors_origin_allowed, match_rule_applies,
+};
+pub use crate::ingress_metrics::{
+    IngressMetrics, RequestGuard, WakeCoordinator, WakeError, WakeFn,
+};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
@@ -36,13 +43,6 @@ use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
 use legion_api::dispatch::{Endpoints, NamespacedRoute, Routes, ScaleToZeroEndpoint};
 use legion_api::route::{BackendProtocol, RouteBackend, RouteCors, RouteHeaders};
-use crate::ingress_controls::{
-    RateLimiter, WeightedPicker, apply_cors_preflight, apply_response_controls,
-    apply_route_headers, cors_origin_allowed, match_rule_applies,
-};
-pub use crate::ingress_metrics::{
-    IngressMetrics, RequestGuard, WakeCoordinator, WakeError, WakeFn,
-};
 use legion_api::service::Protocol;
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::net::TcpListener;
@@ -117,7 +117,14 @@ pub async fn serve(
     routes: watch::Receiver<Routes>,
     endpoints: watch::Receiver<Endpoints>,
 ) {
-    serve_with(listener, routes, endpoints, Arc::new(IngressMetrics::new()), None).await
+    serve_with(
+        listener,
+        routes,
+        endpoints,
+        Arc::new(IngressMetrics::new()),
+        None,
+    )
+    .await
 }
 
 /// Serves HTTP on `listener`, reporting traffic into `metrics` and holding
@@ -406,7 +413,10 @@ impl Proxy {
         if active.is_empty() {
             return Err(Box::new(reply(
                 StatusCode::SERVICE_UNAVAILABLE,
-                &format!("route {}/{}: no active backend", route.namespace, route.name),
+                &format!(
+                    "route {}/{}: no active backend",
+                    route.namespace, route.name
+                ),
             )));
         }
         let picked = self
@@ -429,7 +439,10 @@ impl Proxy {
             .find(|s| !s.job && s.namespace == route.namespace && s.name == svc_name)
             .ok_or_else(|| {
                 let what = format!("service {}/{svc_name}", route.namespace);
-                Box::new(reply(StatusCode::SERVICE_UNAVAILABLE, &format!("no {what}")))
+                Box::new(reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &format!("no {what}"),
+                ))
             })?;
         let tcp: Vec<_> = service
             .ports
@@ -632,9 +645,7 @@ impl Proxy {
 
         if let Some(cors) = &route.spec.cors
             && req.method() == Method::OPTIONS
-            && req
-                .headers()
-                .contains_key("access-control-request-method")
+            && req.headers().contains_key("access-control-request-method")
             && let Some(orig) = origin.as_deref()
             && cors_origin_allowed(cors, orig)
         {
@@ -663,7 +674,15 @@ impl Proxy {
             && let Some(ext_proto) = req.extensions().get::<hyper::ext::Protocol>().cloned()
         {
             return self
-                .handle_h2_connect(req, client, &host, &pq, &resolved, ext_proto, &mut metric_guard)
+                .handle_h2_connect(
+                    req,
+                    client,
+                    &host,
+                    &pq,
+                    &resolved,
+                    ext_proto,
+                    &mut metric_guard,
+                )
                 .await;
         }
 
@@ -760,7 +779,13 @@ impl Proxy {
                 return reply(StatusCode::BAD_REQUEST, &e);
             }
             return self
-                .send_once(out, backend, &resolved, origin.as_deref(), &mut metric_guard)
+                .send_once(
+                    out,
+                    backend,
+                    &resolved,
+                    origin.as_deref(),
+                    &mut metric_guard,
+                )
                 .await;
         };
 
@@ -798,9 +823,7 @@ impl Proxy {
                 }
                 Err(e)
                     if e.is_connect()
-                        && resolved
-                            .wake_deadline
-                            .is_some_and(|d| Instant::now() < d) =>
+                        && resolved.wake_deadline.is_some_and(|d| Instant::now() < d) =>
                 {
                     tracing::debug!(%backend, "woken backend still binding; retrying: {e}");
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2081,7 +2104,10 @@ mod tests {
             .await
             .unwrap();
         tokio::spawn(conn);
-        let mut b = Request::builder().method(method).uri(path).header(HOST, host);
+        let mut b = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(HOST, host);
         for (k, v) in extra_headers {
             b = b.header(*k, *v);
         }
@@ -2090,7 +2116,11 @@ mod tests {
         let status = resp.status();
         let headers = resp.headers().clone();
         let body = resp.into_body().collect().await.unwrap().to_bytes();
-        (status, headers, String::from_utf8_lossy(&body).trim().to_owned())
+        (
+            status,
+            headers,
+            String::from_utf8_lossy(&body).trim().to_owned(),
+        )
     }
 
     #[tokio::test]
@@ -2102,9 +2132,21 @@ mod tests {
 
         let mut r = route("canary", "app.example.org", "/", "");
         r.spec.backends = vec![
-            RouteBackend { service: "v1".into(), port: None, weight: 80 },
-            RouteBackend { service: "v2".into(), port: None, weight: 20 },
-            RouteBackend { service: "v3".into(), port: None, weight: 0 },
+            RouteBackend {
+                service: "v1".into(),
+                port: None,
+                weight: 80,
+            },
+            RouteBackend {
+                service: "v2".into(),
+                port: None,
+                weight: 20,
+            },
+            RouteBackend {
+                service: "v3".into(),
+                port: None,
+                weight: 0,
+            },
         ];
         r.spec.matches = vec![RouteMatch {
             headers: [("x-canary".into(), "yes".into())].into_iter().collect(),
@@ -2202,14 +2244,15 @@ mod tests {
             loop {
                 let (s, _) = listener_be.accept().await.unwrap();
                 tokio::spawn(async move {
-                    let svc = hyper::service::service_fn(move |_req: Request<Incoming>| async move {
-                        let resp = Response::builder()
-                            .header("server", "secret-backend")
-                            .header("x-custom", "old")
-                            .body(Full::new(Bytes::from("ok")))
-                            .unwrap();
-                        Ok::<_, Infallible>(resp)
-                    });
+                    let svc =
+                        hyper::service::service_fn(move |_req: Request<Incoming>| async move {
+                            let resp = Response::builder()
+                                .header("server", "secret-backend")
+                                .header("x-custom", "old")
+                                .body(Full::new(Bytes::from("ok")))
+                                .unwrap();
+                            Ok::<_, Infallible>(resp)
+                        });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(s), svc)
                         .await;
@@ -2256,7 +2299,10 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::NO_CONTENT);
-        assert_eq!(hdrs["access-control-allow-origin"], "https://app.example.org");
+        assert_eq!(
+            hdrs["access-control-allow-origin"],
+            "https://app.example.org"
+        );
         assert_eq!(hdrs["access-control-allow-methods"], "GET, POST");
         assert_eq!(hdrs["access-control-allow-headers"], "Authorization");
         assert_eq!(hdrs["access-control-allow-credentials"], "true");
@@ -2278,7 +2324,10 @@ mod tests {
         assert!(hdrs.get("server").is_none());
         assert_eq!(hdrs["x-custom"], "new");
         assert_eq!(hdrs["x-frame-options"], "DENY");
-        assert_eq!(hdrs["access-control-allow-origin"], "https://app.example.org");
+        assert_eq!(
+            hdrs["access-control-allow-origin"],
+            "https://app.example.org"
+        );
         assert_eq!(hdrs["access-control-expose-headers"], "X-Custom");
         assert_eq!(hdrs["vary"], "Origin");
 
@@ -2353,7 +2402,8 @@ mod tests {
         let mut svc_ready = service("api", port, vec![Ipv4Addr::LOCALHOST]);
         svc_ready.scale_to_zero = Some(cfg);
 
-        let (_routes_tx, routes) = watch::channel(vec![route("api", "api.example.org", "/", "api")]);
+        let (_routes_tx, routes) =
+            watch::channel(vec![route("api", "api.example.org", "/", "api")]);
         let (endpoints_tx, endpoints) = watch::channel(vec![svc_zero]);
         let metrics = Arc::new(IngressMetrics::new());
         let wakes = Arc::new(AtomicUsize::new(0));
@@ -2390,7 +2440,13 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = listener.local_addr().unwrap();
-        tokio::spawn(serve_with(listener, routes, endpoints, metrics.clone(), Some(wake)));
+        tokio::spawn(serve_with(
+            listener,
+            routes,
+            endpoints,
+            metrics.clone(),
+            Some(wake),
+        ));
 
         let (r1, r2) = tokio::join!(
             get(proxy, "api.example.org", "/hello"),
@@ -2403,7 +2459,11 @@ mod tests {
         let snap = metrics.snapshot();
         assert_eq!(snap.len(), 1);
         assert_eq!(snap[0].service, "api");
-        assert!(snap[0].rps >= 2.0, "expected rps >= 2.0, got {}", snap[0].rps);
+        assert!(
+            snap[0].rps >= 2.0,
+            "expected rps >= 2.0, got {}",
+            snap[0].rps
+        );
         assert_eq!(snap[0].in_flight, 0);
     }
 
@@ -2416,7 +2476,8 @@ mod tests {
         let mut svc_zero = service("api", 8080, Vec::new());
         svc_zero.scale_to_zero = Some(cfg);
 
-        let (_routes_tx, routes) = watch::channel(vec![route("api", "api.example.org", "/", "api")]);
+        let (_routes_tx, routes) =
+            watch::channel(vec![route("api", "api.example.org", "/", "api")]);
         let (_endpoints_tx, endpoints) = watch::channel(vec![svc_zero]);
         let metrics = Arc::new(IngressMetrics::new());
         let wake = Arc::new(WakeCoordinator::new(Arc::new(|_, _| {

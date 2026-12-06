@@ -524,11 +524,7 @@ impl DispatcherService {
 
     /// Records per-node `LogSink` delivery stats onto `LogSink.status.nodes`,
     /// throttled per `(ns, name, node)` every 10s unless `last_error` changed.
-    async fn record_logsinks(
-        &self,
-        node: &str,
-        reports: &[legion_api::logsink::LogSinkReport],
-    ) {
+    async fn record_logsinks(&self, node: &str, reports: &[legion_api::logsink::LogSinkReport]) {
         let now = Instant::now();
         for report in reports {
             let throttle_key = (
@@ -560,10 +556,10 @@ impl DispatcherService {
                     serde_json::from_value(object.status.clone()).unwrap_or_default()
                 };
                 if status.nodes.get(node) == Some(&report.status) {
-                    self.logsink_written
-                        .lock()
-                        .unwrap()
-                        .insert(throttle_key.clone(), (now, report.status.last_error.clone()));
+                    self.logsink_written.lock().unwrap().insert(
+                        throttle_key.clone(),
+                        (now, report.status.last_error.clone()),
+                    );
                     break;
                 }
                 status.nodes.insert(node.to_owned(), report.status.clone());
@@ -574,10 +570,10 @@ impl DispatcherService {
                 let precondition = Precondition::Version(object.metadata.version);
                 match self.write(object, precondition).await {
                     Ok(Outcome::Written(_)) => {
-                        self.logsink_written
-                            .lock()
-                            .unwrap()
-                            .insert(throttle_key.clone(), (now, report.status.last_error.clone()));
+                        self.logsink_written.lock().unwrap().insert(
+                            throttle_key.clone(),
+                            (now, report.status.last_error.clone()),
+                        );
                         break;
                     }
                     Ok(Outcome::Conflict { .. }) => continue,
@@ -1623,14 +1619,8 @@ impl Dispatcher for DispatcherService {
             .map(|(to, _)| crate::console::ms(to))
             .unwrap_or(0);
         let token = if resolved.want_token {
-            crate::workload_identity::mint_jwt(
-                &self.api,
-                &resolved,
-                &r.namespace,
-                &r.task,
-                &r.uid,
-            )
-            .await?
+            crate::workload_identity::mint_jwt(&self.api, &resolved, &r.namespace, &r.task, &r.uid)
+                .await?
         } else {
             String::new()
         };
@@ -1824,7 +1814,8 @@ impl Dispatcher for DispatcherService {
             }
         }
         if let Some(json) = ingress_json {
-            match serde_json::from_slice::<Vec<legion_api::dispatch::ServiceIngressMetrics>>(&json) {
+            match serde_json::from_slice::<Vec<legion_api::dispatch::ServiceIngressMetrics>>(&json)
+            {
                 Ok(metrics) => self.api.usage.record_ingress(&node, metrics),
                 Err(e) => tracing::warn!(%node, "its ingress metrics, unread: {e}"),
             }
@@ -2760,7 +2751,11 @@ fn assignment(store: &Store, o: &Object, node: &str) -> Option<Assignment> {
     // protocol-10 agents can match `LogSink.spec.selector`.
     let owner_kind = if spec.job { Kind::Job } else { Kind::Service };
     let mut labels = store
-        .get(&ObjectKey::new(owner_kind, &o.metadata.namespace, &spec.service))
+        .get(&ObjectKey::new(
+            owner_kind,
+            &o.metadata.namespace,
+            &spec.service,
+        ))
         .ok()
         .flatten()
         .map(|owner| owner.metadata.labels)

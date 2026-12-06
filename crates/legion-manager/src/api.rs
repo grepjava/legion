@@ -4012,8 +4012,7 @@ fn keep_markers(current: &Object, desired: &mut Object) {
         // Preserve leader-materialized `data` and `external.syncRequestedAt`
         // across `legion apply` / GitOps re-applies of an external Secret.
         Kind::Secret
-            if desired.spec.get("external").is_some()
-                && current.spec.get("external").is_some() =>
+            if desired.spec.get("external").is_some() && current.spec.get("external").is_some() =>
         {
             if let Some(kept_data) = current.spec.get("data")
                 && let Some(obj) = desired.spec.as_object_mut()
@@ -4024,7 +4023,10 @@ fn keep_markers(current: &Object, desired: &mut Object) {
                 .spec
                 .get("external")
                 .and_then(|e| e.get("syncRequestedAt"))
-                && let Some(ext) = desired.spec.get_mut("external").and_then(|e| e.as_object_mut())
+                && let Some(ext) = desired
+                    .spec
+                    .get_mut("external")
+                    .and_then(|e| e.as_object_mut())
             {
                 ext.entry("syncRequestedAt")
                     .or_insert_with(|| kept_sync.clone());

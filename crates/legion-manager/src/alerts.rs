@@ -274,9 +274,7 @@ pub(crate) fn current(api: &ApiService) -> Vec<(Alert, i64)> {
         }
     }
     for sec in &secrets {
-        if sec.spec.get("external").is_some()
-            && sec.status["state"].as_str() == Some("error")
-        {
+        if sec.spec.get("external").is_some() && sec.status["state"].as_str() == Some("error") {
             inputs.external_secrets.push(alert::ExternalSecretInput {
                 namespace: &sec.metadata.namespace,
                 name: &sec.metadata.name,
