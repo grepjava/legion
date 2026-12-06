@@ -1,6 +1,6 @@
 # Legion development roadmap
 
-Updated: 5 December 2026. Baseline: v0.3.0 and `main` (`3a5acba`,
+Updated: 6 December 2026. Baseline: v0.3.0 and `main` (`3a5acba`,
 [CHANGELOG.md](CHANGELOG.md), [TODO.MD](TODO.MD)). First written 8 November
 2026 at 0.1.15.
 
@@ -494,7 +494,7 @@ binary (no CRDs, admission webhooks or Helm). Actionable proposals live in
   headers in the built-in ingress proxy.
   *Starting points:* `crates/legion-api/src/route.rs`,
   `crates/legion-agent/src/ingress/`, `crates/legion-console/web/src/lib/RouteForm.svelte`.
-- **P4.3 — Built-in cluster OCI registry** ([TODO.MD #13](TODO.MD#13-built-in-cluster-oci-registry)):
+- **P4.3 — Built-in cluster OCI registry** ([TODO.MD #13](TODO.MD#13-built-in-cluster-oci-registry)) — *built*:
   optional cluster-internal OCI registry backed by a replicated ZFS Volume
   or S3 `BackupTarget` and authenticated via the cluster CA, completing an
   air-gapped `Git → Build → internal registry → rolling deploy` loop

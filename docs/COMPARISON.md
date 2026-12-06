@@ -66,7 +66,8 @@ Linux hosts, an ecosystem of tools and charts, or proven production use.
 | Autoscaling | Built in: CPU and memory targets from rctl, no metrics server | No | HorizontalPodAutoscaler, needs metrics-server (add-on) |
 | Probes | Startup, liveness and readiness: exec, TCP, HTTP, gRPC | One healthcheck (exec) | Startup, liveness and readiness: exec, TCP, HTTP, gRPC |
 | Restart policy | `any`, `on-failure`, `none`, with delay and attempts | Same | Always, OnFailure, Never |
-| Private registries | `imagePullSecrets` | `--with-registry-auth` | `imagePullSecrets` |
+| Private registries | `imagePullSecrets` (external); automatic cluster CA mTLS for `local://` (built-in) | `--with-registry-auth` | `imagePullSecrets` |
+| Built-in OCI registry | Optional built-in HTTPS OCI v2 registry in the manager (`--registry-listen`, local/ZFS or S3 `BackupTarget` backend, cluster CA + RBAC, `local://<ns>/<name>:<tag>`, GC) | No (deploy `registry:2` separately) | No (external registry or add-on; OpenShift ships one) |
 | Building images | `Build` objects, run with `legion local` on nodes labelled `legion.builder=true`; or `legion build`, buildah or Podman by hand ([IMAGES.md](IMAGES.md)); a native base and recipes for PostgreSQL, Redis, nginx, Node.js and Python in `examples/` | `docker build` | No (external tools) |
 | Linux images | Run through FreeBSD's Linux layer (`linux64`) on nodes started with `--linux`, not on a Linux kernel; a Service running one is pointed to a native recipe where there is one | Native | Native |
 
