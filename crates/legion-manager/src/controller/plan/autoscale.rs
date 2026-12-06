@@ -62,9 +62,20 @@ pub(super) fn replicas(
         after_zero && now.saturating_duration_since(w) <= wake_window
     });
 
-    // Track the last instant traffic or a wake occurred so idleTimeout never
-    // scales down prematurely (including right after leader failover or wake).
-    if ingress.rps > 0.0 || ingress.in_flight > 0 {
+    // A service with no ready task yet whose task is actively pulling an image
+    // or starting must not be killed mid-boot by a short idleTimeout.
+    let has_ready = tasks
+        .iter()
+        .any(|t| t.active() && t.status.state == TaskState::Running && t.status.ready);
+    let booting = !has_ready
+        && tasks.iter().any(|t| {
+            t.active() && matches!(t.status.state, TaskState::Preparing | TaskState::Starting)
+        });
+
+    // Track the last instant traffic, wake, or cold-start boot occurred so
+    // idleTimeout never scales down prematurely (during image pulls, cold
+    // starts, or right after leader failover).
+    if ingress.rps > 0.0 || ingress.in_flight > 0 || (current >= 1 && booting) {
         memory.last_traffic.insert(uid.clone(), now);
     } else if let Some(w) = wake_at.filter(|_| wake_active) {
         let entry = memory.last_traffic.entry(uid.clone()).or_insert(w);

@@ -6859,3 +6859,45 @@ pod:
     w.settle();
     assert_eq!(w.running().len(), 3);
 }
+
+#[test]
+fn scale_to_zero_does_not_abort_slow_image_pull_before_ready() {
+    let mut w = World::new();
+    w.node("n1", &[]);
+    w.service(
+        "api",
+        "replicas: 1
+autoscale: { min: 0, max: 3, rps: 10, downDelay: 5s, idleTimeout: 10s }
+pod:
+  containers:
+    - name: app
+      image: app:1",
+    );
+    let p = w.plan();
+    w.apply(p.actions);
+    assert_eq!(w.tasks.len(), 1);
+
+    // Simulate a 25-second image pull (longer than idleTimeout=10s): task is Preparing.
+    w.tasks[0].status.state = TaskState::Preparing;
+    w.tasks[0].status.ready = false;
+    w.tasks[0].object.status = serde_json::to_value(&w.tasks[0].status).unwrap();
+    for _ in 0..5 {
+        w.advance(5);
+        let p = w.plan();
+        w.apply(p.actions);
+        assert_eq!(w.scaled("api").replicas, 1, "must not scale to 0 while Preparing");
+        assert!(!w.scaled("api").scaled_to_zero);
+    }
+
+    // Once the task becomes Running + ready, idleTimeout starts ticking from now.
+    w.tasks[0].status.state = TaskState::Running;
+    w.tasks[0].status.ready = true;
+    w.tasks[0].object.status = serde_json::to_value(&w.tasks[0].status).unwrap();
+    w.advance(6);
+    w.settle();
+    assert_eq!(w.running().len(), 1);
+    w.advance(6);
+    w.settle();
+    assert_eq!(w.running().len(), 0);
+    assert!(w.scaled("api").scaled_to_zero);
+}
