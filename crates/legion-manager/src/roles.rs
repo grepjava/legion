@@ -51,6 +51,16 @@ pub fn wanted(store: &Store, node: &str) -> Result<Option<Role>, Status> {
     Ok(read(store)?.0.get(node).and_then(|r| Role::parse(r)))
 }
 
+/// Moves any pending role-change entry for `old` to `new`.
+pub(crate) async fn rename(api: &ApiService, old: &str, new: &str) -> Result<(), Status> {
+    change(api, |c| {
+        if let Some(role) = c.remove(old) {
+            c.insert(new.to_owned(), role);
+        }
+    })
+    .await
+}
+
 /// Changes the record with `f`, retrying a write that lost a race.
 async fn change(api: &ApiService, f: impl Fn(&mut BTreeMap<String, String>)) -> Result<(), Status> {
     for _ in 0..5 {
@@ -335,7 +345,7 @@ pub(crate) async fn follow(
 
 /// While this manager leads: the manager to hand leadership to, one that
 /// may lead (no witness), the most caught up first, and where it is.
-fn successor(api: &ApiService) -> Option<(legion_store::NodeId, String)> {
+pub(crate) fn successor(api: &ApiService) -> Option<(legion_store::NodeId, String)> {
     let m = api.store.raft.metrics().borrow().clone();
     if m.current_leader != Some(m.id) {
         return None;

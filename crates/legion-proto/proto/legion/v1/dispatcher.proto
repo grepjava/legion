@@ -69,6 +69,9 @@ service Dispatcher {
   // Resolved LogSink configurations active for the calling node (DESIGN.md
   // §6.15, protocol 10): the complete set first, and again after every change.
   rpc LogSinks(LogSinksRequest) returns (stream LogSinksUpdate);
+  // A worker asked to rename (HeartbeatResponse.rename_to), asking the leader
+  // for a certificate under its new name and the cluster store rewrite.
+  rpc RenameWorker(RenameWorkerRequest) returns (RenameWorkerResponse);
 }
 
 message StandingRequest {}
@@ -330,6 +333,20 @@ message HeartbeatResponse {
   uint32 down_after_heartbeats = 7;
   // Canonical `host:port` of the cluster's built-in OCI registry; empty when disabled.
   string registry_address = 8;
+  // New node name when the node is asked to rename in place; empty otherwise.
+  string rename_to = 9;
+}
+
+message RenameWorkerRequest {
+  // A PEM certificate request for the node's new key.
+  string csr_pem = 1;
+}
+
+message RenameWorkerResponse {
+  string new_name = 1;
+  string cert_pem = 2;
+  // The CAs the cluster trusts, the issuing one first.
+  string ca_pem = 3;
 }
 
 message IssueWorkloadIdentityRequest {

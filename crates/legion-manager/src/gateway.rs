@@ -272,6 +272,7 @@ fn router(gateway: Gateway) -> axum::Router {
         .route("/api/run-now", post(run_now))
         .route("/api/dry-run", post(dry_run))
         .route("/api/node-role", post(node_role))
+        .route("/api/node-rename", post(node_rename))
         .route("/api/lead", post(lead))
         .route("/api/exec/{namespace}/{task}", get(exec))
         // Cluster operations (CONSOLE.md phase 3); the API lets only
@@ -2750,6 +2751,30 @@ async fn node_role(
         .change_role(pb::ChangeRoleRequest {
             node: body.node,
             role: body.role,
+        })
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+struct NodeRenameBody {
+    node: String,
+    #[serde(rename = "newName")]
+    new_name: String,
+}
+
+/// `legion node rename OLD NEW`: renames a node in place.
+async fn node_rename(
+    State(g): State<Gateway>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(body): Json<NodeRenameBody>,
+) -> Result<Response, Refused> {
+    let channel = g.writer(&headers, &uri, None).await?;
+    ClusterClient::new(channel)
+        .rename_node(pb::RenameNodeRequest {
+            node: body.node,
+            new_name: body.new_name,
         })
         .await?;
     Ok(StatusCode::NO_CONTENT.into_response())

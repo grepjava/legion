@@ -1172,6 +1172,19 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
             );
         }
         Command::Node {
+            command: crate::NodeCommand::Rename { node, new_name },
+        } => {
+            cluster
+                .rename_node(pb::RenameNodeRequest {
+                    node: node.clone(),
+                    new_name: new_name.clone(),
+                })
+                .await?;
+            println!(
+                "node {node} renaming to {new_name}: its daemon will relabel its pods, renew its certificate, and restart under the new name (`legion list nodes` shows progress)"
+            );
+        }
+        Command::Node {
             command: crate::NodeCommand::Lead { node },
         } => {
             let r = cluster.lead(pb::LeadRequest { node }).await?.into_inner();
@@ -1350,6 +1363,7 @@ pub async fn run(server: &str, identity: &Path, command: Command) -> anyhow::Res
                 | crate::NodeCommand::ErrorsSeen { .. }
                 | crate::NodeCommand::Scrub { .. }
                 | crate::NodeCommand::Promote { .. }
+                | crate::NodeCommand::Rename { .. }
                 | crate::NodeCommand::Lead { .. }
                 | crate::NodeCommand::Demote { .. } => unreachable!("handled above"),
             };

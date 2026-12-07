@@ -84,7 +84,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
         let key = crate::autolock::wait(opts.listen, &opts.data_dir).await?;
         pki = pki.unlock(key)?;
     }
-    let node = manager_node(opts.node_name.as_deref(), &pki, &hostname)?;
+    let node = manager_node(&opts.data_dir, opts.node_name.as_deref(), &pki, &hostname)?;
     legion_api::validate_name(&node).context("node name")?;
     let witness = opts.witness || opts.data_dir.join(WITNESS).exists();
     if witness {
@@ -149,6 +149,9 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
         pki.clone(),
     ));
     let demoted = manager.demoted();
+    let rename_ready = manager.rename_ready();
+    let rename_ack = manager.rename_ack();
+    let renamed = manager.renamed();
     let pki_after = pki.clone();
     let rotation = manager.authority().map(|authority| {
         tokio::spawn(crate::ca::follow(
@@ -216,19 +219,54 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
         ))
     });
     let demoting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let renaming = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let restart_for_rename = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let shutdown = {
         let demoting = demoting.clone();
+        let renaming = renaming.clone();
+        let restart_for_rename = restart_for_rename.clone();
         let mut demoted = demoted.clone();
+        let mut rename_ready = rename_ready.clone();
+        let mut renamed = renamed.clone();
+        let mut agent_task = agent_task;
         async move {
-            tokio::select! {
-                _ = crate::shutdown_signal() => {}
+            enum ManagerStop {
+                Shutdown,
+                Demote,
+                Rename,
+            }
+            let why = tokio::select! {
+                _ = crate::shutdown_signal() => ManagerStop::Shutdown,
                 // Demoted: stopped to start again as a worker.
-                _ = demoted.wait_for(Option::is_some) => {
+                _ = async { let _ = demoted.wait_for(Option::is_some).await; } => ManagerStop::Demote,
+                // Rename requested: stop the local agent BEFORE Task.spec.node moves,
+                // ack the rename follower, then wait for completion.
+                _ = async { let _ = rename_ready.wait_for(Option::is_some).await; } => ManagerStop::Rename,
+            };
+            match why {
+                ManagerStop::Shutdown => {}
+                ManagerStop::Demote => {
                     demoting.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                ManagerStop::Rename => {
+                    let _ = stop.send(true);
+                    if let Some(task) = agent_task.take() {
+                        let _ = task.await;
+                    }
+                    rename_ack.agent_stopped();
+                    tokio::select! {
+                        _ = crate::shutdown_signal() => {}
+                        _ = async { let _ = renamed.wait_for(Option::is_some).await; } => {
+                            renaming.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        _ = async { let _ = rename_ready.wait_for(Option::is_none).await; } => {
+                            restart_for_rename.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
                 }
             }
             let _ = stop.send(true);
-            if let Some(task) = agent_task {
+            if let Some(task) = agent_task.take() {
                 let _ = task.await;
             }
             // It holds a store handle as well, and the store closes only once
@@ -250,6 +288,30 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
         metrics.abort();
     }
     served?;
+    if renaming.load(std::sync::atomic::Ordering::SeqCst)
+        && let Some(r) = renamed.borrow().clone()
+    {
+        let relabeled = relabel_jails(&opts.data_dir, &r.old_name, &r.new_name)
+            .context("relabeling jail records for renamed node")?;
+        pki_after
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .write_renamed(&r.cert_pem, &r.key_pem, &r.ca_pem)
+            .context("writing the renamed manager's credentials")?;
+        write_persisted_node_name(&opts.data_dir, &r.new_name)
+            .context("persisting renamed node name")?;
+        tracing::info!(
+            from = %r.old_name,
+            to = %r.new_name,
+            relabeled_jails = relabeled,
+            "renamed: starting again under new node name"
+        );
+        return Err(start_again());
+    }
+    if restart_for_rename.load(std::sync::atomic::Ordering::SeqCst) {
+        tracing::warn!("rename did not complete; starting again under current node name");
+        return Err(start_again());
+    }
     if demoting.load(std::sync::atomic::Ordering::SeqCst)
         && let Some(d) = demoted.borrow().clone()
     {
@@ -339,7 +401,17 @@ async fn run_worker(opts: &Options, pki: &crate::pki::Pki, hostname: String) -> 
     if let Some(name) = &opts.node_name
         && *name != node
     {
-        bail!("this worker joined as {node}; its certificate does not cover --node-name {name}");
+        if read_persisted_node_name(&opts.data_dir)?.as_deref() == Some(node.as_str()) {
+            tracing::warn!(
+                given = %name,
+                persisted = %node,
+                "using renamed node name from data directory instead of --node-name; update your startup flags"
+            );
+        } else {
+            bail!(
+                "this worker joined as {node}; its certificate does not cover --node-name {name}"
+            );
+        }
     }
     if !(opts.agent && cfg!(target_os = "freebsd")) {
         bail!("a worker runs tasks only: it needs the agent, on FreeBSD");
@@ -387,9 +459,21 @@ async fn run_worker(opts: &Options, pki: &crate::pki::Pki, hostname: String) -> 
     tracing::info!(%node, "worker running");
     // As a manager, it is reached where its API listens.
     let manager_advertise = manager_address(opts.advertise.as_deref(), opts.listen);
-    let promoted = tokio::select! {
-        _ = crate::shutdown_signal() => false,
-        _ = promote_when_asked(opts.data_dir.clone(), manager_advertise, control.clone()) => true,
+    enum WorkerAction {
+        Stop,
+        Promote,
+        Rename(String),
+    }
+    let mut wanted_rename = control.wanted_rename();
+    let action = tokio::select! {
+        _ = crate::shutdown_signal() => WorkerAction::Stop,
+        _ = promote_when_asked(opts.data_dir.clone(), manager_advertise, control.clone()) => WorkerAction::Promote,
+        Ok(to) = async {
+            wanted_rename
+                .wait_for(|n| !n.is_empty())
+                .await
+                .map(|v| v.clone())
+        } => WorkerAction::Rename(to),
     };
     renewal.abort();
     let _ = stop.send(true);
@@ -399,10 +483,21 @@ async fn run_worker(opts: &Options, pki: &crate::pki::Pki, hostname: String) -> 
     }
     // The managers the agent learned of, for the next start.
     crate::pki::write_managers(&opts.data_dir, &control.managers())?;
-    if promoted {
-        return Err(start_again());
+    match action {
+        WorkerAction::Stop => Ok(()),
+        WorkerAction::Promote => Err(start_again()),
+        WorkerAction::Rename(target) => {
+            tracing::info!(from = %node, to = %target, "completing worker rename");
+            if let Err(e) = complete_worker_rename(&opts.data_dir, &node, &control).await {
+                tracing::error!(
+                    from = %node,
+                    to = %target,
+                    "worker rename failed: {e:#}; restarting under old name"
+                );
+            }
+            Err(start_again())
+        }
     }
-    Ok(())
 }
 
 /// `legion join`: certifies this node with the cluster and stores its
@@ -857,13 +952,138 @@ fn hostname() -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// A manager's node name: the one given, else the one its certificate was
-/// issued to (`join --node-name` names it once), else the hostname's.
+/// Persisted node name written by an in-place rename (`legion node rename`),
+/// so re-execs and reboots keep the new name even if `rc.conf` still passes
+/// `--node-name <old>`.
+const NODE_NAME_FILE: &str = "node-name";
+
+fn read_persisted_node_name(data_dir: &Path) -> anyhow::Result<Option<String>> {
+    let path = data_dir.join(NODE_NAME_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+fn write_persisted_node_name(data_dir: &Path, name: &str) -> anyhow::Result<()> {
+    let path = data_dir.join(NODE_NAME_FILE);
+    let tmp = data_dir.join(format!("{NODE_NAME_FILE}.tmp"));
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)
+            .with_context(|| format!("creating {}", tmp.display()))?;
+        writeln!(f, "{name}")?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, &path)
+        .with_context(|| format!("writing {}", path.display()))
+}
+
+/// Updates `legion.node.id` in every `<data_dir>/jails/*/record.json` from
+/// `old` to `new` so the agent adopts its running pods after restarting under
+/// the new node name.
+fn relabel_jails(data_dir: &Path, old: &str, new: &str) -> anyhow::Result<usize> {
+    const LABEL_NODE: &str = "legion.node.id";
+    let jails_dir = data_dir.join("jails");
+    let entries = match std::fs::read_dir(&jails_dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", jails_dir.display())),
+    };
+    let mut updated = 0usize;
+    for entry in entries {
+        let entry = entry?;
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Some(mut rec) = legion_jail::state::read::<legion_jail::state::Record>(
+            &dir,
+            legion_jail::state::RECORD,
+        )
+        .with_context(|| format!("reading jail record in {}", dir.display()))?
+        else {
+            continue;
+        };
+        if rec.labels.get(LABEL_NODE).map(String::as_str) == Some(old) {
+            rec.labels.insert(LABEL_NODE.to_owned(), new.to_owned());
+            legion_jail::state::write(&dir, legion_jail::state::RECORD, &rec)
+                .with_context(|| format!("writing jail record in {}", dir.display()))?;
+            updated += 1;
+        }
+    }
+    Ok(updated)
+}
+
+async fn complete_worker_rename(
+    data_dir: &Path,
+    old_name: &str,
+    control: &GrpcControl,
+) -> anyhow::Result<()> {
+    let mut last_err = None;
+    for attempt in 1..=5 {
+        let (key_pem, csr_pem) = legion_pki::request()?;
+        match control
+            .rename_worker(legion_proto::v1::RenameWorkerRequest { csr_pem })
+            .await
+        {
+            Ok(r) => {
+                let relabeled = relabel_jails(data_dir, old_name, &r.new_name)
+                    .context("relabeling jail records for renamed worker")?;
+                crate::pki::Pki::new(data_dir)
+                    .write_worker_renamed(&r.cert_pem, &key_pem, &r.ca_pem)
+                    .context("writing renamed worker credentials")?;
+                write_persisted_node_name(data_dir, &r.new_name)
+                    .context("persisting renamed node name")?;
+                tracing::info!(
+                    from = %old_name,
+                    to = %r.new_name,
+                    relabeled_jails = relabeled,
+                    "worker renamed: starting again under new node name"
+                );
+                return Ok(());
+            }
+            Err(e) => {
+                tracing::warn!(attempt, "completing worker rename: {e}");
+                last_err = Some(anyhow::anyhow!("{e}"));
+                if attempt < 5 {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("worker rename failed")))
+}
+
+/// A manager's node name: persisted rename takes precedence (even over stale
+/// `--node-name` flags in `rc.conf`), else the given `--node-name`, else the
+/// certificate's name, else the hostname's first label.
 fn manager_node(
+    data_dir: &Path,
     given: Option<&str>,
     pki: &crate::pki::Pki,
     hostname: &str,
 ) -> anyhow::Result<String> {
+    if let Some(persisted) = read_persisted_node_name(data_dir)? {
+        if let Some(g) = given
+            && g != persisted
+        {
+            tracing::warn!(
+                given = g,
+                persisted = %persisted,
+                "using renamed node name from data directory instead of --node-name; update your startup flags"
+            );
+        }
+        return Ok(persisted);
+    }
     match given {
         Some(n) => Ok(n.to_owned()),
         None => match pki.manager_name()? {
@@ -1059,9 +1279,77 @@ mod tests {
     fn a_manager_keeps_the_name_it_joined_as() {
         let dir = tempfile::tempdir().unwrap();
         let pki = crate::pki::Pki::new(dir.path());
-        assert_eq!(manager_node(None, &pki, "host.example").unwrap(), "host");
+        assert_eq!(
+            manager_node(dir.path(), None, &pki, "host.example").unwrap(),
+            "host"
+        );
         pki.ensure("custom", dir.path()).unwrap();
-        assert_eq!(manager_node(None, &pki, "host.example").unwrap(), "custom");
-        assert_eq!(manager_node(Some("other"), &pki, "host").unwrap(), "other");
+        assert_eq!(
+            manager_node(dir.path(), None, &pki, "host.example").unwrap(),
+            "custom"
+        );
+        assert_eq!(
+            manager_node(dir.path(), Some("other"), &pki, "host").unwrap(),
+            "other"
+        );
+        // Once renamed, the persisted node-name takes precedence over stale --node-name.
+        write_persisted_node_name(dir.path(), "ryzenbsd").unwrap();
+        assert_eq!(
+            manager_node(dir.path(), Some("other"), &pki, "host").unwrap(),
+            "ryzenbsd"
+        );
+    }
+
+    #[test]
+    fn relabel_jails_updates_node_label_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let j1 = dir.path().join("jails").join("pod-1");
+        let j2 = dir.path().join("jails").join("pod-2");
+        std::fs::create_dir_all(&j1).unwrap();
+        std::fs::create_dir_all(&j2).unwrap();
+        let make = |id: &str, node: &str| legion_jail::state::Record {
+            id: id.into(),
+            name: id.into(),
+            image: "img".into(),
+            created: 0,
+            labels: std::collections::BTreeMap::from([
+                ("legion.node.id".into(), node.into()),
+                ("legion.task.uid".into(), "u1".into()),
+            ]),
+            annotations: Default::default(),
+            parent: None,
+            standalone: false,
+            jail: id.into(),
+            root: std::path::PathBuf::from("/"),
+            dataset: None,
+            argv: vec![],
+            env: vec![],
+            user: String::new(),
+            work_dir: String::new(),
+            hostname: String::new(),
+            mounts: vec![],
+            params: vec![],
+            stop_signal: 15,
+            stop_timeout: 10,
+            linux: false,
+            cpuset: None,
+            vm: None,
+        };
+        legion_jail::state::write(&j1, legion_jail::state::RECORD, &make("p1", "freebsd")).unwrap();
+        legion_jail::state::write(&j2, legion_jail::state::RECORD, &make("p2", "other")).unwrap();
+
+        let n = relabel_jails(dir.path(), "freebsd", "ryzenbsd").unwrap();
+        assert_eq!(n, 1);
+        let r1: legion_jail::state::Record =
+            legion_jail::state::read(&j1, legion_jail::state::RECORD)
+                .unwrap()
+                .unwrap();
+        let r2: legion_jail::state::Record =
+            legion_jail::state::read(&j2, legion_jail::state::RECORD)
+                .unwrap()
+                .unwrap();
+        assert_eq!(r1.labels["legion.node.id"], "ryzenbsd");
+        assert_eq!(r1.labels["legion.task.uid"], "u1");
+        assert_eq!(r2.labels["legion.node.id"], "other");
     }
 }

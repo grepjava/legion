@@ -361,6 +361,62 @@ async fn publish_endpoint(api: &ApiService, endpoint: &RegistryEndpoint) -> Resu
     Ok(())
 }
 
+/// Renames `old` to `new` in `Config/legion-system/registry-endpoints` if present.
+pub(crate) async fn rename_endpoint(
+    api: &ApiService,
+    old: &str,
+    new: &str,
+) -> Result<(), tonic::Status> {
+    for _ in 0..5 {
+        let existing = api
+            .store
+            .get(&endpoints_key())
+            .map_err(|e| tonic::Status::internal(e.to_string()))?;
+        let Some(obj) = existing else {
+            return Ok(());
+        };
+        let spec: DataSpec = serde_json::from_value(obj.spec)
+            .map_err(|e| tonic::Status::internal(e.to_string()))?;
+        let mut map: BTreeMap<String, RegistryEndpoint> =
+            serde_json::from_str(spec.text.as_deref().unwrap_or("{}"))
+                .map_err(|e| tonic::Status::internal(format!("{ENDPOINTS_NAME}: {e}")))?;
+        let Some(mut ep) = map.remove(old) else {
+            return Ok(());
+        };
+        ep.node_name = new.to_owned();
+        map.insert(new.to_owned(), ep);
+        let spec = DataSpec {
+            data: None,
+            text: Some(serde_json::to_string(&map).expect("serializes")),
+            external: None,
+        };
+        let next = Object::new(
+            Kind::Config,
+            SYSTEM_NAMESPACE,
+            ENDPOINTS_NAME,
+            serde_json::to_value(spec).expect("serializes"),
+        );
+        match api
+            .write(Command::Put {
+                object: next,
+                precondition: Precondition::Version(obj.metadata.version),
+            })
+            .await?
+        {
+            Outcome::Written(_) => return Ok(()),
+            Outcome::Conflict { .. } => continue,
+            other => {
+                return Err(tonic::Status::internal(format!(
+                    "unexpected outcome renaming registry endpoint: {other:?}"
+                )));
+            }
+        }
+    }
+    Err(tonic::Status::aborted(
+        "registry endpoints keep changing; retry",
+    ))
+}
+
 // ---------------------------------------------------------------------------
 // Dynamic TLS server certificate resolver
 // ---------------------------------------------------------------------------

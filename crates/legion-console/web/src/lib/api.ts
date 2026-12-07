@@ -194,6 +194,9 @@ export const api = {
   lead: (node: string) => call<{ leader: string; tookMs: number }>('POST', '/api/lead', { node }),
   nodeRole: (node: string, role: 'manager' | 'worker') =>
     call<void>('POST', '/api/node-role', { node, role }),
+  /** Renames `node` in place to `newName` (`legion node rename`). */
+  nodeRename: (node: string, newName: string) =>
+    call<void>('POST', '/api/node-rename', { node, newName }),
   /** What a change would do, changing nothing (`--dry-run`). */
   dryRun: (change: Change) => call<DryRun>('POST', '/api/dry-run', change),
 

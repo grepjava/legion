@@ -115,7 +115,7 @@ impl DispatcherService {
         let service = DispatcherService {
             tls,
             period,
-            seen: Arc::default(),
+            seen: api.seen.clone(),
             confirmed: Arc::default(),
             endpoints,
             peers,
@@ -1506,6 +1506,54 @@ impl Dispatcher for DispatcherService {
         Ok(Response::new(r))
     }
 
+    async fn rename_worker(
+        &self,
+        req: Request<legion_proto::v1::RenameWorkerRequest>,
+    ) -> Result<Response<legion_proto::v1::RenameWorkerResponse>, Status> {
+        let forwarded_for = self.forwarded_worker(&req)?;
+        let (name, issued) = match self.caller(&req)? {
+            Some(id) if id.role == Role::Worker => {
+                (id.name, crate::tls::caller_issued(&req, self.tls)?)
+            }
+            Some(id) if id.role == Role::Manager && forwarded_for.is_some() => {
+                let (name, issued) = forwarded_for.clone().expect("checked");
+                (name, Some(issued))
+            }
+            Some(id) => {
+                return Err(Status::permission_denied(format!(
+                    "{id}: only a worker completes a worker rename"
+                )));
+            }
+            None => {
+                return Err(Status::failed_precondition(
+                    "this manager serves without TLS",
+                ));
+            }
+        };
+        if let Some(mut leader) = self.leader(&req)? {
+            let worker = self.worker(&req)?;
+            return leader
+                .rename_worker(to_leader(req.into_inner(), &worker)?)
+                .await;
+        }
+        self.api.consistent().await?;
+        if let Some(issued) = issued {
+            crate::removed::check(self.store(), &name, issued)?;
+        }
+        let r = crate::renames::complete(
+            &self.api,
+            &name,
+            Role::Worker,
+            req.into_inner().csr_pem,
+        )
+        .await?;
+        Ok(Response::new(legion_proto::v1::RenameWorkerResponse {
+            new_name: r.new_name,
+            cert_pem: r.cert_pem,
+            ca_pem: r.ca_pem,
+        }))
+    }
+
     async fn renew(&self, req: Request<RenewRequest>) -> Result<Response<RenewResponse>, Status> {
         let forwarded_for = self.forwarded_worker(&req)?;
         let id = match self.caller(&req)? {
@@ -1870,6 +1918,10 @@ impl Dispatcher for DispatcherService {
         let registry_address = crate::registry::canonical_address(self.store())
             .or_else(|| self.api.registry.as_ref().map(|r| r.address.clone()))
             .unwrap_or_default();
+        let rename_to = crate::renames::wanted(self.store(), &node)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         Ok(Response::new(HeartbeatResponse {
             period_ms: self.period.as_millis() as u32,
             down_after_heartbeats: legion_api::node::DOWN_AFTER_HEARTBEATS,
@@ -1879,6 +1931,7 @@ impl Dispatcher for DispatcherService {
             role,
             scrub_every_days,
             registry_address,
+            rename_to,
         }))
     }
 

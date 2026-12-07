@@ -1470,6 +1470,7 @@ mod tests {
             usage: Default::default(),
             protocol: legion_api::protocol::Protocol::current(),
             speaking,
+            seen: Default::default(),
             ca_seen: Default::default(),
             balancers: Default::default(),
             events: Default::default(),

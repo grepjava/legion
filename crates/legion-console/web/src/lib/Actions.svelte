@@ -88,6 +88,7 @@
     });
   }
   let moveTo = $state('');
+  let renameTo = $state('');
 
   // Follows the stored count, not every new status of the Service.
   const stored = $derived(Number(object.spec?.replicas ?? 0));
@@ -209,6 +210,24 @@
     return act(async () => {
       await api.nodeRole(name, to);
       return to === 'manager' ? t('{name} becomes a manager', { name }) : t('{name} becomes a worker', { name });
+    });
+  }
+
+  async function renameNode() {
+    const target = renameTo.trim();
+    if (!target || target === name) return;
+    const ok = await ask(
+      t(
+        'Rename {name} to {target}? Cluster references are rewritten, its certificate is reissued, and its daemon restarts in place while running pods carry on.',
+        { name, target }
+      ),
+      { action: t('Rename') }
+    );
+    if (!ok) return;
+    return act(async () => {
+      await api.nodeRename(name, target);
+      renameTo = '';
+      return t('{name} renaming to {target}', { name, target });
     });
   }
 </script>
@@ -357,6 +376,20 @@
     {:else}
       <button disabled={!!why || busy} title={why ?? ''} onclick={() => role('manager')}><Ico icon={ArrowUpFromLine} size={14} />{t('Promote')}</button>
     {/if}
+    <span class="group">
+      <input
+        placeholder={t('new name')}
+        bind:value={renameTo}
+        aria-label={t('Rename node to')}
+        disabled={!!why || busy}
+      />
+      <button
+        disabled={!!why || busy || !renameTo.trim() || renameTo.trim() === name}
+        title={why ?? t('Renames this node in place without stopping its running pods')}
+        onclick={renameNode}
+        ><Ico icon={FilePenLine} size={14} />{t('Rename')}</button
+      >
+    </span>
   {:else if kind === 'Volume'}
     {@const unmovable = cannotMove(object)}
     <span class="group">

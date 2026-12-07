@@ -152,6 +152,12 @@ service Cluster {
   // certificate: it leaves the Raft membership as it gets it. The calling
   // manager's only, for itself.
   rpc Demote(DemoteRequest) returns (DemoteResponse);
+  // Asks a node to change its name in place, its tasks and volumes carrying on.
+  // The cluster admin's only.
+  rpc RenameNode(RenameNodeRequest) returns (RenameNodeResponse);
+  // A manager asked to rename, asking the leader for a certificate under its
+  // new name and the cluster store rewrite. The calling manager's only, for itself.
+  rpc CompleteRename(CompleteRenameRequest) returns (CompleteRenameResponse);
   // What tasks use, as their nodes last reported it (within a minute), by
   // node: the tasks of `namespace`, or of every namespace when empty, that
   // the caller may read.
@@ -840,6 +846,25 @@ message DemoteResponse {
   string ca_pem = 2;
   // The managers it calls from now, `host:port`.
   repeated string managers = 3;
+}
+
+message RenameNodeRequest {
+  string node = 1;
+  string new_name = 2;
+}
+
+message RenameNodeResponse {}
+
+message CompleteRenameRequest {
+  // A PEM certificate request for the node's new key.
+  string csr_pem = 1;
+}
+
+message CompleteRenameResponse {
+  string new_name = 1;
+  string cert_pem = 2;
+  // The CAs the cluster trusts, the issuing one first.
+  string ca_pem = 3;
 }
 
 message RotateCaResponse {

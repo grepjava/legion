@@ -463,6 +463,37 @@ impl Pki {
         self.finish_renewal()
     }
 
+    /// Replaces a renamed manager's certificate and private key (respecting
+    /// autolock sealing) and refreshes `ca.crt` if provided.
+    pub fn write_renamed(
+        &self,
+        cert_pem: &str,
+        key_pem: &str,
+        ca_pem: &str,
+    ) -> anyhow::Result<()> {
+        private_dir(&self.dir)?;
+        if !ca_pem.is_empty() {
+            write_public(&self.path("ca.crt"), ca_pem)?;
+        }
+        self.write_secret("node.key", key_pem)?;
+        write_public(&self.path("node.crt"), cert_pem)
+    }
+
+    /// Replaces a renamed worker's certificate and private key and refreshes
+    /// `ca.crt` if provided.
+    pub fn write_worker_renamed(
+        &self,
+        cert_pem: &str,
+        key_pem: &str,
+        ca_pem: &str,
+    ) -> anyhow::Result<()> {
+        private_dir(&self.dir)?;
+        if !ca_pem.is_empty() {
+            write_public(&self.path("ca.crt"), ca_pem)?;
+        }
+        self.write_worker(cert_pem, key_pem)
+    }
+
     /// Puts a completely written new pair in place; drops a half-written
     /// one (a key without its certificate).
     fn finish_renewal(&self) -> anyhow::Result<()> {

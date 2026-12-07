@@ -362,6 +362,8 @@ pub struct GrpcControl {
     /// The role the last heartbeat asked this node to take ("manager"),
     /// empty when none.
     role: Arc<watch::Sender<String>>,
+    /// The new node name the last heartbeat asked this node to take, empty when none.
+    rename_to: Arc<watch::Sender<String>>,
     /// Canonical built-in cluster registry `host:port`, empty when disabled.
     registry: Arc<watch::Sender<String>>,
     /// Days between scrubs, as the last heartbeat's answer gave them; 0
@@ -426,6 +428,7 @@ impl GrpcControl {
             })),
             ca: Arc::new(watch::channel(None).0),
             role: Arc::new(watch::channel(String::new()).0),
+            rename_to: Arc::new(watch::channel(String::new()).0),
             registry: Arc::new(watch::channel(String::new()).0),
             scrub_days: Arc::default(),
             down_after: Arc::new(std::sync::atomic::AtomicU32::new(
@@ -447,6 +450,22 @@ impl GrpcControl {
         req: legion_proto::v1::PromoteRequest,
     ) -> Result<legion_proto::v1::PromoteResponse, ControlError> {
         self.call(|mut c| async move { c.promote(req).await }).await
+    }
+
+    /// The new node name heartbeats ask this node to take (`legion node rename`),
+    /// else empty.
+    pub fn wanted_rename(&self) -> watch::Receiver<String> {
+        self.rename_to.subscribe()
+    }
+
+    /// Completes an in-place rename for this worker, certifying it under its
+    /// new name and rewriting cluster objects referencing the old name.
+    pub async fn rename_worker(
+        &self,
+        req: legion_proto::v1::RenameWorkerRequest,
+    ) -> Result<legion_proto::v1::RenameWorkerResponse, ControlError> {
+        self.call(|mut c| async move { c.rename_worker(req).await })
+            .await
     }
 
     /// The cluster's CAs as heartbeats give them; `None` until one does
@@ -1121,6 +1140,11 @@ impl Control for GrpcControl {
         self.role.send_if_modified(|now| {
             let changed = *now != resp.role;
             now.clone_from(&resp.role);
+            changed
+        });
+        self.rename_to.send_if_modified(|now| {
+            let changed = *now != resp.rename_to;
+            now.clone_from(&resp.rename_to);
             changed
         });
         if !resp.trust_pem.is_empty() && !resp.issuer.is_empty() {

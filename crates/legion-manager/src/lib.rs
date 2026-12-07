@@ -55,6 +55,7 @@ mod quota;
 mod raft_net;
 pub mod registry;
 mod removed;
+pub mod renames;
 mod replicate;
 pub mod requests;
 mod restore;
@@ -237,6 +238,13 @@ pub struct Manager {
     /// Set once this manager is demoted: what its daemon writes before it
     /// starts again as a worker.
     demoted: std::sync::Arc<tokio::sync::watch::Sender<Option<roles::Demoted>>>,
+    /// Signals the daemon to stop its local agent before a rename rewrites
+    /// `Task.spec.node` (or clears to `None` if rename retries failed).
+    rename_ready: std::sync::Arc<tokio::sync::watch::Sender<Option<String>>>,
+    /// Set to `true` by the daemon once its local agent has stopped for rename.
+    rename_agent_stopped: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
+    /// Set once this manager's rename completes: credentials to save before re-exec.
+    renamed: std::sync::Arc<tokio::sync::watch::Sender<Option<renames::Renamed>>>,
     heartbeat: std::time::Duration,
     controllers: bool,
     acme_loopback: bool,
@@ -322,6 +330,9 @@ impl Manager {
             credentials,
             authority,
             demoted: std::sync::Arc::new(tokio::sync::watch::channel(None).0),
+            rename_ready: std::sync::Arc::new(tokio::sync::watch::channel(None).0),
+            rename_agent_stopped: std::sync::Arc::new(tokio::sync::watch::channel(false).0),
+            renamed: std::sync::Arc::new(tokio::sync::watch::channel(None).0),
             heartbeat: config.heartbeat,
             controllers: config.controllers,
             acme_loopback: config.acme_loopback,
@@ -370,6 +381,23 @@ impl Manager {
     /// daemon writes it and starts again as a worker.
     pub fn demoted(&self) -> tokio::sync::watch::Receiver<Option<roles::Demoted>> {
         self.demoted.subscribe()
+    }
+
+    /// Signals when this manager is ready to complete a rename and needs its
+    /// local agent stopped first.
+    pub fn rename_ready(&self) -> tokio::sync::watch::Receiver<Option<String>> {
+        self.rename_ready.subscribe()
+    }
+
+    /// Handle to tell the rename follower that the daemon's local agent has stopped.
+    pub fn rename_ack(&self) -> renames::RenameAck {
+        renames::RenameAck(self.rename_agent_stopped.clone())
+    }
+
+    /// What a completed rename gave this manager: its daemon relabels jails,
+    /// writes the new credentials and persisted node name, and starts again.
+    pub fn renamed(&self) -> tokio::sync::watch::Receiver<Option<renames::Renamed>> {
+        self.renamed.subscribe()
     }
 
     /// Reads this manager's metrics until its store shuts down.
@@ -558,6 +586,7 @@ impl Manager {
             usage,
             protocol: self.protocol,
             speaking: self.speaking.clone(),
+            seen: Default::default(),
             ca_seen: Default::default(),
             balancers: Default::default(),
             events: Default::default(),
@@ -681,6 +710,25 @@ impl Manager {
             let (api, demoted) = (api.clone(), self.demoted.clone());
             supervised("demotion", stop.clone(), move || {
                 roles::follow(api.clone(), demoted.clone(), api.closing.clone())
+            })
+        };
+        let renaming = {
+            let (api, data_dir, ready, stopped, renamed) = (
+                api.clone(),
+                self.data_dir.clone(),
+                self.rename_ready.clone(),
+                self.rename_agent_stopped.subscribe(),
+                self.renamed.clone(),
+            );
+            supervised("renames", stop.clone(), move || {
+                renames::follow(
+                    api.clone(),
+                    data_dir.clone(),
+                    ready.clone(),
+                    stopped.clone(),
+                    renamed.clone(),
+                    api.closing.clone(),
+                )
             })
         };
         // What it drains is its own: not started again, but said.
@@ -837,6 +885,7 @@ impl Manager {
         }
         ended("rotation", rotation).await;
         ended("demotion", demotion).await;
+        ended("renames", renaming).await;
         ended("auditing", auditing).await;
         ended("dispatching", dispatching).await;
         tracing::info!("API stopped; shutting down the store");

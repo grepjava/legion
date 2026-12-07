@@ -1035,6 +1035,16 @@ pub enum NodeCommand {
     /// heartbeat or two and starts again as a manager, its tasks running
     /// on. It joins Raft as a learner and votes once caught up.
     Promote { node: String },
+    /// Rename a ready node in place without stopping its running pods or
+    /// volumes. Rewrites cluster objects referencing NODE to NEW_NAME,
+    /// certifies the node under NEW_NAME, revokes the old certificate, and
+    /// restarts its daemon cleanly.
+    Rename {
+        /// Current node name.
+        node: String,
+        /// New node name (must be a valid object name not already in use).
+        new_name: String,
+    },
     /// Hand leadership to the manager NODE (not a witness), with nothing
     /// brought down: the leader goes quiet until the others' leases on it
     /// run out (about 20 s, when nothing is placed or changed; running

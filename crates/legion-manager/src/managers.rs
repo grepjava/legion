@@ -55,6 +55,42 @@ pub(crate) fn id_of(store: &Store, name: &str) -> Result<Option<NodeId>, Status>
     Ok(read(store)?.0.get(name).map(|m| m.id))
 }
 
+/// Renames `old` to `new` in the managers record if present, preserving its
+/// Raft id, address, and witness flag.
+pub(crate) async fn rename(api: &ApiService, old: &str, new: &str) -> Result<(), Status> {
+    for _ in 0..5 {
+        let (mut known, version) = read(&api.store)?;
+        let Some(member) = known.remove(old) else {
+            return Ok(());
+        };
+        known.insert(new.to_owned(), member);
+        let spec = DataSpec {
+            data: None,
+            text: Some(serde_json::to_string(&known).expect("serializes")),
+            external: None,
+        };
+        let object = Object::new(
+            Kind::Config,
+            SYSTEM_NAMESPACE,
+            NAME,
+            serde_json::to_value(spec).expect("serializes"),
+        );
+        let precondition = version.map_or(Precondition::MustNotExist, Precondition::Version);
+        match api
+            .write(Command::Put {
+                object,
+                precondition,
+            })
+            .await?
+        {
+            Outcome::Written(_) => return Ok(()),
+            Outcome::Conflict { .. } => continue,
+            other => return Err(Status::internal(format!("unexpected outcome {other:?}"))),
+        }
+    }
+    Err(Status::aborted("managers record keeps changing; retry"))
+}
+
 /// Writes `managers` over the record at `version`; a write that lost a race
 /// is left for the next pass.
 async fn write(

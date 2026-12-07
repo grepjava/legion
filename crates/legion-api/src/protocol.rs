@@ -27,8 +27,10 @@ use serde::{Deserialize, Serialize};
 /// `Dispatcher.WakeService` (DESIGN.md §6.13). 10: agents stream resolved
 /// `LogSink` configurations via `Dispatcher.LogSinks`, ship structured JSON
 /// task logs off-node with bounded buffers, and report delivery stats on
-/// heartbeats (DESIGN.md §6.15).
-pub const SPEAKS: u32 = 10;
+/// heartbeats (DESIGN.md §6.15). 11: nodes can be renamed in place
+/// (`Cluster.RenameNode`, `Cluster.CompleteRename`, `Dispatcher.RenameWorker`,
+/// `HeartbeatResponse.rename_to`), preserving running tasks and volumes.
+pub const SPEAKS: u32 = 11;
 /// The oldest protocol this build works with.
 pub const OLDEST: u32 = 1;
 

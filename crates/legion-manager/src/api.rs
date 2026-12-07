@@ -65,6 +65,10 @@ pub struct ApiService {
     pub(crate) protocol: legion_api::protocol::Protocol,
     /// What it speaks and works with among managers: the floor counts.
     pub(crate) speaking: crate::upgrade::Speaking,
+    /// When the leader last heard a heartbeat from each node (shared with `DispatcherService`).
+    pub(crate) seen: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<String, tokio::time::Instant>>,
+    >,
     /// The CA each node's certificate was of at its last heartbeat here.
     pub(crate) ca_seen: crate::ca::Seen,
     /// The CARP state of each load balancer address, as each node's
@@ -2166,6 +2170,65 @@ impl Cluster for ApiService {
         }
         let r = crate::roles::demote(self, &id.name, req.into_inner()).await?;
         Ok(Response::new(r))
+    }
+
+    async fn rename_node(
+        &self,
+        req: Request<pb::RenameNodeRequest>,
+    ) -> Result<Response<pb::RenameNodeResponse>, Status> {
+        let audit = self.audit_point(
+            &req,
+            "rename-node",
+            crate::audit::target("Node", "", &req.get_ref().node),
+        );
+        let result = async {
+            self.caller(&req)?.require_all("rename a node")?;
+            if let Some(addr) = self.leader_addr(&req)? {
+                let mut c = legion_proto::v1::cluster_client::ClusterClient::new(connect_lazy(
+                    &addr,
+                    self.peer_tls.as_ref(),
+                ));
+                return c.rename_node(forwarded(req.into_inner())).await;
+            }
+            self.consistent().await?;
+            let req = req.into_inner();
+            crate::renames::request(self, &req.node, &req.new_name).await?;
+            Ok(Response::new(pb::RenameNodeResponse {}))
+        }
+        .await;
+        self.audit_end(audit, result)
+    }
+
+    async fn complete_rename(
+        &self,
+        req: Request<pb::CompleteRenameRequest>,
+    ) -> Result<Response<pb::CompleteRenameResponse>, Status> {
+        // Its own rename, by the manager's certificate: only the leader
+        // answers, as one forwarding would call with its own.
+        let id = match crate::tls::caller(&req, self.peer_tls.is_some())? {
+            Some(id) if id.role == Role::Manager => id,
+            _ => {
+                return Err(Status::permission_denied(
+                    "only a manager asks to complete a manager rename",
+                ));
+            }
+        };
+        let m = self.store.raft.metrics().borrow().clone();
+        if m.current_leader != Some(self.id) {
+            return Err(Status::unavailable("not the leader; ask the leader"));
+        }
+        self.consistent().await?;
+        if let Some(issued) = crate::tls::caller_issued(&req, self.peer_tls.is_some())? {
+            crate::removed::check(&self.store, &id.name, issued)?;
+        }
+        let r =
+            crate::renames::complete(self, &id.name, Role::Manager, req.into_inner().csr_pem)
+                .await?;
+        Ok(Response::new(pb::CompleteRenameResponse {
+            new_name: r.new_name,
+            cert_pem: r.cert_pem,
+            ca_pem: r.ca_pem,
+        }))
     }
 
     async fn test_alert_receiver(
