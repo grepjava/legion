@@ -553,6 +553,56 @@ fn status_reads_role_position_lag_and_upstream() {
 }
 
 #[test]
+fn status_reports_standby_wal_recovery_progress_while_starting_up() {
+    let s = setup();
+    std::fs::write(s.data.join("standby.signal"), "").unwrap();
+
+    let ctrl = "\
+Database system identifier:           7300000000000000001
+Database cluster state:               in archive recovery
+Latest checkpoint location:           5A/6999D750
+Latest checkpoint's REDO location:    5A/69997508
+Latest checkpoint's TimeLineID:       3
+Minimum recovery ending location:     5B/7043CE90
+Min recovery ending loc's timeline:   3
+Bytes per WAL segment:                16777216
+";
+    let ps = "\
+postgres -D /var/db/postgres/data
+postgres: startup recovering 000000030000005A000000A5 (postgres)
+";
+    let mut h = Fake::default();
+    h.on(
+        "psql",
+        false,
+        "",
+        "psql: error: connection to server on socket \"/tmp/.s.PGSQL.5432\" failed: FATAL:  the database system is not yet accepting connections\nDETAIL:  Consistent recovery state has not been yet reached.",
+    );
+    h.on("pg_controldata", true, ctrl, "");
+    h.on("ps", true, ps, "");
+
+    let req = request(&s, 1, Some(0), Some(Role::Replica));
+    let out = handle("status", &req, &mut h).unwrap();
+    let st: Status = serde_json::from_str(&out).unwrap();
+    assert_eq!(st.role, Role::Replica);
+    assert!(!st.healthy);
+    assert!(!st.streaming);
+    assert_eq!(st.detail["recovering"], json!(true));
+    assert_eq!(st.detail["recoveryPercent"], json!(22));
+    assert_eq!(
+        st.position,
+        Some(Position {
+            term: 3,
+            offset: (0x5Bu64 << 32) | 0x7043CE90,
+        })
+    );
+
+    // configure while starting up returns RETRY instead of hard error.
+    let err = handle("configure", &req, &mut h).unwrap_err();
+    assert_eq!(err.code, spi::RETRY);
+}
+
+#[test]
 fn configure_keeps_slots_for_the_members_and_sets_the_quorum() {
     let s = setup();
     if !usable(&s) {

@@ -186,6 +186,10 @@
     if (!d) return [];
     const out: { text: string; title?: string }[] = [];
     if (d.restoring === true) out.push({ text: t('replaying log') });
+    else if (d.recovering === true) {
+      const pct = typeof d.recoveryPercent === 'number' ? ` (${d.recoveryPercent}%)` : '';
+      out.push({ text: `${t('replaying WAL')}${pct}` });
+    }
     if (d.loading === true) out.push({ text: t('loading dataset') });
     if (typeof d.gtidExecuted === 'string' && d.gtidExecuted) {
       const full = d.gtidExecuted;

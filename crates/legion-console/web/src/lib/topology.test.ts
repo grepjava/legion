@@ -297,6 +297,32 @@ describe('the topology', () => {
       text: '94.7\u00a0GiB lag',
       tone: 'wait'
     });
+    const recovering = svc(
+      'pg',
+      { mode: 'stateful', replication: { plugin: 'postgres' } },
+      {
+        replication: {
+          primary: 'pg-0',
+          primaryPosition: { term: 3, offset: '392728425640' },
+          members: {
+            'pg-0': { role: 'primary', task: 'pg-0-1', position: { term: 3, offset: '392728425640' } },
+            'pg-1': {
+              role: 'replica',
+              task: 'pg-1-4',
+              streaming: false,
+              position: { term: 3, offset: '392720600720' },
+              detail: { recovering: true, recoveryPercent: 25 }
+            }
+          }
+        }
+      }
+    );
+    const [recWal] = walLinks([recovering]);
+    expect(walBadge(recWal, undefined, recovering, [], 'jax')).toEqual({
+      text: 'replay 25%',
+      tone: 'wait',
+      detail: 'replaying local WAL (25%)'
+    });
     expect(walBadge({ ...baseWal, lagBytes: null }, undefined, undefined, [], 'jax')).toEqual({
       text: 'sync',
       tone: 'good'

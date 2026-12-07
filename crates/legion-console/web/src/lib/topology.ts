@@ -117,6 +117,8 @@ export type Wal = {
   synchronous: boolean;
   lagBytes: number | null;
   lagUnit?: 'tx';
+  recovering?: boolean;
+  recoveryPercent?: number | null;
 };
 
 type PositionStatus = {
@@ -131,6 +133,7 @@ type MemberStatus = {
   synchronous?: boolean;
   position?: PositionStatus;
   lag?: { bytes?: string | number };
+  detail?: Record<string, unknown>;
 };
 
 /** True lag behind the primary: the larger of the primary-to-replica position
@@ -190,6 +193,11 @@ export function walLinks(services: LObject[]): Wal[] {
           lagBytes: replicaLag(primaryPos, x.position, x.lag?.bytes)
         };
         if (isTx) wal.lagUnit = 'tx';
+        if (x.detail?.recovering === true) {
+          wal.recovering = true;
+          wal.recoveryPercent =
+            typeof x.detail.recoveryPercent === 'number' ? x.detail.recoveryPercent : null;
+        }
         return wal;
       });
   });
@@ -292,6 +300,17 @@ export function walBadge(
   if (seed?.phase === 'seeding') {
     const b = Number(seed.bytes ?? 0);
     return { text: b > 0 ? bytes(b) : '0%', tone: 'wait' };
+  }
+  if (w.recovering) {
+    const pct = w.recoveryPercent;
+    if (pct !== null && pct !== undefined) {
+      return {
+        text: `${t('replay')} ${pct}%`,
+        tone: 'wait',
+        detail: t('replaying local WAL ({pct}%)', { pct })
+      };
+    }
+    return { text: t('replaying'), tone: 'wait', detail: t('replaying local WAL') };
   }
   if (w.lagBytes !== null && w.lagBytes > 0) {
     return { text: fmtLag(w.lagBytes), tone: 'wait' };

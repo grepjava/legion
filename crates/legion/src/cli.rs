@@ -2241,10 +2241,26 @@ pub(crate) fn replication_table(st: &legion_api::replication::ReplicationStatus)
             m.status.position.map_or(String::new(), |p| p.to_string()),
             lag,
             m.task,
-            if m.error.is_empty() {
-                String::new()
-            } else {
+            if !m.error.is_empty() {
                 format!("  ({})", m.error)
+            } else if m
+                .status
+                .detail
+                .get("recovering")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                match m
+                    .status
+                    .detail
+                    .get("recoveryPercent")
+                    .and_then(|v| v.as_u64())
+                {
+                    Some(pct) => format!("  (replaying WAL {pct}%)"),
+                    None => "  (replaying WAL)".to_owned(),
+                }
+            } else {
+                String::new()
             }
         );
     }

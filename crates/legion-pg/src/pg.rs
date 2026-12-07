@@ -363,6 +363,12 @@ pub struct Control {
     /// checkpoint, or, a standby's, where its recovery must at least end.
     /// What lies past it in `pg_wal` is not counted.
     pub position: Option<Position>,
+    /// Where startup WAL replay begins (`Latest checkpoint's REDO location`).
+    pub redo: Option<Position>,
+    /// Where standby startup recovery must reach before accepting connections.
+    pub min_recovery: Option<Position>,
+    /// WAL segment size in bytes (`Bytes per WAL segment`, default 16 MiB).
+    pub wal_segment_size: u64,
     /// The settings a standby must match or exceed, as the server last
     /// ran with them (`-c NAME=VALUE`).
     pub settings: Vec<(String, String)>,
@@ -396,10 +402,16 @@ pub fn parse_controldata(text: &str) -> R<Control> {
         let term = tli?;
         (term > 0 && offset > 0).then_some(Position { term, offset })
     };
-    let position = at("Latest checkpoint location", Some(timeline)).max(at(
+    let redo = at("Latest checkpoint's REDO location", Some(timeline));
+    let min_recovery = at(
         "Minimum recovery ending location",
         get("Min recovery ending loc's timeline").and_then(|t| t.parse().ok()),
-    ));
+    );
+    let position = at("Latest checkpoint location", Some(timeline)).max(min_recovery);
+    let wal_segment_size = get("Bytes per WAL segment")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&n| n > 0 && n.is_power_of_two())
+        .unwrap_or(16 * 1024 * 1024);
     let settings = RECORDED
         .iter()
         .filter_map(|(key, name)| Some(((*name).to_owned(), get(key)?)))
@@ -410,6 +422,9 @@ pub fn parse_controldata(text: &str) -> R<Control> {
         timeline,
         state,
         position,
+        redo,
+        min_recovery,
+        wal_segment_size,
         settings,
     })
 }
@@ -457,6 +472,55 @@ pub fn foreign_files(dir: &Path, owner: u32) -> Vec<String> {
 fn lsn(v: &str) -> Option<u64> {
     let (hi, lo) = v.trim().split_once('/')?;
     Some((u64::from_str_radix(hi, 16).ok()? << 32) | u64::from_str_radix(lo, 16).ok()?)
+}
+
+/// Whether a `psql` failure means PostgreSQL is running and replaying WAL
+/// before it can accept SQL connections.
+pub fn is_starting_up(message: &str) -> bool {
+    message.contains("Consistent recovery state has not been yet reached")
+        || message.contains("the database system is starting up")
+        || message.contains("the database system is not yet accepting connections")
+}
+
+/// Parses the WAL segment currently being replayed from `ps -ax -o args=`
+/// output (e.g. `postgres: startup recovering 000000030000005A000000A5`).
+pub fn parse_recovering_wal(ps_output: &str, wal_segment_size: u64) -> Option<Position> {
+    if wal_segment_size == 0 || !wal_segment_size.is_power_of_two() {
+        return None;
+    }
+    for line in ps_output.lines() {
+        let Some(idx) = line.find("startup recovering ") else {
+            continue;
+        };
+        let rest = &line[idx + "startup recovering ".len()..];
+        let token = rest.split_whitespace().next()?;
+        if token.len() != 24 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let term = u64::from_str_radix(&token[0..8], 16).ok()?;
+        let log_id = u64::from_str_radix(&token[8..16], 16).ok()?;
+        let seg_no = u64::from_str_radix(&token[16..24], 16).ok()?;
+        let offset = (log_id << 32).checked_add(seg_no.checked_mul(wal_segment_size)?)?;
+        if term > 0 {
+            return Some(Position { term, offset });
+        }
+    }
+    None
+}
+
+/// Startup WAL recovery percentage (0..=99) from `redo` to `target` at `cur`.
+pub fn recovery_percent(
+    redo: Option<Position>,
+    cur: Option<Position>,
+    target: Option<Position>,
+) -> Option<u8> {
+    let (redo, cur, target) = (redo?, cur?, target?);
+    if redo.term != target.term || cur.term != target.term || target.offset <= redo.offset {
+        return None;
+    }
+    let done = cur.offset.saturating_sub(redo.offset);
+    let total = target.offset - redo.offset;
+    Some(((done as u128 * 100) / (total as u128)).min(99) as u8)
 }
 
 /// The data of a server that ran as a primary: its history may have gone
@@ -1454,7 +1518,13 @@ impl<H: Host> Pg<'_, H> {
     }
 
     fn status(&mut self) -> R<Status> {
-        let line = self.psql(STATUS_SQL)?;
+        let line = match self.psql(STATUS_SQL) {
+            Ok(line) => line,
+            Err(err) if is_starting_up(&err.message) => {
+                return self.recovering_status();
+            }
+            Err(err) => return Err(err),
+        };
         let mut s = parse_status(&line, &self.req.topology.members)?;
         // Replaying a restored log: the primary to be, not yet serving.
         if s.role == Role::Replica && self.replaying() {
@@ -1469,6 +1539,57 @@ impl<H: Host> Pg<'_, H> {
         Ok(s)
     }
 
+    /// Status while PostgreSQL is running startup WAL recovery before it
+    /// reaches a consistent recovery state and accepts SQL connections.
+    fn recovering_status(&mut self) -> R<Status> {
+        let ctrl = self.controldata().ok();
+        let cur = ctrl.as_ref().and_then(|c| {
+            let out = self
+                .run("ps", &["-ax".into(), "-o".into(), "args=".into()], &[], None)
+                .ok()?;
+            out.ok
+                .then(|| parse_recovering_wal(&out.stdout, c.wal_segment_size))
+                .flatten()
+        });
+        let restoring = self.replaying();
+        let role = if restoring {
+            Role::Primary
+        } else if self.data.join("standby.signal").exists() {
+            Role::Replica
+        } else {
+            Role::Primary
+        };
+        let mut detail = serde_json::Map::new();
+        detail.insert("recovering".into(), json!(true));
+        if restoring {
+            detail.insert("restoring".into(), json!(true));
+        }
+        if let Some(c) = &ctrl {
+            if let Some(pct) = recovery_percent(c.redo, cur, c.min_recovery) {
+                detail.insert("recoveryPercent".into(), json!(pct));
+            }
+            if let (Some(cur), Some(target)) = (cur, c.min_recovery)
+                && cur.term == target.term
+            {
+                detail.insert(
+                    "recoveryRemainingBytes".into(),
+                    json!(target.offset.saturating_sub(cur.offset)),
+                );
+            }
+        }
+        Ok(Status {
+            role,
+            healthy: false,
+            position: ctrl.and_then(|c| c.position),
+            upstream: None,
+            streaming: false,
+            synchronous: false,
+            lag: None,
+            detail,
+            spool: self.req.archive.then(|| spool_of(&self.data)),
+        })
+    }
+
     fn promote(&mut self) -> R<Value> {
         if !self.is_me(self.req.topology.primary.as_ref()) {
             return Err(Fail::new("promote: the topology names another primary"));
@@ -1476,7 +1597,14 @@ impl<H: Host> Pg<'_, H> {
         if self.replaying() {
             return Err(Fail::code(spi::RETRY, "replaying the restored log"));
         }
-        if self.psql("SELECT pg_is_in_recovery()")? == "t" {
+        let in_recovery = match self.psql("SELECT pg_is_in_recovery()") {
+            Ok(v) => v == "t",
+            Err(e) if is_starting_up(&e.message) => {
+                return Err(Fail::code(spi::RETRY, "replaying WAL on startup"));
+            }
+            Err(e) => return Err(e),
+        };
+        if in_recovery {
             let r = self.psql("SELECT pg_promote(true, 50)")?;
             if r != "t" {
                 return Err(Fail::code(spi::RETRY, "not promoted within 50 s"));
@@ -1489,7 +1617,13 @@ impl<H: Host> Pg<'_, H> {
     }
 
     fn configure(&mut self) -> R<Value> {
-        let recovery = self.psql("SELECT pg_is_in_recovery()")? == "t";
+        let recovery = match self.psql("SELECT pg_is_in_recovery()") {
+            Ok(v) => v == "t",
+            Err(e) if is_starting_up(&e.message) => {
+                return Err(Fail::code(spi::RETRY, "replaying WAL on startup"));
+            }
+            Err(e) => return Err(e),
+        };
         let primary = self.req.topology.primary.clone();
         if self.is_me(primary.as_ref()) {
             if recovery && self.replaying() {

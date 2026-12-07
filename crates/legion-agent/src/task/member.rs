@@ -393,8 +393,15 @@ impl<R: Runtime, C: Control> Worker<R, C> {
                 self.member.applied = None;
             }
         }
+        let recovering = report.status.as_ref().is_some_and(|s| {
+            !s.healthy
+                && s.detail
+                    .get("recovering")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+        });
         let current = (r.epoch, r.topology.clone());
-        if role.is_some() && self.member.applied.as_ref() != Some(&current) {
+        if role.is_some() && !recovering && self.member.applied.as_ref() != Some(&current) {
             let said = self.call(&id, &r, "configure").await;
             if act("configure", said, &mut report) {
                 self.member.applied = Some(current);
