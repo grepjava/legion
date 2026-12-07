@@ -269,6 +269,34 @@ describe('the topology', () => {
       text: '2.0\u00a0MiB lag',
       tone: 'wait'
     });
+    // When streaming stalls and local replay lag is tiny (e.g. 152 B), walLinks
+    // must report the primary-to-replica position gap rather than the frozen local lag.
+    const stalled = svc(
+      'pg',
+      { mode: 'stateful', replication: { plugin: 'postgres' } },
+      {
+        replication: {
+          primary: 'pg-0',
+          primaryPosition: { term: 3, offset: '388283669448' },
+          members: {
+            'pg-0': { role: 'primary', task: 'pg-0-1', position: { term: 3, offset: '388283669448' } },
+            'pg-1': {
+              role: 'replica',
+              task: 'pg-1-1',
+              streaming: false,
+              position: { term: 3, offset: '286607278080' },
+              lag: { bytes: '152' }
+            }
+          }
+        }
+      }
+    );
+    const [stalledWal] = walLinks([stalled]);
+    expect(stalledWal.lagBytes).toBe(388283669448 - 286607278080);
+    expect(walBadge(stalledWal, undefined, stalled, [], 'jax')).toEqual({
+      text: '94.7\u00a0GiB lag',
+      tone: 'wait'
+    });
     expect(walBadge({ ...baseWal, lagBytes: null }, undefined, undefined, [], 'jax')).toEqual({
       text: 'sync',
       tone: 'good'

@@ -155,15 +155,24 @@
     return p ? `${p.term}/${p.offset}` : '';
   }
 
-  /** How far a replica is behind, as it said it or from the positions. */
+  /** How far a replica is behind: the larger of its position gap from the
+   * primary and its own reported lag (PostgreSQL reports receive-vs-replay lag
+   * locally, which stays small even when streaming is stalled far behind). */
   function lag(m: Member): string {
     if (m.role !== 'replica') return '';
     const parts: string[] = [];
-    let b = m.lag?.bytes !== undefined ? Number(m.lag.bytes) : undefined;
-    const p = st?.primaryPosition;
-    if (b === undefined && p && m.position && m.position.term === p.term) {
-      b = Math.max(0, Number(p.offset) - Number(m.position.offset));
+    const reported = m.lag?.bytes !== undefined ? Number(m.lag.bytes) : undefined;
+    const p = st?.primaryPosition ?? (st?.primary ? st.members?.[st.primary]?.position : undefined);
+    let gap: number | undefined;
+    if (p && m.position && m.position.term === p.term) {
+      try {
+        const diff = BigInt(p.offset) - BigInt(m.position.offset);
+        gap = diff > 0n ? Number(diff) : 0;
+      } catch {
+        gap = Math.max(0, Number(p.offset) - Number(m.position.offset));
+      }
     }
+    const b = reported !== undefined && gap !== undefined ? Math.max(reported, gap) : (gap ?? reported);
     if (b !== undefined) {
       parts.push(isTxEngine ? `${b} tx` : bytes(b));
     }

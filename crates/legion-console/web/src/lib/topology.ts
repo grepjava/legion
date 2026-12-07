@@ -116,6 +116,12 @@ export type Wal = {
   streaming: boolean;
   synchronous: boolean;
   lagBytes: number | null;
+  lagUnit?: 'tx';
+};
+
+type PositionStatus = {
+  term?: number;
+  offset?: string | number;
 };
 
 type MemberStatus = {
@@ -123,27 +129,69 @@ type MemberStatus = {
   role?: string;
   streaming?: boolean;
   synchronous?: boolean;
+  position?: PositionStatus;
   lag?: { bytes?: string | number };
 };
+
+/** True lag behind the primary: the larger of the primary-to-replica position
+ * gap (when both are on the same term) and the replica's own reported lag
+ * (which for PostgreSQL is only receive-vs-replay lag on the replica). */
+export function replicaLag(
+  primaryPos: PositionStatus | undefined,
+  memberPos: PositionStatus | undefined,
+  reported: string | number | undefined
+): number | null {
+  const rep = reported === undefined ? null : Number(reported);
+  let gap: number | null = null;
+  if (
+    primaryPos?.offset !== undefined &&
+    memberPos?.offset !== undefined &&
+    primaryPos.term !== undefined &&
+    primaryPos.term === memberPos.term
+  ) {
+    try {
+      const diff = BigInt(primaryPos.offset) - BigInt(memberPos.offset);
+      gap = diff > 0n ? Number(diff) : 0;
+    } catch {
+      gap = Math.max(0, Number(primaryPos.offset) - Number(memberPos.offset));
+    }
+  }
+  if (rep !== null && gap !== null) return Math.max(rep, gap);
+  return gap ?? rep;
+}
 
 /** The log each replicated database streams, primary to replica. */
 export function walLinks(services: LObject[]): Wal[] {
   return services.flatMap((s) => {
-    const r = s.status?.replication as { primary?: string; members?: Record<string, MemberStatus> } | undefined;
+    const r = s.status?.replication as
+      | {
+          primary?: string;
+          primaryPosition?: PositionStatus;
+          describe?: { database?: string };
+          members?: Record<string, MemberStatus>;
+        }
+      | undefined;
     const members = r?.members ?? {};
     const from = r?.primary ? members[r.primary]?.task : undefined;
     if (!from) return [];
+    const primaryPos = r?.primaryPosition ?? (r?.primary ? members[r.primary]?.position : undefined);
+    const engine = String(r?.describe?.database ?? s.spec?.replication?.plugin ?? '').toLowerCase();
+    const isTx = engine === 'mysql' || engine === 'mariadb';
     return Object.entries(members)
       .filter(([m, x]) => m !== r!.primary && x.role === 'replica' && x.task)
-      .map(([m, x]) => ({
-        service: s.metadata.name,
-        member: m,
-        from,
-        to: x.task!,
-        streaming: !!x.streaming,
-        synchronous: !!x.synchronous,
-        lagBytes: x.lag?.bytes === undefined ? null : Number(x.lag.bytes)
-      }));
+      .map(([m, x]) => {
+        const wal: Wal = {
+          service: s.metadata.name,
+          member: m,
+          from,
+          to: x.task!,
+          streaming: !!x.streaming,
+          synchronous: !!x.synchronous,
+          lagBytes: replicaLag(primaryPos, x.position, x.lag?.bytes)
+        };
+        if (isTx) wal.lagUnit = 'tx';
+        return wal;
+      });
   });
 }
 
@@ -203,10 +251,12 @@ export function walBadge(
   ops: Operation[],
   namespace: string
 ): EdgeBadge {
+  const fmtLag = (n: number) =>
+    w.lagUnit === 'tx' ? `${n} tx ${t('lag')}` : `${bytes(n)} ${t('lag')}`;
   if (w.streaming) {
     if (w.lagBytes === 0) return { text: '100%', tone: 'good' };
     if (w.lagBytes !== null && w.lagBytes > 0) {
-      return { text: `${bytes(w.lagBytes)} ${t('lag')}`, tone: 'wait' };
+      return { text: fmtLag(w.lagBytes), tone: 'wait' };
     }
     return { text: t('sync'), tone: 'good' };
   }
@@ -244,7 +294,7 @@ export function walBadge(
     return { text: b > 0 ? bytes(b) : '0%', tone: 'wait' };
   }
   if (w.lagBytes !== null && w.lagBytes > 0) {
-    return { text: `${bytes(w.lagBytes)} ${t('lag')}`, tone: 'wait' };
+    return { text: fmtLag(w.lagBytes), tone: 'wait' };
   }
   return { text: t('waiting'), tone: 'wait' };
 }

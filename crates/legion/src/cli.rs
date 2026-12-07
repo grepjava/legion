@@ -2205,16 +2205,33 @@ pub(crate) fn replication_table(st: &legion_api::replication::ReplicationStatus)
         "{:<20} {:<8} {:<8} {:<22} {:<12} TASK",
         "MEMBER", "ROLE", "HEALTHY", "POSITION", "LAG"
     );
+    let is_tx = st.describe.as_ref().is_some_and(|d| {
+        matches!(
+            d.database.to_ascii_lowercase().as_str(),
+            "mysql" | "mariadb"
+        )
+    });
+    let primary_pos = st.primary_position.or_else(|| {
+        st.primary
+            .as_deref()
+            .and_then(|n| st.members.get(n))
+            .and_then(|pm| pm.status.position)
+    });
     for (name, m) in &st.members {
-        let lag = m
-            .status
-            .lag
-            .as_ref()
-            .map_or(String::new(), |l| match (l.bytes, l.seconds) {
-                (Some(b), _) => legion_api::quantity::Bytes(b).to_string(),
-                (None, Some(s)) => format!("{s:.1}s"),
-                _ => String::new(),
-            });
+        let pos_lag = (m.status.role == legion_api::replication::spi::Role::Replica)
+            .then(|| primary_pos.and_then(|p| m.status.position?.behind(&p)))
+            .flatten();
+        let reported = m.status.lag.as_ref().and_then(|l| l.bytes);
+        let lag_val = match (pos_lag, reported) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        let lag = match (lag_val, m.status.lag.as_ref().and_then(|l| l.seconds)) {
+            (Some(b), _) if is_tx => format!("{b} tx"),
+            (Some(b), _) => legion_api::quantity::Bytes(b).to_string(),
+            (None, Some(s)) => format!("{s:.1}s"),
+            _ => String::new(),
+        };
         let _ = writeln!(
             out,
             "{:<20} {:<8} {:<8} {:<22} {:<12} {}{}",
@@ -5020,6 +5037,60 @@ mod tests {
         assert!(
             tbl.starts_with("primary pg-0 (epoch 2), healthy [postgresql]"),
             "{tbl}"
+        );
+
+        let mut members = std::collections::BTreeMap::new();
+        members.insert(
+            "pg-0".to_owned(),
+            legion_api::replication::MemberStatus {
+                task: "pg-0-1".into(),
+                status: spi::Status {
+                    role: spi::Role::Primary,
+                    healthy: true,
+                    position: Some(spi::Position {
+                        term: 3,
+                        offset: 388_283_669_448,
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        members.insert(
+            "pg-1".to_owned(),
+            legion_api::replication::MemberStatus {
+                task: "pg-1-1".into(),
+                status: spi::Status {
+                    role: spi::Role::Replica,
+                    healthy: true,
+                    position: Some(spi::Position {
+                        term: 3,
+                        offset: 286_607_278_080,
+                    }),
+                    lag: Some(spi::Lag {
+                        bytes: Some(152),
+                        seconds: Some(1000.0),
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let stalled = ReplicationStatus {
+            epoch: 1,
+            primary: Some("pg-0".into()),
+            primary_position: Some(spi::Position {
+                term: 3,
+                offset: 388_283_669_448,
+            }),
+            phase: Phase::Degraded,
+            members,
+            ..Default::default()
+        };
+        let stalled_tbl = replication_table(&stalled);
+        assert!(
+            stalled_tbl.contains("94.7Gi") || stalled_tbl.contains("101676391368"),
+            "{stalled_tbl}"
         );
 
         let mut seeding = std::collections::BTreeMap::new();

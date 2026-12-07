@@ -436,7 +436,7 @@
           from: w.from,
           to: w.to,
           mode: w.synchronous ? t('synchronous') : t('asynchronous'),
-          lag: w.lagBytes === null ? '?' : bytes(w.lagBytes)
+          lag: w.lagBytes === null ? '?' : w.lagUnit === 'tx' ? `${w.lagBytes} tx` : bytes(w.lagBytes)
         })
       : t('{to} is not streaming from {from} yet', { from: w.from, to: w.to });
     return w.badge.detail ? `${base} (${w.badge.detail})` : base;
