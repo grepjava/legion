@@ -555,8 +555,9 @@ pub(crate) async fn lead(store: &Store, hub: &Arc<Hub>, activity: &Arc<crate::ac
                     copies.spawn(async move {
                         let own = std::sync::atomic::AtomicU64::new(0);
                         let counter = reported.as_ref().map_or(&own, |r| r.counter());
+                        let total = reported.as_ref().map(|r| r.total());
                         let outcome =
-                            copy(&hub, &k, &from, &to, &base, &snapshot, resume, counter).await;
+                            copy(&hub, &k, &from, &to, &base, &snapshot, resume, counter, total).await;
                         if let Some(r) = reported {
                             r.finish(match &outcome.result {
                                 Ok(_) => Ok(format!("on {to}")),
@@ -627,6 +628,7 @@ async fn copy(
     snapshot: &str,
     resume: bool,
     counted: &std::sync::atomic::AtomicU64,
+    total: Option<&std::sync::atomic::AtomicU64>,
 ) -> Outcome {
     let token = match resume {
         true => match resume_token(hub, &key.namespace, &key.name, to).await {
@@ -651,7 +653,7 @@ async fn copy(
             result: Ok(0),
         };
     }
-    let result = send(hub, key, from, to, base, snapshot, token, counted).await;
+    let result = send(hub, key, from, to, base, snapshot, token, counted, total).await;
     Outcome {
         sent: counted.load(std::sync::atomic::Ordering::Relaxed),
         result,
@@ -670,6 +672,7 @@ async fn send(
     snapshot: &str,
     token: String,
     counted: &std::sync::atomic::AtomicU64,
+    total: Option<&std::sync::atomic::AtomicU64>,
 ) -> Result<u64, String> {
     let open = |action| SessionOffer {
         id: legion_pki::random_secret(),
@@ -711,6 +714,7 @@ async fn send(
         from,
         to,
         Some(counted),
+        total,
     )
     .await
 }

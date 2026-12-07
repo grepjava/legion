@@ -1797,6 +1797,28 @@ impl Sys for FakeSys {
             .map_err(|e| fail("zfs send", e.to_string()))
     }
 
+    fn zfs_send_size(&self, snapshot: &str, since: Option<&str>) -> Result<Option<u64>> {
+        let s = self.state();
+        let Some((ds, name)) = snapshot.split_once('@') else {
+            return Ok(None);
+        };
+        if !s.snapshots.contains_key(snapshot) {
+            return Ok(None);
+        }
+        if let Some(since) = since
+            && !s.snapshots.contains_key(&format!("{ds}@{since}"))
+        {
+            return Ok(None);
+        }
+        let data_len = s.contents.get(snapshot).map_or(0, Vec::len);
+        let magic = match s.datasets.get(ds) {
+            Some(d) if d.is_volume => format!("fakezvol:{}", d.volsize.unwrap_or(0)),
+            _ => "fakezfs".to_owned(),
+        };
+        let header = format!("{magic} {name} {} {data_len} {ds}\n", since.unwrap_or("-"));
+        Ok(Some((header.len() + data_len) as u64))
+    }
+
     fn zfs_receive(&self, dataset: &str, input: &mut dyn std::io::Read) -> Result<()> {
         let mut stream = Vec::new();
         input
@@ -1993,6 +2015,25 @@ impl Sys for FakeSys {
         out.write_all(format!("{magic} {name} {since} {len} {ds} {at}\n").as_bytes())
             .and_then(|()| out.write_all(&data[at as usize..]))
             .map_err(|e| fail("zfs send", e.to_string()))
+    }
+
+    fn zfs_send_resume_size(&self, token: &str) -> Result<Option<u64>> {
+        let Ok((snapshot, since, len, at)) = resume_token(token) else {
+            return Ok(None);
+        };
+        let Some((ds, name)) = snapshot.split_once('@') else {
+            return Ok(None);
+        };
+        let s = self.state();
+        if !s.snapshots.contains_key(&snapshot) || at > len {
+            return Ok(None);
+        }
+        let magic = match s.datasets.get(ds) {
+            Some(d) if d.is_volume => format!("fakezvol:{}", d.volsize.unwrap_or(0)),
+            _ => "fakezfs".to_owned(),
+        };
+        let header = format!("{magic} {name} {since} {len} {ds} {at}\n");
+        Ok(Some(header.len() as u64 + (len - at)))
     }
 
     fn zfs_mount(&self, dataset: &str) -> Result<()> {

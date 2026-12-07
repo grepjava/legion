@@ -1,14 +1,19 @@
 // The Topology page's helpers: `npm test`.
 import { describe, expect, it } from 'vitest';
-import type { ConnectionEdge, LObject } from './api.ts';
+import type { ConnectionEdge, LObject, Operation } from './api.ts';
 import {
   BAND_GAP,
   BAND_HEAD,
   BAND_PAD,
+  X_VOL,
   canDragToNode,
   canvasHint,
+  copyBadge,
+  copyLabelPos,
   currentTasks,
+  edgePillWidth,
   homeNamespace,
+  parseProgressPercent,
   plainClick,
   HEADER_H,
   memberRoles,
@@ -19,8 +24,11 @@ import {
   seenSummary,
   serviceHealth,
   tops,
+  transferPercent,
   volumeReplica,
   volumeUses,
+  walBadge,
+  walLabelPos,
   walLinks
 } from './topology.ts';
 
@@ -119,8 +127,8 @@ describe('the topology', () => {
       }
     );
     expect(walLinks([pg, svc('web')])).toEqual([
-      { service: 'pg', from: 'pg-0-4', to: 'pg-1-18', streaming: true, synchronous: false, lagBytes: 0 },
-      { service: 'pg', from: 'pg-0-4', to: 'pg-2-1', streaming: false, synchronous: false, lagBytes: null }
+      { service: 'pg', member: 'pg-1', from: 'pg-0-4', to: 'pg-1-18', streaming: true, synchronous: false, lagBytes: 0 },
+      { service: 'pg', member: 'pg-2', from: 'pg-0-4', to: 'pg-2-1', streaming: false, synchronous: false, lagBytes: null }
     ]);
     // No primary named yet: nothing drawn.
     expect(walLinks([svc('pg', {}, { replication: { members: {} } })])).toEqual([]);
@@ -153,7 +161,14 @@ describe('the topology', () => {
     expect(volumeReplica(vol({ node: 'n1', replica: { node: 'n2', state: 'ready', takenMs: 5 } }))).toEqual({
       node: 'n2',
       state: 'ready',
-      at: 5
+      at: 5,
+      copying: false
+    });
+    expect(volumeReplica(vol({ node: 'n1', replica: { node: 'n2', state: 'pending', copyingMs: 9 } }))).toEqual({
+      node: 'n2',
+      state: 'pending',
+      at: null,
+      copying: true
     });
     expect(volumeReplica(vol({ node: 'n1' }))).toBeNull();
     expect(volumeReplica(undefined)).toBeNull();
@@ -237,5 +252,112 @@ describe('the topology', () => {
     expect(canvasHint(true, true)).toMatch(/onto a node to move it there/);
     expect(canvasHint(true, false)).not.toMatch(/onto a node/);
     expect(canvasHint(false, false)).toMatch(/group pods by node/);
+  });
+
+  it('formats WAL replication badges for streaming, lag, clone progress and ZFS seeding', () => {
+    const baseWal = {
+      service: 'pg',
+      member: 'pg-1',
+      from: 'pg-0-1',
+      to: 'pg-1-1',
+      streaming: true,
+      synchronous: false,
+      lagBytes: 0
+    };
+    expect(walBadge(baseWal, undefined, undefined, [], 'jax')).toEqual({ text: '100%', tone: 'good' });
+    expect(walBadge({ ...baseWal, lagBytes: 2 * 1024 * 1024 }, undefined, undefined, [], 'jax')).toEqual({
+      text: '2.0\u00a0MiB lag',
+      tone: 'wait'
+    });
+    expect(walBadge({ ...baseWal, lagBytes: null }, undefined, undefined, [], 'jax')).toEqual({
+      text: 'sync',
+      tone: 'good'
+    });
+
+    const cloningTask = {
+      metadata: { name: 'pg-1-1' },
+      status: { message: 'replication: preparing as replica: pg_basebackup: 1024/12288 kB (8%), 0/1 tablespace' }
+    } as unknown as LObject;
+    expect(walBadge({ ...baseWal, streaming: false, lagBytes: null }, cloningTask, undefined, [], 'jax')).toEqual({
+      text: '8%',
+      tone: 'wait',
+      detail: 'replication: preparing as replica: pg_basebackup: 1024/12288 kB (8%), 0/1 tablespace'
+    });
+
+    const seedOp: Operation = {
+      id: 'replica-copy/Service/jax/pg/1',
+      kind: 'replica-copy',
+      target: { kind: 'Service', namespace: 'jax', name: 'pg' },
+      what: 'seed replica jax/pg-1 from pg-0 (n1 -> n2)',
+      beganMs: 1,
+      state: 'running',
+      stage: 'full-copy',
+      bytes: 512,
+      totalBytes: 1024
+    };
+    expect(walBadge({ ...baseWal, streaming: false, lagBytes: null }, undefined, undefined, [seedOp], 'jax')).toEqual({
+      text: '50%',
+      tone: 'wait',
+      detail: '512\u00a0B / 1.0\u00a0KiB'
+    });
+
+    expect(walBadge({ ...baseWal, streaming: false, lagBytes: null }, undefined, undefined, [], 'jax')).toEqual({
+      text: 'waiting',
+      tone: 'wait'
+    });
+
+    expect(parseProgressPercent('pg_rewind: 4096/8192 kB (50%) copied')).toBe(50);
+    expect(parseProgressPercent('no percent')).toBeNull();
+    expect(transferPercent(1024, 1024)).toBe(99);
+    expect(transferPercent(0, 0)).toBeNull();
+  });
+
+  it('formats ZFS volume replica badges for live copy progress and settled states', () => {
+    const op: Operation = {
+      id: 'replica-copy/Volume/jax/data/1',
+      kind: 'replica-copy',
+      target: { kind: 'Volume', namespace: 'jax', name: 'data' },
+      what: "first copy of Volume jax/data's replica, from n1 to n2",
+      beganMs: 1,
+      state: 'running',
+      stage: 'full-copy',
+      bytes: 256,
+      totalBytes: 1024
+    };
+    expect(copyBadge({ name: 'data', state: 'pending', copying: true }, [op], 'jax')).toEqual({
+      text: '25%',
+      tone: 'wait',
+      detail: '256\u00a0B / 1.0\u00a0KiB'
+    });
+    expect(copyBadge({ name: 'data', state: 'ready', copying: true }, [], 'jax')).toEqual({
+      text: 'syncing',
+      tone: 'wait'
+    });
+    expect(copyBadge({ name: 'data', state: 'ready', copying: false }, [], 'jax')).toEqual({
+      text: '100%',
+      tone: 'copy'
+    });
+    expect(copyBadge({ name: 'data', state: 'stale', copying: false }, [], 'jax')).toEqual({
+      text: 'stale',
+      tone: 'wait'
+    });
+    expect(copyBadge({ name: 'data', state: 'failed', copying: false }, [], 'jax')).toEqual({
+      text: 'failed',
+      tone: 'bad'
+    });
+    expect(copyBadge({ name: 'data', state: 'pending', copying: false }, [], 'jax')).toEqual({
+      text: '0%',
+      tone: 'wait'
+    });
+
+    // Badge placement stays inside the gutter before the Volume boxes.
+    const w = edgePillWidth('100%');
+    const pos = walLabelPos(100, 500, w, true);
+    expect(pos.x + w / 2).toBeLessThanOrEqual(X_VOL - 4);
+    expect(pos.y).toBe(300);
+    const cpos = copyLabelPos(100, 200);
+    expect(cpos.x).toBeLessThan(X_VOL);
+    expect(cpos.y).toBeGreaterThan(100);
+    expect(cpos.y).toBeLessThan(200);
   });
 });

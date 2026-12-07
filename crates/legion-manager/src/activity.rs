@@ -47,11 +47,12 @@ struct Inner {
     /// Oldest first.
     ops: Vec<Operation>,
     /// The transfers of moves under way on this manager, by Volume: what
-    /// they have sent, and whether one has ended well, which keeps its
-    /// stage until the Volume's next phase is seen.
-    sending: HashMap<ObjectKey, (Arc<AtomicU64>, bool)>,
-    /// The counters of reported operations, by id.
-    counters: HashMap<String, Arc<AtomicU64>>,
+    /// they have sent, expected total bytes (0 if unknown), and whether one
+    /// has ended well, which keeps its stage until the Volume's next phase
+    /// is seen.
+    sending: HashMap<ObjectKey, (Arc<AtomicU64>, Arc<AtomicU64>, bool)>,
+    /// The counters of reported operations, by id: `(sent, total)`.
+    counters: HashMap<String, (Arc<AtomicU64>, Arc<AtomicU64>)>,
     /// Each running move's Volume as last seen, by id.
     moves: HashMap<String, Seen>,
     /// Each node's availability as last seen.
@@ -127,14 +128,16 @@ impl State {
     /// on the counter given, until the guard goes.
     pub(crate) fn sending(self: &Arc<Self>, volume: &ObjectKey) -> Sending {
         let sent = Arc::new(AtomicU64::new(0));
+        let total = Arc::new(AtomicU64::new(0));
         self.lock()
             .sending
-            .insert(volume.clone(), (sent.clone(), false));
+            .insert(volume.clone(), (sent.clone(), total.clone(), false));
         self.poke.notify_one();
         Sending {
             state: self.clone(),
             volume: volume.clone(),
             sent,
+            total,
             done: false,
         }
     }
@@ -153,14 +156,18 @@ impl State {
         op.by = by;
         let id = op.id.clone();
         let counter = Arc::new(AtomicU64::new(0));
+        let total = Arc::new(AtomicU64::new(0));
         let mut inner = self.lock();
         inner.looked.insert(id.clone());
-        inner.counters.insert(id.clone(), counter.clone());
+        inner
+            .counters
+            .insert(id.clone(), (counter.clone(), total.clone()));
         self.add(&mut inner, op);
         Reported {
             state: self.clone(),
             id,
             counter,
+            total,
             ended: false,
         }
     }
@@ -177,15 +184,23 @@ impl State {
             .filter_map(|o| Some((o.id.clone(), o.kind, key_of(&o.target)?)))
             .collect();
         for (id, kind, key) in running {
-            let (bytes, sending) = match kind {
+            let (bytes, total, sending) = match kind {
                 OperationKind::Move => match inner.sending.get(&key) {
-                    Some((c, _)) => (Some(c.load(Ordering::Relaxed)), true),
-                    None => (None, false),
+                    Some((c, t, _)) => (
+                        Some(c.load(Ordering::Relaxed)),
+                        t.load(Ordering::Relaxed),
+                        true,
+                    ),
+                    None => (None, 0, false),
                 },
-                _ => (
-                    inner.counters.get(&id).map(|c| c.load(Ordering::Relaxed)),
-                    false,
-                ),
+                _ => match inner.counters.get(&id) {
+                    Some((c, t)) => (
+                        Some(c.load(Ordering::Relaxed)),
+                        t.load(Ordering::Relaxed),
+                        false,
+                    ),
+                    None => (None, 0, false),
+                },
             };
             let phase = inner.moves.get(&id).and_then(|s| s.phase);
             self.change(
@@ -197,6 +212,9 @@ impl State {
                     }
                     if let Some(b) = bytes {
                         op.bytes = b;
+                    }
+                    if total > 0 {
+                        op.total_bytes = Some(total);
                     }
                 },
             );
@@ -244,12 +262,17 @@ pub(crate) struct Sending {
     state: Arc<State>,
     volume: ObjectKey,
     sent: Arc<AtomicU64>,
+    total: Arc<AtomicU64>,
     done: bool,
 }
 
 impl Sending {
     pub(crate) fn counter(&self) -> &AtomicU64 {
         &self.sent
+    }
+
+    pub(crate) fn total(&self) -> &AtomicU64 {
+        &self.total
     }
 
     /// It ended well: the stage stays until the Volume's next phase is
@@ -262,7 +285,7 @@ impl Sending {
 impl Drop for Sending {
     fn drop(&mut self) {
         let mut inner = self.state.lock();
-        if let Some((c, done)) = inner.sending.get_mut(&self.volume)
+        if let Some((c, _, done)) = inner.sending.get_mut(&self.volume)
             && Arc::ptr_eq(c, &self.sent)
         {
             match self.done {
@@ -282,6 +305,7 @@ pub(crate) struct Reported {
     state: Arc<State>,
     id: String,
     counter: Arc<AtomicU64>,
+    total: Arc<AtomicU64>,
     ended: bool,
 }
 
@@ -290,15 +314,21 @@ impl Reported {
         &self.counter
     }
 
+    pub(crate) fn total(&self) -> &AtomicU64 {
+        &self.total
+    }
+
     /// Moves it on to `stage`.
     pub(crate) fn enter(&self, stage: Stage) {
         let bytes = self.counter.swap(0, Ordering::Relaxed);
+        self.total.store(0, Ordering::Relaxed);
         let mut inner = self.state.lock();
         self.state.change(
             &mut inner,
             |o| o.id == self.id,
             |op| {
                 op.bytes = bytes;
+                op.total_bytes = None;
                 op.enter(now_ms(), stage);
             },
         );
@@ -473,7 +503,7 @@ fn observe_volume(
     // A transfer that ended well counts until the phase after it is seen.
     let phase = status.migration.as_ref().map(|m| m.phase);
     if seen.as_ref().is_none_or(|s| s.phase != phase)
-        && inner.sending.get(key).is_some_and(|(_, done)| *done)
+        && inner.sending.get(key).is_some_and(|(_, _, done)| *done)
     {
         inner.sending.remove(key);
     }

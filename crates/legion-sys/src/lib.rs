@@ -280,6 +280,11 @@ pub trait Sys: Send + Sync {
         since: Option<&str>,
         out: &mut dyn std::io::Write,
     ) -> Result<()>;
+    /// Estimated stream size in bytes for [`Sys::zfs_send`] (`zfs send -nP`).
+    fn zfs_send_size(&self, snapshot: &str, since: Option<&str>) -> Result<Option<u64>> {
+        let _ = (snapshot, since);
+        Ok(None)
+    }
     /// Receives a `zfs send` stream from `input` into `dataset`, whose
     /// parent must exist, and leaves it unmounted (`zfs receive -F -u`): an
     /// incremental stream rolls the dataset back to the stream's starting
@@ -332,6 +337,12 @@ pub trait Sys: Send + Sync {
             command: "zfs send -t".to_owned(),
             message: "not supported here".to_owned(),
         })
+    }
+    /// Estimated remaining stream size in bytes for [`Sys::zfs_send_resume`]
+    /// (`zfs send -nP -t`).
+    fn zfs_send_resume_size(&self, token: &str) -> Result<Option<u64>> {
+        let _ = token;
+        Ok(None)
     }
     /// Mounts a dataset at its mountpoint unless it is mounted.
     fn zfs_mount(&self, dataset: &str) -> Result<()>;

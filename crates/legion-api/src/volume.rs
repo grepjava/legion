@@ -306,6 +306,23 @@ pub fn receive_busy(error: &str) -> bool {
     error.contains(RECEIVE_BUSY) || error.contains("contains partially-complete state")
 }
 
+/// Prefix of an estimated stream size emitted on `stderr` before a `zfs send`
+/// stream (`size=<bytes>\n`). Older managers ignore `stderr` frames while
+/// piping transfers, keeping this backwards-compatible.
+pub const STREAM_SIZE_PREFIX: &str = "size=";
+
+/// Parses the estimated stream size in bytes from a transfer `stderr` frame.
+pub fn parse_stream_size(data: &[u8]) -> Option<u64> {
+    let text = std::str::from_utf8(data).ok()?;
+    text.lines().rev().find_map(|line| {
+        line.trim()
+            .strip_prefix(STREAM_SIZE_PREFIX)?
+            .trim()
+            .parse::<u64>()
+            .ok()
+    })
+}
+
 /// The snapshot of a move's full copy, on both nodes.
 pub const MOVE_FULL: &str = "legion-move-1";
 

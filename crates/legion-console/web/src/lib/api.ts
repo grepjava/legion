@@ -1583,6 +1583,7 @@ export interface Operation {
   state: 'running' | 'succeeded' | 'failed' | 'cancelled';
   stage: string;
   bytes: number;
+  totalBytes?: number;
   message?: string;
   stages?: { stage: string; atMs: number }[];
   output?: { atMs: number; text: string }[];

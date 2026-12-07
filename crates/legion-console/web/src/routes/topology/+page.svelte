@@ -18,6 +18,7 @@
   import { t, tn } from '#lib/i18n.svelte.ts';
   import { formatRouteBackends, routeBackends, routeServices } from '#lib/route.ts';
   import { goto } from '$app/navigation';
+  import { activity } from '#lib/activity.svelte.ts';
   import { cannotWrite, session } from '#lib/session.svelte.ts';
   import { HomeNamespace } from '#lib/home-namespace.svelte.ts';
   import ContextMenu, { type MenuItem } from '#lib/ContextMenu.svelte';
@@ -51,10 +52,13 @@
     X_TASK,
     X_VOL,
     conns,
+    copyBadge,
+    copyLabelPos,
     canDragToNode,
     canvasHint,
     containerPorts,
     currentTasks,
+    edgePillWidth,
     isVm,
     nodeBands,
     memberRoles,
@@ -73,6 +77,8 @@
     tops,
     volumeReplica,
     volumeUses,
+    walBadge,
+    walLabelPos,
     walLinks,
     width,
     type Band
@@ -414,8 +420,18 @@
     const bulge = Math.min(70, 22 + Math.abs(to - from) / 3);
     return `M ${x} ${from} C ${x + bulge} ${from}, ${x + bulge} ${to}, ${x + 6} ${to}`;
   };
-  const walTitle = (w: (typeof wal)[number]) =>
-    w.streaming
+  const taskByName = $derived(new Map(activeTasks.map((tk) => [tk.metadata.name, tk])));
+  const serviceByName = $derived(new Map(services.map((s) => [s.metadata.name, s])));
+  const walWithBadges = $derived(
+    wal.map((w) => {
+      const badge = walBadge(w, taskByName.get(w.to), serviceByName.get(w.service), activity.ops, namespace);
+      const pillW = edgePillWidth(badge.text);
+      const pos = walLabelPos(taskPos.get(w.from)!, taskPos.get(w.to)!, pillW, volumeNames.length > 0);
+      return { ...w, badge, pillW, lx: pos.x, ly: pos.y };
+    })
+  );
+  const walTitle = (w: (typeof walWithBadges)[number]) => {
+    const base = w.streaming
       ? t('{from} streams its log to {to} ({mode}), {lag} behind', {
           from: w.from,
           to: w.to,
@@ -423,6 +439,8 @@
           lag: w.lagBytes === null ? '?' : bytes(w.lagBytes)
         })
       : t('{to} is not streaming from {from} yet', { from: w.from, to: w.to });
+    return w.badge.detail ? `${base} (${w.badge.detail})` : base;
+  };
   // Each ZFS Volume's copy on another node, to that node's box when the
   // pods are grouped by node.
   const copies = $derived(
@@ -430,10 +448,25 @@
       ? volumeNames.flatMap((name) => {
           const r = volumeReplica(volumes.find((v) => v.metadata.name === name));
           const b = r && bands.find((b) => b.node === r.node);
-          return r && b ? [{ name, node: r.node, state: r.state, at: r.at, y0: y(volRow.get(name)!), y1: b.top + 14 }] : [];
+          if (!r || !b) return [];
+          const y0 = y(volRow.get(name)!);
+          const y1 = b.top + 14;
+          const badge = copyBadge({ name, state: r.state, copying: r.copying }, activity.ops, namespace);
+          const pillW = badge ? edgePillWidth(badge.text) : 0;
+          const pos = copyLabelPos(y0, y1);
+          return [{ name, node: r.node, state: r.state, at: r.at, copying: r.copying, y0, y1, badge, pillW, lx: pos.x, ly: pos.y }];
         })
       : []
   );
+  const copyTitle = (c: (typeof copies)[number]) => {
+    const base = t('{volume} copied to {node} ({state}), last {ago} ago', {
+      volume: c.name,
+      node: c.node,
+      state: c.state || '?',
+      ago: ago(c.at) || '?'
+    });
+    return c.badge?.detail ? `${base} (${c.badge.detail})` : base;
+  };
   const ago = (ms: number | null) => (ms === null ? '' : `${Math.max(0, Math.round((Date.now() - ms) / 1000))} s`);
   // Lines to each Volume: from each pod using it, or from the service
   // itself while it has none.
@@ -640,6 +673,9 @@
             <marker id="arrow-wal" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
               <path d="M0,0 L8,4 L0,8 z" class="head wal" />
             </marker>
+            <marker id="arrow-wal-wait" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+              <path d="M0,0 L8,4 L0,8 z" class="head wal-wait" />
+            </marker>
             <marker id="arrow-copy" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
               <path d="M0,0 L8,4 L0,8 z" class="head copy" />
             </marker>
@@ -793,12 +829,12 @@
           {/each}
 
           <!-- A replicated database's log, primary pod -> replica pod. -->
-          {#each wal as w (`${w.from}>${w.to}`)}
+          {#each walWithBadges as w (`${w.from}>${w.to}`)}
             <path
               class="edge wal"
               class:waiting={!w.streaming}
               d={walPath(taskPos.get(w.from)!, taskPos.get(w.to)!)}
-              marker-end="url(#arrow-wal)"
+              marker-end={w.streaming ? 'url(#arrow-wal)' : 'url(#arrow-wal-wait)'}
             >
               <title>{walTitle(w)}</title>
             </path>
@@ -808,17 +844,11 @@
           {#each copies as c (c.name)}
             <path
               class="edge copy"
+              class:copying={c.copying}
               d="M {X_VOL} {c.y0} C {X_VOL - 40} {c.y0}, {BAND_X + BAND_W + 40} {c.y1}, {BAND_X + BAND_W + 2} {c.y1}"
               marker-end="url(#arrow-copy)"
             >
-              <title
-                >{t('{volume} copied to {node} ({state}), last {ago} ago', {
-                  volume: c.name,
-                  node: c.node,
-                  state: c.state || '?',
-                  ago: ago(c.at) || '?'
-                })}</title
-              >
+              <title>{copyTitle(c)}</title>
             </path>
           {/each}
 
@@ -987,6 +1017,42 @@
                 ></text
               >
             </a>
+          {/each}
+
+          <!-- Replication progress / sync badges, rendered above crossing edges. -->
+          {#each copies as c (c.name)}
+            {#if c.badge}
+              <g class="edge-badge">
+                <title>{copyTitle(c)}</title>
+                <rect
+                  class="edge-pill {c.badge.tone}"
+                  x={c.lx - c.pillW / 2}
+                  y={c.ly - 8}
+                  width={c.pillW}
+                  height="16"
+                  rx="8"
+                />
+                <text class="edge-pill-text {c.badge.tone}" x={c.lx} y={c.ly + 3} text-anchor="middle"
+                  >{c.badge.text}</text
+                >
+              </g>
+            {/if}
+          {/each}
+          {#each walWithBadges as w (`${w.from}>${w.to}`)}
+            <g class="edge-badge">
+              <title>{walTitle(w)}</title>
+              <rect
+                class="edge-pill {w.badge.tone}"
+                x={w.lx - w.pillW / 2}
+                y={w.ly - 8}
+                width={w.pillW}
+                height="16"
+                rx="8"
+              />
+              <text class="edge-pill-text {w.badge.tone}" x={w.lx} y={w.ly + 3} text-anchor="middle"
+                >{w.badge.text}</text
+              >
+            </g>
           {/each}
         </svg>
       </div>
@@ -1184,12 +1250,51 @@
   .head.wal {
     fill: var(--good);
   }
+  .head.wal-wait {
+    fill: var(--wait);
+  }
   .edge.copy {
     stroke: var(--zfs);
     stroke-width: 1.6;
     stroke-dasharray: 6 3;
   }
+  .edge.copy.copying {
+    stroke: var(--wait);
+  }
   .head.copy {
+    fill: var(--zfs);
+  }
+  .edge-pill {
+    fill: var(--panel);
+    stroke-width: 1.2;
+  }
+  .edge-pill.good {
+    stroke: var(--good);
+  }
+  .edge-pill.wait {
+    stroke: var(--wait);
+  }
+  .edge-pill.bad {
+    stroke: var(--bad);
+  }
+  .edge-pill.copy {
+    stroke: var(--zfs);
+  }
+  .edge-pill-text {
+    font-size: 9px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .edge-pill-text.good {
+    fill: var(--good);
+  }
+  .edge-pill-text.wait {
+    fill: var(--wait);
+  }
+  .edge-pill-text.bad {
+    fill: var(--bad);
+  }
+  .edge-pill-text.copy {
     fill: var(--zfs);
   }
   .role-tag.primary {

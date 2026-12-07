@@ -401,6 +401,15 @@ fn resume_target(out: &str) -> Option<String> {
         .filter(|t| t.contains('@'))
 }
 
+/// The estimated stream size in bytes from `zfs send -nP`: its `size\t<bytes>` line.
+fn send_size(out: &str) -> Option<u64> {
+    out.lines().rev().find_map(|l| {
+        let rest = l.trim().strip_prefix("size")?;
+        let rest = rest.strip_prefix(|c: char| c.is_ascii_whitespace())?;
+        rest.trim().parse::<u64>().ok()
+    })
+}
+
 impl<R: Runner> Sys for Shell<R> {
     fn kld_load(&self, module: &str) -> Result<()> {
         self.run("kldload", &args(["-n", module])).map(drop)
@@ -1189,6 +1198,16 @@ impl<R: Runner> Sys for Shell<R> {
         })
     }
 
+    fn zfs_send_size(&self, snapshot: &str, since: Option<&str>) -> Result<Option<u64>> {
+        let mut a = args(["send", "-nP", "-L", "-c", "-e"]);
+        if let Some(since) = since {
+            a.extend(["-i".to_owned(), format!("@{since}")]);
+        }
+        a.push(snapshot.to_owned());
+        let out = self.run("zfs", &a)?;
+        Ok(send_size(&out))
+    }
+
     fn zfs_receive(&self, dataset: &str, input: &mut dyn std::io::Read) -> Result<()> {
         stream(
             "zfs",
@@ -1259,6 +1278,11 @@ impl<R: Runner> Sys for Shell<R> {
                 std::io::copy(&mut from, out).map(drop)
             },
         )
+    }
+
+    fn zfs_send_resume_size(&self, token: &str) -> Result<Option<u64>> {
+        let out = self.run("zfs", &args(["send", "-nP", "-t", token]))?;
+        Ok(send_size(&out))
     }
 
     fn zfs_mount(&self, dataset: &str) -> Result<()> {
@@ -2890,5 +2914,34 @@ kstat.zfs.zroot.misc.nread: 999999
 "),
         )]);
         assert_eq!(sh.zfs_pool_io("zroot").unwrap().read_bytes, 512);
+    }
+
+    #[test]
+    fn zfs_send_size_parses_dry_run_output() {
+        let full = "full\ttank/vol@snap1\t1048576\nsize\t1048576\n";
+        let inc = "incremental\ttank/vol@snap1\ttank/vol@snap2\t4096\nsize\t4096\n";
+        let resume = "resume token contents:\ntoguid = 123\ntoname = tank/vol@snap1\nsize\t524288\n";
+        assert_eq!(send_size(full), Some(1_048_576));
+        assert_eq!(send_size(inc), Some(4_096));
+        assert_eq!(send_size(resume), Some(524_288));
+        assert_eq!(send_size("no size line\n"), None);
+
+        let sh = Script::shell(vec![
+            (
+                "zfs send -nP -L -c -e tank/vol@snap1",
+                ok(full),
+            ),
+            (
+                "zfs send -nP -L -c -e -i @snap1 tank/vol@snap2",
+                ok(inc),
+            ),
+            (
+                "zfs send -nP -t tok-1",
+                ok(resume),
+            ),
+        ]);
+        assert_eq!(sh.zfs_send_size("tank/vol@snap1", None).unwrap(), Some(1_048_576));
+        assert_eq!(sh.zfs_send_size("tank/vol@snap2", Some("snap1")).unwrap(), Some(4_096));
+        assert_eq!(sh.zfs_send_resume_size("tok-1").unwrap(), Some(524_288));
     }
 }

@@ -518,6 +518,7 @@ async fn run_seed(
         String::new(),
     );
     let counter = op.counter();
+    let total = op.total();
 
     let mut total_bytes = 0u64;
     let mut err: Option<String> = None;
@@ -547,6 +548,7 @@ async fn run_seed(
             &donor.node,
             &target_node,
             counter,
+            total,
         )
         .await
         {
@@ -658,6 +660,7 @@ async fn stream_seed(
     from_node: &str,
     to_node: &str,
     counter: &AtomicU64,
+    total: &AtomicU64,
 ) -> Result<u64, String> {
     let token = resume_token(hub, ns, target_vol, to_node)
         .await
@@ -670,7 +673,7 @@ async fn stream_seed(
             "seed: resuming cut-short snapshot transfer"
         );
         match transfer_once(
-            hub, ns, donor_vol, target_vol, snap, from_node, to_node, &token, counter,
+            hub, ns, donor_vol, target_vol, snap, from_node, to_node, &token, counter, total,
         )
         .await
         {
@@ -681,12 +684,13 @@ async fn stream_seed(
                     "seed: starting fresh snapshot transfer: {e}"
                 );
                 counter.store(0, Ordering::Relaxed);
+                total.store(0, Ordering::Relaxed);
             }
             Err(e) => return Err(e),
         }
     }
     transfer_once(
-        hub, ns, donor_vol, target_vol, snap, from_node, to_node, "", counter,
+        hub, ns, donor_vol, target_vol, snap, from_node, to_node, "", counter, total,
     )
     .await
 }
@@ -702,6 +706,7 @@ async fn transfer_once(
     to_node: &str,
     token: &str,
     counter: &AtomicU64,
+    total: &AtomicU64,
 ) -> Result<u64, String> {
     let open = |action| SessionOffer {
         id: legion_pki::random_secret(),
@@ -742,6 +747,7 @@ async fn transfer_once(
         from_node,
         to_node,
         Some(counter),
+        Some(total),
     )
     .await;
     if let Err(e) = &result {

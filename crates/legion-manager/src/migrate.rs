@@ -380,6 +380,7 @@ async fn advance(
             true,
             "",
             sending.counter(),
+            Some(sending.total()),
         )
         .await
         .map_err(|why| Copied {
@@ -394,6 +395,7 @@ async fn advance(
             from,
             &m.to,
             sending.counter(),
+            sending.total(),
             stalled,
         )
         .await?;
@@ -566,6 +568,7 @@ const TOKEN_WAIT: Duration = Duration::from_secs(30);
 /// since) starts it again at once. Attempts to go on that fail in a row
 /// moving next to nothing (an old node from before resuming sends a new
 /// stream, which is refused) make the next one start again.
+#[allow(clippy::too_many_arguments)]
 async fn full_copy(
     hub: &Arc<Hub>,
     namespace: &str,
@@ -573,6 +576,7 @@ async fn full_copy(
     from: &str,
     to: &str,
     sent: &std::sync::atomic::AtomicU64,
+    total: &std::sync::atomic::AtomicU64,
     stalled: u32,
 ) -> Result<(), Copied> {
     let token = match stalled < legion_api::volume::PartialCopy::TRIES {
@@ -596,16 +600,17 @@ async fn full_copy(
     }
     if !token.is_empty() {
         tracing::info!(volume, from, to, "going on with the full copy cut short");
-        match transfer(hub, namespace, volume, from, to, false, &token, sent).await {
+        match transfer(hub, namespace, volume, from, to, false, &token, sent, Some(total)).await {
             Ok(()) => return Ok(()),
             Err(e) if e.contains(legion_api::volume::NOT_RESUMABLE) => {
                 tracing::info!(volume, from, to, "starting the full copy again: {e}");
                 sent.store(0, std::sync::atomic::Ordering::Relaxed);
+                total.store(0, std::sync::atomic::Ordering::Relaxed);
             }
             Err(e) => return Err(Copied::failed(e, true, sent)),
         }
     }
-    transfer(hub, namespace, volume, from, to, false, "", sent)
+    transfer(hub, namespace, volume, from, to, false, "", sent, Some(total))
         .await
         .map_err(|e| Copied::failed(e, false, sent))
 }
@@ -653,6 +658,7 @@ async fn transfer(
     last: bool,
     token: &str,
     sent: &std::sync::atomic::AtomicU64,
+    total: Option<&std::sync::atomic::AtomicU64>,
 ) -> Result<(), String> {
     let open = |action| SessionOffer {
         id: legion_pki::random_secret(),
@@ -693,6 +699,7 @@ async fn transfer(
         from,
         to,
         Some(sent),
+        total,
     )
     .await;
     // Not waited on: a receiver that stopped reading goes with the session.
@@ -719,6 +726,7 @@ pub(crate) type ToAgent = tokio::sync::mpsc::Sender<Result<SessionFrame, tonic::
 
 /// The sender's output as the receiver's input, until the receiver has
 /// taken all of it; the bytes sent.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn pipe(
     sender: &mut (impl Frames + ?Sized),
     received: &mut (impl Frames + ?Sized),
@@ -726,6 +734,7 @@ pub(crate) async fn pipe(
     from: &str,
     to: &str,
     counted: Option<&std::sync::atomic::AtomicU64>,
+    total: Option<&std::sync::atomic::AtomicU64>,
 ) -> Result<u64, String> {
     let mut sent = 0u64;
     loop {
@@ -738,6 +747,11 @@ pub(crate) async fn pipe(
                             c.store(sent, std::sync::atomic::Ordering::Relaxed);
                         }
                         forward(received, receiver, Frame::Input(data), to).await?;
+                    }
+                    Some(Ok(SessionFrame { frame: Some(Frame::Stderr(data)) })) => {
+                        if let (Some(t), Some(n)) = (total, legion_api::volume::parse_stream_size(&data)) {
+                            t.store(n, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                     Some(Ok(SessionFrame { frame: Some(Frame::ExitCode(0)) })) => {
                         forward(received, receiver, Frame::InputClosed(InputClosed {}), to).await?;
@@ -1092,13 +1106,59 @@ mod tests {
         });
         let mut said = ReceiverStream::new(said);
         let counted = std::sync::atomic::AtomicU64::new(0);
-        let sent = pipe(&mut sender, &mut said, &input, "n1", "n2", Some(&counted))
-            .await
-            .unwrap();
+        let total = std::sync::atomic::AtomicU64::new(0);
+        let sent = pipe(
+            &mut sender,
+            &mut said,
+            &input,
+            "n1",
+            "n2",
+            Some(&counted),
+            Some(&total),
+        )
+        .await
+        .unwrap();
         let got = receiving.await.unwrap();
         assert_eq!(sent, got.iter().map(|c| c.len() as u64).sum::<u64>());
         assert_eq!(counted.into_inner(), sent, "counted as it went");
+        assert_eq!(total.into_inner(), 0);
         assert_eq!(got, chunks);
+    }
+
+    #[tokio::test]
+    async fn pipe_records_stream_size_hint_from_sender_stderr() {
+        let mut sender = tokio_stream::iter(vec![
+            ok(Frame::Stderr(b"size=1024\n".to_vec())),
+            ok(Frame::Stdout(vec![7u8; 16])),
+            ok(Frame::ExitCode(0)),
+        ]);
+        let (input, mut taken) = mpsc::channel::<Result<SessionFrame, tonic::Status>>(4);
+        let (says, said) = mpsc::channel(4);
+        tokio::spawn(async move {
+            while let Some(Ok(f)) = taken.recv().await {
+                if matches!(f.frame, Some(Frame::InputClosed(_))) {
+                    let _ = says.send(ok(Frame::ExitCode(0))).await;
+                    break;
+                }
+            }
+        });
+        let mut said = ReceiverStream::new(said);
+        let counted = std::sync::atomic::AtomicU64::new(0);
+        let total = std::sync::atomic::AtomicU64::new(0);
+        let sent = pipe(
+            &mut sender,
+            &mut said,
+            &input,
+            "n1",
+            "n2",
+            Some(&counted),
+            Some(&total),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent, 16);
+        assert_eq!(counted.into_inner(), 16);
+        assert_eq!(total.into_inner(), 1024);
     }
 
     #[tokio::test]
@@ -1106,7 +1166,7 @@ mod tests {
         let mut sender = tokio_stream::pending::<Result<SessionFrame, tonic::Status>>();
         let (input, _taken) = mpsc::channel(1);
         let mut said = tokio_stream::iter(vec![ok(Frame::ExitCode(0))]);
-        let err = pipe(&mut sender, &mut said, &input, "n1", "n2", None)
+        let err = pipe(&mut sender, &mut said, &input, "n1", "n2", None, None)
             .await
             .unwrap_err();
         assert!(err.contains("before it had all the data"), "{err}");

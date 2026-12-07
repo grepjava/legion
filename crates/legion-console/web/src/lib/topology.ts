@@ -2,7 +2,7 @@
 // measures, what each Service publishes, the connections seen summed
 // between Services, and how each thing's health and second line read.
 // Pure, so `npm test` checks it without a browser.
-import type { ConnectionEdge, ConnectionEnd, LObject, ReachEdge } from './api.ts';
+import { bytes, type ConnectionEdge, type ConnectionEnd, type LObject, type Operation, type ReachEdge } from './api.ts';
 import { t, tn } from './i18n.svelte.ts';
 import type { PublishedPort } from './topology-menu.svelte.ts';
 
@@ -110,6 +110,7 @@ export function onlyOn(s: LObject, tasks: LObject[]): string {
  * replica's, as the Service's status last said. */
 export type Wal = {
   service: string;
+  member: string;
   from: string;
   to: string;
   streaming: boolean;
@@ -134,8 +135,9 @@ export function walLinks(services: LObject[]): Wal[] {
     if (!from) return [];
     return Object.entries(members)
       .filter(([m, x]) => m !== r!.primary && x.role === 'replica' && x.task)
-      .map(([, x]) => ({
+      .map(([m, x]) => ({
         service: s.metadata.name,
+        member: m,
         from,
         to: x.task!,
         streaming: !!x.streaming,
@@ -161,10 +163,158 @@ export function memberRoles(services: LObject[]): Map<string, 'primary' | 'repli
 
 /** Where a ZFS Volume's replica is kept, how it stands and when it was last
  * copied (ms since the epoch), if it has one. */
-export function volumeReplica(v: LObject | undefined): { node: string; state: string; at: number | null } | null {
-  const r = v?.status?.replica as { node?: string; state?: string; takenMs?: number } | undefined;
+export function volumeReplica(
+  v: LObject | undefined
+): { node: string; state: string; at: number | null; copying: boolean } | null {
+  const r = v?.status?.replica as { node?: string; state?: string; takenMs?: number; copyingMs?: number } | undefined;
   if (!r?.node) return null;
-  return { node: r.node, state: r.state ?? '', at: r.takenMs ?? null };
+  return { node: r.node, state: r.state ?? '', at: r.takenMs ?? null, copying: r.copyingMs != null };
+}
+
+export type EdgeBadge = {
+  text: string;
+  tone: 'good' | 'wait' | 'bad' | 'copy';
+  detail?: string;
+};
+
+/** Parses a percentage from plugin prepare progress lines, such as
+ * `pg_basebackup: 1024/12288 kB (8%), 0/1 tablespace` or `pg_rewind: ... (50%)`. */
+export function parseProgressPercent(message: string | undefined): number | null {
+  if (!message) return null;
+  const m = message.match(/\((\d+(?:\.\d+)?)%\)|(\d+(?:\.\d+)?)%/);
+  if (!m) return null;
+  const n = Number(m[1] ?? m[2]);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+/** Percentage complete for a running byte transfer with an estimated total,
+ * capped at 99% until the transfer settles. */
+export function transferPercent(sentBytes: number, totalBytes: number | undefined): number | null {
+  if (!totalBytes || totalBytes <= 0) return null;
+  return Math.max(0, Math.min(99, Math.round((sentBytes / totalBytes) * 100)));
+}
+
+/** Label shown on a database WAL replication line. */
+export function walBadge(
+  w: Wal,
+  replicaTask: LObject | undefined,
+  service: LObject | undefined,
+  ops: Operation[],
+  namespace: string
+): EdgeBadge {
+  if (w.streaming) {
+    if (w.lagBytes === 0) return { text: '100%', tone: 'good' };
+    if (w.lagBytes !== null && w.lagBytes > 0) {
+      return { text: `${bytes(w.lagBytes)} ${t('lag')}`, tone: 'wait' };
+    }
+    return { text: t('sync'), tone: 'good' };
+  }
+  const msg = typeof replicaTask?.status?.message === 'string' ? replicaTask.status.message : undefined;
+  const pct = parseProgressPercent(msg);
+  if (pct !== null) {
+    return { text: `${pct}%`, tone: 'wait', detail: msg };
+  }
+  const seedOp = ops.find(
+    (o) =>
+      o.state === 'running' &&
+      o.kind === 'replica-copy' &&
+      o.target.kind === 'Service' &&
+      o.target.namespace === namespace &&
+      o.target.name === w.service &&
+      (!w.member || o.what.includes(w.member))
+  );
+  if (seedOp) {
+    const p = transferPercent(seedOp.bytes, seedOp.totalBytes);
+    if (p !== null) {
+      return {
+        text: `${p}%`,
+        tone: 'wait',
+        detail: `${bytes(seedOp.bytes)} / ${bytes(seedOp.totalBytes!)}`
+      };
+    }
+    if (seedOp.bytes > 0) return { text: bytes(seedOp.bytes), tone: 'wait' };
+    return { text: '0%', tone: 'wait' };
+  }
+  const seed = (service?.status?.seeding as Record<string, { phase?: string; bytes?: number | string }> | undefined)?.[
+    w.member
+  ];
+  if (seed?.phase === 'seeding') {
+    const b = Number(seed.bytes ?? 0);
+    return { text: b > 0 ? bytes(b) : '0%', tone: 'wait' };
+  }
+  if (w.lagBytes !== null && w.lagBytes > 0) {
+    return { text: `${bytes(w.lagBytes)} ${t('lag')}`, tone: 'wait' };
+  }
+  return { text: t('waiting'), tone: 'wait' };
+}
+
+/** Label shown on a ZFS Volume replica line. */
+export function copyBadge(
+  c: { name: string; state: string; copying: boolean },
+  ops: Operation[],
+  namespace: string
+): EdgeBadge | null {
+  const op = ops.find(
+    (o) =>
+      o.state === 'running' &&
+      o.kind === 'replica-copy' &&
+      o.target.kind === 'Volume' &&
+      o.target.namespace === namespace &&
+      o.target.name === c.name
+  );
+  if (op) {
+    const p = transferPercent(op.bytes, op.totalBytes);
+    if (p !== null) {
+      return {
+        text: `${p}%`,
+        tone: 'wait',
+        detail: `${bytes(op.bytes)} / ${bytes(op.totalBytes!)}`
+      };
+    }
+    if (op.bytes > 0) return { text: bytes(op.bytes), tone: 'wait' };
+    return { text: '0%', tone: 'wait' };
+  }
+  if (c.copying) return { text: t('syncing'), tone: 'wait' };
+  if (c.state === 'ready') return { text: '100%', tone: 'copy' };
+  if (c.state === 'stale') return { text: t('stale'), tone: 'wait' };
+  if (c.state === 'failed') return { text: t('failed'), tone: 'bad' };
+  if (c.state === 'pending') return { text: '0%', tone: 'wait' };
+  return null;
+}
+
+/** Pill width for a short SVG edge badge. */
+export function edgePillWidth(text: string): number {
+  return Math.max(32, Math.round(text.length * 5.8 + 10));
+}
+
+/** Exact midpoint on the WAL cubic Bézier curve, clamped inside the gutter
+ * when the Volumes column is shown so it never overlaps a Volume card. */
+export function walLabelPos(
+  from: number,
+  to: number,
+  pillW: number,
+  hasVolumes: boolean
+): { x: number; y: number } {
+  const x = X_TASK + TASK_W;
+  const bulge = Math.min(70, 22 + Math.abs(to - from) / 3);
+  const rawX = x + 0.75 * bulge + 0.75;
+  const clampedX = hasVolumes ? Math.min(rawX, X_VOL - pillW / 2 - 4) : rawX;
+  return { x: clampedX, y: (from + to) / 2 };
+}
+
+/** Point on the ZFS replica cubic Bézier curve (t = 0.35 from the Volume end)
+ * so multiple Volumes replicating to the same node keep separated badges. */
+export function copyLabelPos(y0: number, y1: number): { x: number; y: number } {
+  const t0 = 0.35;
+  const u = 1 - t0;
+  const x0 = X_VOL;
+  const x1 = X_VOL - 40;
+  const x2 = BAND_X + BAND_W + 40;
+  const x3 = BAND_X + BAND_W + 2;
+  const x = u * u * u * x0 + 3 * u * u * t0 * x1 + 3 * u * t0 * t0 * x2 + t0 * t0 * t0 * x3;
+  const y = (u * u * u + 3 * u * u * t0) * y0 + (3 * u * t0 * t0 + t0 * t0 * t0) * y1;
+  return { x, y };
 }
 
 /** What the nodes saw: between two of `shown`'s Services, summed over

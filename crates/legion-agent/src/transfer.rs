@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 
 use futures::StreamExt;
-use legion_api::volume::{NOT_RESUMABLE, RECEIVE_BUSY};
+use legion_api::volume::{NOT_RESUMABLE, RECEIVE_BUSY, STREAM_SIZE_PREFIX};
 use legion_proto::v1::session_frame::Frame;
 use legion_proto::v1::{
     ReplicaReceive, ReplicaSend, ResumeToken, SeedReceive, SeedSend, SessionFrame, SnapshotGuid,
@@ -114,12 +114,13 @@ pub(crate) async fn send(
     let ds = v.dataset(namespace, &opts.volume)?;
     let (out, lock) = (tx.clone(), v.lock.clone());
     crate::task::blocking(&v.sys, move |sys| -> Result<(), String> {
+        let size_tx = out.clone();
         let mut out = FrameWriter::new(out);
         if opts.resume_token.is_empty() || opts.last {
-            give(sys, &lock, &ds, opts.last, &mut out)?;
+            give_with_size(sys, &lock, &ds, opts.last, &mut out, Some(&size_tx))?;
         } else {
             // The full snapshot is the one the copy cut short was of.
-            replica_resume(sys, &ds, FULL, &opts.resume_token, &mut out)?;
+            replica_resume_with_size(sys, &ds, FULL, &opts.resume_token, &mut out, Some(&size_tx))?;
         }
         out.flush().map_err(|e| e.to_string())
     })
@@ -292,12 +293,34 @@ pub(crate) fn restore(
 
 /// Snapshots dataset `ds` and writes it to `out`: all of it, or with
 /// `last` what changed since the full copy.
+fn emit_size(tx: Option<&mpsc::Sender<SessionFrame>>, bytes: Option<u64>) {
+    if let (Some(tx), Some(n)) = (tx, bytes)
+        && n > 0
+    {
+        let _ = tx.blocking_send(frame(Frame::Stderr(
+            format!("{STREAM_SIZE_PREFIX}{n}\n").into_bytes(),
+        )));
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn give(
     sys: &dyn Sys,
     lock: &Mutex<()>,
     ds: &str,
     last: bool,
     out: &mut dyn Write,
+) -> Result<(), String> {
+    give_with_size(sys, lock, ds, last, out, None)
+}
+
+fn give_with_size(
+    sys: &dyn Sys,
+    lock: &Mutex<()>,
+    ds: &str,
+    last: bool,
+    out: &mut dyn Write,
+    size_tx: Option<&mpsc::Sender<SessionFrame>>,
 ) -> Result<(), String> {
     let snap = |n: &str| format!("{ds}@{n}");
     // A snapshot left by an earlier attempt goes first.
@@ -314,12 +337,16 @@ fn give(
             fresh(FULL)?;
         }
     }
-    if last {
-        sys.zfs_send(&snap(LAST), Some(FULL), out)
+    let (target, since) = if last {
+        (snap(LAST), Some(FULL))
     } else {
-        sys.zfs_send(&snap(FULL), None, out)
+        (snap(FULL), None)
+    };
+    if size_tx.is_some() {
+        emit_size(size_tx, sys.zfs_send_size(&target, since).ok().flatten());
     }
-    .map_err(|e| e.to_string())
+    sys.zfs_send(&target, since, out)
+        .map_err(|e| e.to_string())
 }
 
 /// Takes into dataset `ds` what `give` wrote; after the last part, mounts
@@ -401,11 +428,27 @@ pub(crate) async fn replica_send(
     let ds = v.dataset(namespace, &opts.volume)?;
     let (out, lock) = (tx.clone(), v.lock.clone());
     crate::task::blocking(&v.sys, move |sys| -> Result<(), String> {
+        let size_tx = out.clone();
         let mut out = FrameWriter::new(out);
         if opts.resume_token.is_empty() {
-            replica_give(sys, &lock, &ds, &opts.base, &opts.snapshot, &mut out)?;
+            replica_give_with_size(
+                sys,
+                &lock,
+                &ds,
+                &opts.base,
+                &opts.snapshot,
+                &mut out,
+                Some(&size_tx),
+            )?;
         } else {
-            replica_resume(sys, &ds, &opts.snapshot, &opts.resume_token, &mut out)?;
+            replica_resume_with_size(
+                sys,
+                &ds,
+                &opts.snapshot,
+                &opts.resume_token,
+                &mut out,
+                Some(&size_tx),
+            )?;
         }
         out.flush().map_err(|e| e.to_string())
     })
@@ -541,6 +584,7 @@ pub(crate) async fn seed_send(
             }
             return Ok(());
         }
+        let size_tx = out.clone();
         let mut out = FrameWriter::new(out);
         if opts.resume_token.is_empty() {
             {
@@ -548,10 +592,18 @@ pub(crate) async fn seed_send(
                 let _ = sys.zfs_destroy(&snap, false);
                 sys.zfs_snapshot(&snap).map_err(|e| e.to_string())?;
             }
+            emit_size(Some(&size_tx), sys.zfs_send_size(&snap, None).ok().flatten());
             sys.zfs_send(&snap, None, &mut out)
                 .map_err(|e| e.to_string())?;
         } else {
-            replica_resume(sys, &ds, &opts.snapshot, &opts.resume_token, &mut out)?;
+            replica_resume_with_size(
+                sys,
+                &ds,
+                &opts.snapshot,
+                &opts.resume_token,
+                &mut out,
+                Some(&size_tx),
+            )?;
         }
         out.flush().map_err(|e| e.to_string())
     })
@@ -632,6 +684,7 @@ fn seed_take(
 /// Takes the replica's next snapshot and writes it: whole, or since
 /// `base` (empty: none). The holder's other replica snapshots go first:
 /// `base` is the last the replica took.
+#[cfg_attr(not(test), allow(dead_code))]
 fn replica_give(
     sys: &dyn Sys,
     lock: &Mutex<()>,
@@ -639,6 +692,18 @@ fn replica_give(
     base: &str,
     snapshot: &str,
     out: &mut dyn Write,
+) -> Result<(), String> {
+    replica_give_with_size(sys, lock, ds, base, snapshot, out, None)
+}
+
+fn replica_give_with_size(
+    sys: &dyn Sys,
+    lock: &Mutex<()>,
+    ds: &str,
+    base: &str,
+    snapshot: &str,
+    out: &mut dyn Write,
+    size_tx: Option<&mpsc::Sender<SessionFrame>>,
 ) -> Result<(), String> {
     let snap = |n: &str| format!("{ds}@{n}");
     {
@@ -658,12 +723,17 @@ fn replica_give(
             .map_err(|e| e.to_string())?;
     }
     let since = (!base.is_empty()).then_some(base);
-    sys.zfs_send(&snap(snapshot), since, out)
+    let target = snap(snapshot);
+    if size_tx.is_some() {
+        emit_size(size_tx, sys.zfs_send_size(&target, since).ok().flatten());
+    }
+    sys.zfs_send(&target, since, out)
         .map_err(|e| e.to_string())
 }
 
 /// Goes on with a copy of `ds@snapshot` cut short, from the receiving
 /// node's resume token: refused unless the token sends just that.
+#[cfg_attr(not(test), allow(dead_code))]
 fn replica_resume(
     sys: &dyn Sys,
     ds: &str,
@@ -671,12 +741,26 @@ fn replica_resume(
     token: &str,
     out: &mut dyn Write,
 ) -> Result<(), String> {
+    replica_resume_with_size(sys, ds, snapshot, token, out, None)
+}
+
+fn replica_resume_with_size(
+    sys: &dyn Sys,
+    ds: &str,
+    snapshot: &str,
+    token: &str,
+    out: &mut dyn Write,
+    size_tx: Option<&mpsc::Sender<SessionFrame>>,
+) -> Result<(), String> {
     let wanted = format!("{ds}@{snapshot}");
     let target = sys
         .zfs_resume_target(token)
         .map_err(|e| format!("{NOT_RESUMABLE}: {e}"))?;
     if target != wanted {
         return Err(format!("{NOT_RESUMABLE}: it was of {target}, not {wanted}"));
+    }
+    if size_tx.is_some() {
+        emit_size(size_tx, sys.zfs_send_resume_size(token).ok().flatten());
     }
     sys.zfs_send_resume(token, out).map_err(|e| e.to_string())
 }

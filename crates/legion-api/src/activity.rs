@@ -41,6 +41,9 @@ pub struct Operation {
     /// Sent so far by the transfer under way; for one ended, by the last.
     #[serde(default)]
     pub bytes: u64,
+    /// Expected total bytes of the transfer under way, when known (e.g. from `zfs send -nP`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
     /// Why it waits or failed, or how it ended.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub message: String,
@@ -203,6 +206,7 @@ impl Operation {
             state: OperationState::Running,
             stage,
             bytes: 0,
+            total_bytes: None,
             message: String::new(),
             stages: vec![StageMark { stage, at_ms }],
             output: vec![Line {
