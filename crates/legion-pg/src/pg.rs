@@ -1545,7 +1545,12 @@ impl<H: Host> Pg<'_, H> {
         let ctrl = self.controldata().ok();
         let cur = ctrl.as_ref().and_then(|c| {
             let out = self
-                .run("ps", &["-ax".into(), "-o".into(), "args=".into()], &[], None)
+                .run(
+                    "ps",
+                    &["-ax".into(), "-o".into(), "args=".into()],
+                    &[],
+                    None,
+                )
                 .ok()?;
             out.ok
                 .then(|| parse_recovering_wal(&out.stdout, c.wal_segment_size))
