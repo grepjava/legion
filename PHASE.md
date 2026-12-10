@@ -10,7 +10,13 @@ done, ROADMAP.md's milestones with it (PLAN.md's phases 1 to 9). Since
 v0.1.19 the work has been the web console, released as v0.2.0 ([CONSOLE.md](CONSOLE.md));
 since v0.2.0, replicated databases, high availability, the console's phases
 7 to 12, Legion's native base image and recipes, and more metrics, released
-as v0.3.0 (the last section below). The Linux port
+as v0.3.0; and since v0.3.0, MySQL/MariaDB/Redis replication plugins, ZFS
+replica seeding, block Volumes and cloud-init for bhyve VMs, GitOps, a
+built-in cluster OCI registry, workload SPIFFE/OIDC identities, weighted
+canary routes, request autoscaling and scale-to-zero, multiplexed logs and
+`LogSink` shipping, external/`age` Secrets, imperative `legion run`/`expose`,
+multi-cluster CLI contexts, and in-place node rename, released as v0.4.0
+(the last section below). The Linux port
 ([LINUX-PORT-ROADMAP.MD](LINUX-PORT-ROADMAP.MD)) is kept in view, not
 scheduled.
 
@@ -1651,3 +1657,39 @@ drill from v0.2.0 (at 0103173). Besides what follows:
   `--metrics-listen` address not on the host yet, as a node's pod gateway
   before its bridge is up, is bound once it is, so pods may read a node's
   metrics without the LAN.
+
+### v0.4.0
+
+v0.4.0, tagged on 2026-12-10, carries the 58 commits since v0.3.0 (agent
+protocol 11). Highlights:
+- **Database replication**: native MySQL (`legion-mysql`), MariaDB
+  (`legion-mariadb`), and Redis/Valkey (`legion-redis`) SPI v1 plugins;
+  ZFS-native replica seeding (`seedFromSnapshot`); primary-to-replica lag
+  reporting; PostgreSQL `pg_rewind`/`pg_basebackup` and startup WAL recovery
+  progress reporting; preferred-primary handback within 16 MiB; and live
+  WAL/ZFS replication progress badges on the Topology view.
+- **Storage & VMs (protocol 5)**: persistent ZFS block Volumes (`zvols`,
+  thin/thick, `virtio-blk`/`nvme`) and NoCloud `cidata` cloud-init seed ISOs
+  for bhyve VM pods.
+- **Ingress & traffic (protocol 6)**: weighted/canary multi-service `Route`
+  pools, header/cookie matches, `stripPrefix`/`rewritePath`, custom response
+  headers, CORS, token-bucket rate limiting, ACME DNS-01 (Cloudflare,
+  RFC 2136 TSIG, webhook), `h2c`/gRPC backends, WebSocket over H2, and
+  backend retries.
+- **Built-in OCI registry & GitOps (protocol 7)**: cluster HTTPS OCI
+  Distribution v2 registry (`local://`, local/ZFS or S3-backed, `legion
+  registry ...`) and leader-side `GitRepo` reconciliation with push webhooks
+  (`legion gitrepo ...`).
+- **Security & Secrets (protocol 8)**: auto-rotated SPIFFE X.509 workload
+  identities, ES256 OIDC JWTs + JWKS/discovery, workload RBAC, opt-in
+  `rollOnDataChange` on `Config`/`Secret` updates, and external/`age`
+  Secrets (Vault/OpenBao, AWS Secrets Manager, S3, `age`).
+- **Autoscaling & logging (protocols 9–10)**: HTTP `rps`/`concurrency`/
+  `p95Latency` autoscaling, scale-to-zero (`min: 0`) with wake queue,
+  multiplexed `legion logs service/<name>` / `-l` streaming, and off-node
+  `LogSink` shipping (Loki, OTLP/HTTP, S3, RFC 5424 syslog).
+- **Operations & CLI (protocol 11)**: imperative `legion run` and `legion
+  expose`, multi-cluster CLI contexts (`legion context` / `--context`),
+  `placement.maxReplicasPerNode`, in-place `legion node rename`, leadership
+  handover on stop / preservation on `service legion restart`, and partition
+  stability (`Dispatcher.Standing`).

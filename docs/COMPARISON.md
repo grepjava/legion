@@ -25,7 +25,7 @@ what is built today, not what is planned.
 | Configuration | YAML objects, or compose files as stacks | Compose files, `docker service` flags | YAML objects, Helm charts, operators |
 | Extensible API | No (fixed kinds) | No | Yes (CRDs, operators, webhooks) |
 | Scale it is built for | Up to 256 nodes (one /24 of the pod network each) and about 20,000 tasks | Hundreds of nodes | Thousands of nodes |
-| Maturity | New (v0.3.0), qualified on FreeBSD VMs, not used in production | Mature, in maintenance | Mature, very widely used |
+| Maturity | New (v0.4.0), qualified on FreeBSD VMs, not used in production | Mature, in maintenance | Mature, very widely used |
 
 Choose Legion to run services on FreeBSD hosts with ZFS, pf and jails,
 without assembling a stack of components. Choose Swarm or Kubernetes for
@@ -264,7 +264,7 @@ documentation and the source.
 | Users and access | Namespaces, per-user client certificates, RBAC (`view`, `edit`, `admin`), quotas | Local users, PAM, passkeys and OIDC; Proxmox-style roles with path ACLs |
 | Metrics and alerts | Prometheus endpoint and Grafana dashboard; alerts (node down, pool degraded, replica stale and others) to webhooks, ntfy or SMTP | Charts in the UI; a Prometheus endpoint and Grafana dashboard; notifications to ntfy, Pushover, SMTP or Discord on disk S.M.A.R.T. and pool state |
 | Platform | FreeBSD 15 and newer; amd64 (aarch64 builds) | FreeBSD 15.0 and newer (-STABLE advised); amd64 and arm64; libvirt for VMs |
-| Maturity | New (v0.3.0), qualified on FreeBSD VMs, not used in production | v0.1.0 in March 2026, v0.3.1 the latest; one main developer, backed by Alchemilla and the FreeBSD Foundation; a large test suite |
+| Maturity | New (v0.4.0), qualified on FreeBSD VMs, not used in production | v0.1.0 in March 2026, v0.3.1 the latest; one main developer, backed by Alchemilla and the FreeBSD Foundation; a large test suite |
 
 Choose **Sylve** to run a few FreeBSD hosts as a small private cloud or
 home lab, Proxmox-style: VMs with passthrough and consoles, hand-built

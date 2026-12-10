@@ -33,11 +33,15 @@ A web console (`legion daemon --console-listen`, [CONSOLE.md](CONSOLE.md))
 runs the cluster from a browser as the signed-in user. [PHASE.md](PHASE.md)
 tracks what is built and what is next; v0.3.0 added replicated databases,
 Volume failover, `legion ha` and witness managers, alerts sent, checks
-before disruption, 30 days of usage and native recipes; `main` since
-then adds MySQL, MariaDB and Redis/Valkey replication plugins, ZFS-native
-replica seeding (`seedFromSnapshot`), ACME DNS-01 / `h2c` gRPC / retry
-ingress upgrades, and persistent ZFS `zvol` disks + cloud-init seed ISOs
-for bhyve VM pods.
+before disruption, 30 days of usage and native recipes; v0.4.0 adds
+MySQL, MariaDB and Redis/Valkey replication plugins, ZFS-native replica
+seeding (`seedFromSnapshot`), ACME DNS-01 / `h2c` gRPC / weighted canary
+ingress upgrades, built-in GitOps (`GitRepo`), a cluster OCI registry
+(`local://`), workload SPIFFE identities and OIDC JWTs, request
+autoscaling and scale-to-zero, multiplexed logs and off-node `LogSink`
+shipping, external/`age` Secrets, imperative `legion run`/`expose`,
+multi-cluster CLI contexts, in-place node rename, and persistent ZFS
+`zvol` disks + cloud-init seed ISOs for bhyve VM pods.
 
 Sizes measured: the planner up to 200 nodes, 1,000 services and 5,000
 tasks (78 ms a pass); a node's pf up to 2,000 services (a service added
