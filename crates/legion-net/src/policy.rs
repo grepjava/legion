@@ -34,8 +34,19 @@
 //!
 //! States on the host ends are bound to the interface (`if-bound`): a
 //! floating one made there would match the same packet again on the
-//! bridge, before the VIP's translation, and break it. Those on the mesh
-//! float, so they also pass the packet out to the pod, and its replies.
+//! bridge, before the VIP's translation, and break it. Inbound rules on
+//! the host ends (`in on lp…`, traffic leaving the pod) also use
+//! `flags any` and `sloppy` state tracking: for anything routed by the
+//! host (NAT to the outside, VIP hairpin/rdr, WireGuard to other nodes,
+//! or the host gateway), FreeBSD's `if_bridge` sends reply packets out
+//! the member unfiltered, so the `if-bound` state on `lp…` never sees
+//! `SYN-ACK` or peer `ACK`s. Without `sloppy` and `flags any`, strict
+//! TCP state tracking stays half-open (`CLOSED:SYN_SENT`) and drops
+//! outbound packets with `state-mismatch` once a connection sends past
+//! its initial window or idles past `tcp.opening`. States on the mesh
+//! and bridge explicitly ask for `(floating)` so they also pass the
+//! packet out to the pod and its replies even if the host sets
+//! `state-policy if-bound`.
 //!
 //! IPv6 gets the same rules with the twins of the addresses
 //! ([`crate::v6`]); the tables hold both. Neighbor discovery, which IPv6
@@ -165,10 +176,17 @@ pub fn rules(guards: &[Guard], gateway: Ipv4Addr, services: Ipv4Net) -> String {
 /// A guard's rules for one family.
 fn guard_rules(r: &mut String, g: &Guard, f: &Family) {
     let (lp, ip, af) = (&g.interface, f.ip, f.name);
-    let state = "keep state (if-bound)";
+    let in_tcp = "flags any keep state (if-bound, sloppy)";
+    let in_udp = "keep state (if-bound, sloppy)";
+    let out_state = "keep state (if-bound)";
+    let float = "keep state (floating)";
     // From the pod.
     let _ = writeln!(r, "block drop in quick on {lp} {af} from ! {ip}");
     for (vip, proto, port) in &f.allowed_vips {
+        let state = match proto {
+            Proto::Tcp => in_tcp,
+            Proto::Udp => in_udp,
+        };
         let _ = writeln!(
             r,
             "pass in quick on {lp} {af} proto {} from {ip} to {vip} port {port} {state}",
@@ -178,13 +196,13 @@ fn guard_rules(r: &mut String, g: &Guard, f: &Family) {
     let _ = writeln!(r, "block drop in quick on {lp} {af} to {}", f.vips);
     match &g.egress {
         None => {
-            let _ = writeln!(r, "pass in quick on {lp} {af} from {ip} {state}");
+            let _ = writeln!(r, "pass in quick on {lp} {af} from {ip} {in_tcp}");
         }
         Some(egress) => {
             let gateway = f.gateway;
             let _ = writeln!(
                 r,
-                "pass in quick on {lp} {af} proto {{ udp, tcp }} from {ip} to {gateway} port 53 {state}"
+                "pass in quick on {lp} {af} proto {{ udp, tcp }} from {ip} to {gateway} port 53 {in_tcp}"
             );
             for e in egress {
                 let to = match &e.to {
@@ -194,9 +212,13 @@ fn guard_rules(r: &mut String, g: &Guard, f: &Family) {
                     Target::Net(n) => format!("{}/{}", n.network(), n.prefix),
                 };
                 if e.ports.is_empty() {
-                    let _ = writeln!(r, "pass in quick on {lp} {af} from {ip} to {to} {state}");
+                    let _ = writeln!(r, "pass in quick on {lp} {af} from {ip} to {to} {in_tcp}");
                 }
                 for (proto, port) in &e.ports {
+                    let state = match proto {
+                        Proto::Tcp => in_tcp,
+                        Proto::Udp => in_udp,
+                    };
                     let _ = writeln!(
                         r,
                         "pass in quick on {lp} {af} proto {} from {ip} to {to} port {port} {state}",
@@ -209,34 +231,38 @@ fn guard_rules(r: &mut String, g: &Guard, f: &Family) {
             // unseen: a floating state where pf does see it.
             let _ = writeln!(
                 r,
-                "pass out quick on {BRIDGE} {af} from {gateway} to {ip} keep state"
+                "pass out quick on {BRIDGE} {af} from {gateway} to {ip} {float}"
             );
             let _ = writeln!(
                 r,
-                "pass out quick on {BRIDGE} {af} to {ip} tagged {TAG} keep state"
+                "pass out quick on {BRIDGE} {af} to {ip} tagged {TAG} {float}"
             );
         }
     }
     // Its state there is bound to its host end; what it starts toward
     // other nodes needs one on the mesh as well, which its replies
     // match before the refusals below.
-    let _ = writeln!(r, "pass out quick on {MESH} {af} from {ip} keep state");
+    let _ = writeln!(r, "pass out quick on {MESH} {af} from {ip} {float}");
     // To the pod.
     if g.open {
-        let _ = writeln!(r, "pass out quick on {lp} {af} {state}");
+        let _ = writeln!(r, "pass out quick on {lp} {af} {out_state}");
         return;
     }
-    let _ = writeln!(r, "pass out quick on {lp} {af} tagged {TAG} {state}");
-    let _ = writeln!(r, "pass out quick on {lp} {af} from {} {state}", f.nodes);
+    let _ = writeln!(r, "pass out quick on {lp} {af} tagged {TAG} {out_state}");
+    let _ = writeln!(
+        r,
+        "pass out quick on {lp} {af} from {} {out_state}",
+        f.nodes
+    );
     for a in &g.allowed {
         let from = format!("<{}>", a.table);
         if a.ports.is_empty() {
-            let _ = writeln!(r, "pass out quick on {lp} {af} from {from} {state}");
+            let _ = writeln!(r, "pass out quick on {lp} {af} from {from} {out_state}");
         }
         for (proto, port) in &a.ports {
             let _ = writeln!(
                 r,
-                "pass out quick on {lp} {af} proto {} from {from} to {ip} port {port} {state}",
+                "pass out quick on {lp} {af} proto {} from {from} to {ip} port {port} {out_state}",
                 proto.as_str()
             );
         }
@@ -248,13 +274,13 @@ fn guard_rules(r: &mut String, g: &Guard, f: &Family) {
         if a.ports.is_empty() {
             let _ = writeln!(
                 r,
-                "pass in quick on {MESH} {af} from {from} to {ip} keep state"
+                "pass in quick on {MESH} {af} from {from} to {ip} {float}"
             );
         }
         for (proto, port) in &a.ports {
             let _ = writeln!(
                 r,
-                "pass in quick on {MESH} {af} proto {} from {from} to {ip} port {port} keep state",
+                "pass in quick on {MESH} {af} proto {} from {from} to {ip} port {port} {float}",
                 proto.as_str()
             );
         }
@@ -381,23 +407,23 @@ mod tests {
             [
                 "block drop in quick on lp000000000009 inet from ! 10.200.0.9",
                 "block drop in quick on lp000000000009 inet to 10.201.0.0/16",
-                "pass in quick on lp000000000009 inet proto { udp, tcp } from 10.200.0.9 to 10.200.0.1 port 53 keep state (if-bound)",
-                "pass in quick on lp000000000009 inet proto tcp from 10.200.0.9 to <tdb> port 5432 keep state (if-bound)",
-                "pass in quick on lp000000000009 inet from 10.200.0.9 to 192.0.2.0/24 keep state (if-bound)",
+                "pass in quick on lp000000000009 inet proto { udp, tcp } from 10.200.0.9 to 10.200.0.1 port 53 flags any keep state (if-bound, sloppy)",
+                "pass in quick on lp000000000009 inet proto tcp from 10.200.0.9 to <tdb> port 5432 flags any keep state (if-bound, sloppy)",
+                "pass in quick on lp000000000009 inet from 10.200.0.9 to 192.0.2.0/24 flags any keep state (if-bound, sloppy)",
                 "block drop in quick on lp000000000009 inet all",
                 "pass in quick on lp000000000009 inet6 proto icmp6 from { fe80::/10, fd00:10:200::9 } to any icmp6-type { neighbrsol, neighbradv } no state",
                 "block drop in quick on lp000000000009 inet6 from ! fd00:10:200::9",
                 "block drop in quick on lp000000000009 inet6 to fd00:10:201::/96",
-                "pass in quick on lp000000000009 inet6 proto { udp, tcp } from fd00:10:200::9 to fd00:10:200::1 port 53 keep state (if-bound)",
-                "pass in quick on lp000000000009 inet6 proto tcp from fd00:10:200::9 to <tdb> port 5432 keep state (if-bound)",
+                "pass in quick on lp000000000009 inet6 proto { udp, tcp } from fd00:10:200::9 to fd00:10:200::1 port 53 flags any keep state (if-bound, sloppy)",
+                "pass in quick on lp000000000009 inet6 proto tcp from fd00:10:200::9 to <tdb> port 5432 flags any keep state (if-bound, sloppy)",
                 "block drop in quick on lp000000000009 inet6 all",
             ]
         );
         // What the host sends it keeps a state its replies match.
         for rule in [
-            "pass out quick on legion0 inet from 10.200.0.1 to 10.200.0.9 keep state",
-            "pass out quick on legion0 inet to 10.200.0.9 tagged LSVC keep state",
-            "pass out quick on legion0 inet6 from fd00:10:200::1 to fd00:10:200::9 keep state",
+            "pass out quick on legion0 inet from 10.200.0.1 to 10.200.0.9 keep state (floating)",
+            "pass out quick on legion0 inet to 10.200.0.9 tagged LSVC keep state (floating)",
+            "pass out quick on legion0 inet6 from fd00:10:200::1 to fd00:10:200::9 keep state (floating)",
         ] {
             assert!(r.contains(rule), "{rule}");
         }
@@ -406,49 +432,73 @@ mod tests {
     }
 
     #[test]
+    fn udp_rules_omit_tcp_flags() {
+        let services = Ipv4Net::new(ip("10.201.0.0"), 16);
+        let g = Guard {
+            interface: "lp00000000000a".into(),
+            ip: ip("10.200.0.10"),
+            open: true,
+            allowed: vec![],
+            vips: vec![(ip("10.201.0.5"), Proto::Udp, 5353)],
+            egress: Some(vec![Egress {
+                to: Target::Any,
+                ports: vec![(Proto::Udp, 123)],
+            }]),
+        };
+        let r = rules(&[g], ip("10.200.0.1"), services);
+        assert!(r.contains(
+            "pass in quick on lp00000000000a inet proto udp from 10.200.0.10 to 10.201.0.5 port 5353 keep state (if-bound, sloppy)"
+        ));
+        assert!(r.contains(
+            "pass in quick on lp00000000000a inet proto udp from 10.200.0.10 to any port 123 keep state (if-bound, sloppy)"
+        ));
+        assert!(!r.contains("proto udp from 10.200.0.10 to 10.201.0.5 port 5353 flags"));
+    }
+
+    #[test]
     fn renders_rules() {
         let services = Ipv4Net::new(ip("10.201.0.0"), 16);
         assert_eq!(
             rules(&guards(), ip("10.200.0.1"), services),
             "block drop in quick on lp000000000007 inet from ! 10.200.0.7\n\
-             pass in quick on lp000000000007 inet proto tcp from 10.200.0.7 to 10.201.0.3 port 80 keep state (if-bound)\n\
+             pass in quick on lp000000000007 inet proto tcp from 10.200.0.7 to 10.201.0.3 port 80 flags any keep state (if-bound, sloppy)\n\
              block drop in quick on lp000000000007 inet to 10.201.0.0/16\n\
-             pass in quick on lp000000000007 inet from 10.200.0.7 keep state (if-bound)\n\
-             pass out quick on wg0 inet from 10.200.0.7 keep state\n\
+             pass in quick on lp000000000007 inet from 10.200.0.7 flags any keep state (if-bound, sloppy)\n\
+             pass out quick on wg0 inet from 10.200.0.7 keep state (floating)\n\
              pass out quick on lp000000000007 inet tagged LSVC keep state (if-bound)\n\
              pass out quick on lp000000000007 inet from { 10.200.0.1, 100.64.0.0/16 } keep state (if-bound)\n\
              pass out quick on lp000000000007 inet from <n0123> keep state (if-bound)\n\
              pass out quick on lp000000000007 inet proto tcp from <p4567> to 10.200.0.7 port 5432 keep state (if-bound)\n\
              block drop out quick on lp000000000007 inet all\n\
-             pass in quick on wg0 inet from <n0123> to 10.200.0.7 keep state\n\
-             pass in quick on wg0 inet proto tcp from <p4567> to 10.200.0.7 port 5432 keep state\n\
+             pass in quick on wg0 inet from <n0123> to 10.200.0.7 keep state (floating)\n\
+             pass in quick on wg0 inet proto tcp from <p4567> to 10.200.0.7 port 5432 keep state (floating)\n\
              block drop in quick on wg0 inet from 10.200.0.0/16 to 10.200.0.7\n\
              pass in quick on lp000000000007 inet6 proto icmp6 from { fe80::/10, fd00:10:200::7 } to any icmp6-type { neighbrsol, neighbradv } no state\n\
              pass out quick on lp000000000007 inet6 proto icmp6 icmp6-type { neighbrsol, neighbradv } no state\n\
              block drop in quick on lp000000000007 inet6 from ! fd00:10:200::7\n\
-             pass in quick on lp000000000007 inet6 proto tcp from fd00:10:200::7 to fd00:10:201::3 port 80 keep state (if-bound)\n\
+             pass in quick on lp000000000007 inet6 proto tcp from fd00:10:200::7 to fd00:10:201::3 port 80 flags any keep state (if-bound, sloppy)\n\
              block drop in quick on lp000000000007 inet6 to fd00:10:201::/96\n\
-             pass in quick on lp000000000007 inet6 from fd00:10:200::7 keep state (if-bound)\n\
-             pass out quick on wg0 inet6 from fd00:10:200::7 keep state\n\
+             pass in quick on lp000000000007 inet6 from fd00:10:200::7 flags any keep state (if-bound, sloppy)\n\
+             pass out quick on wg0 inet6 from fd00:10:200::7 keep state (floating)\n\
              pass out quick on lp000000000007 inet6 tagged LSVC keep state (if-bound)\n\
              pass out quick on lp000000000007 inet6 from { fd00:10:200::1, fd00:100:64::/96 } keep state (if-bound)\n\
              pass out quick on lp000000000007 inet6 from <n0123> keep state (if-bound)\n\
              pass out quick on lp000000000007 inet6 proto tcp from <p4567> to fd00:10:200::7 port 5432 keep state (if-bound)\n\
              block drop out quick on lp000000000007 inet6 all\n\
-             pass in quick on wg0 inet6 from <n0123> to fd00:10:200::7 keep state\n\
-             pass in quick on wg0 inet6 proto tcp from <p4567> to fd00:10:200::7 port 5432 keep state\n\
+             pass in quick on wg0 inet6 from <n0123> to fd00:10:200::7 keep state (floating)\n\
+             pass in quick on wg0 inet6 proto tcp from <p4567> to fd00:10:200::7 port 5432 keep state (floating)\n\
              block drop in quick on wg0 inet6 from fd00:10:200::/48 to fd00:10:200::7\n\
              block drop in quick on lp000000000008 inet from ! 10.200.0.8\n\
              block drop in quick on lp000000000008 inet to 10.201.0.0/16\n\
-             pass in quick on lp000000000008 inet from 10.200.0.8 keep state (if-bound)\n\
-             pass out quick on wg0 inet from 10.200.0.8 keep state\n\
+             pass in quick on lp000000000008 inet from 10.200.0.8 flags any keep state (if-bound, sloppy)\n\
+             pass out quick on wg0 inet from 10.200.0.8 keep state (floating)\n\
              pass out quick on lp000000000008 inet keep state (if-bound)\n\
              pass in quick on lp000000000008 inet6 proto icmp6 from { fe80::/10, fd00:10:200::8 } to any icmp6-type { neighbrsol, neighbradv } no state\n\
              pass out quick on lp000000000008 inet6 proto icmp6 icmp6-type { neighbrsol, neighbradv } no state\n\
              block drop in quick on lp000000000008 inet6 from ! fd00:10:200::8\n\
              block drop in quick on lp000000000008 inet6 to fd00:10:201::/96\n\
-             pass in quick on lp000000000008 inet6 from fd00:10:200::8 keep state (if-bound)\n\
-             pass out quick on wg0 inet6 from fd00:10:200::8 keep state\n\
+             pass in quick on lp000000000008 inet6 from fd00:10:200::8 flags any keep state (if-bound, sloppy)\n\
+             pass out quick on wg0 inet6 from fd00:10:200::8 keep state (floating)\n\
              pass out quick on lp000000000008 inet6 keep state (if-bound)\n"
         );
     }
