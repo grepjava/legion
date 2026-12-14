@@ -246,6 +246,12 @@ fn guard_rules(r: &mut String, g: &Guard, f: &Family) {
     // To the pod.
     if g.open {
         let _ = writeln!(r, "pass out quick on {lp} {af} {out_state}");
+        if g.egress.is_some() {
+            // Replies to traffic from other nodes, which passes the host
+            // end unseen: keep a floating state on the mesh even when the
+            // host ruleset uses `pass all no state` or `if-bound`.
+            let _ = writeln!(r, "pass in quick on {MESH} {af} to {ip} {float}");
+        }
         return;
     }
     let _ = writeln!(r, "pass out quick on {lp} {af} tagged {TAG} {out_state}");
@@ -419,16 +425,20 @@ mod tests {
                 "block drop in quick on lp000000000009 inet6 all",
             ]
         );
-        // What the host sends it keeps a state its replies match.
+        // What the host and mesh send it keeps a floating state its replies match.
         for rule in [
             "pass out quick on legion0 inet from 10.200.0.1 to 10.200.0.9 keep state (floating)",
             "pass out quick on legion0 inet to 10.200.0.9 tagged LSVC keep state (floating)",
             "pass out quick on legion0 inet6 from fd00:10:200::1 to fd00:10:200::9 keep state (floating)",
+            "pass in quick on wg0 inet to 10.200.0.9 keep state (floating)",
+            "pass in quick on wg0 inet6 to fd00:10:200::9 keep state (floating)",
         ] {
             assert!(r.contains(rule), "{rule}");
         }
         // Not for a pod whose egress is free: its own rule passes replies.
-        assert!(!rules(&guards(), ip("10.200.0.1"), services).contains("on legion0"));
+        let open_free = rules(&guards(), ip("10.200.0.1"), services);
+        assert!(!open_free.contains("on legion0"));
+        assert!(!open_free.contains("pass in quick on wg0 inet to 10.200.0.8"));
     }
 
     #[test]

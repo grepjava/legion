@@ -264,12 +264,20 @@ fn policy_on_the_bridge() {
     let svc = Service {
         uid: "00000000000000dd".into(),
         vip: Some(vip),
-        ports: vec![Port {
-            proto: Proto::Tcp,
-            port: 80,
-            target: 8080,
-            published: None,
-        }],
+        ports: vec![
+            Port {
+                proto: Proto::Tcp,
+                port: 80,
+                target: 8080,
+                published: None,
+            },
+            Port {
+                proto: Proto::Tcp,
+                port: 81,
+                target: 8081,
+                published: None,
+            },
+        ],
         ready: vec![b_ip],
         alive: vec![b_ip],
         address: None,
@@ -309,7 +317,7 @@ fn policy_on_the_bridge() {
                 open: false,
                 allowed: vec![],
                 vips: if vips {
-                    vec![(vip, Proto::Tcp, 80)]
+                    vec![(vip, Proto::Tcp, 80), (vip, Proto::Tcp, 81)]
                 } else {
                     vec![]
                 },
@@ -375,6 +383,73 @@ fn policy_on_the_bridge() {
         "VIP over IPv6, allowed: {}{}",
         sh("pfctl -a legion/policy -vsr").1,
         sh("pfctl -ss").1
+    );
+    // Regression: outbound TCP transfers past the 64 KiB initial window on
+    // asymmetric if_bridge paths (gateway and hairpinned VIP) must complete
+    // without pf `state-mismatch` drops.
+    let state_mismatch = || -> u64 {
+        sh("pfctl -si")
+            .1
+            .lines()
+            .find_map(|l| {
+                let mut cols = l.split_whitespace();
+                (cols.next() == Some("state-mismatch")).then(|| cols.next()?.parse().ok())?
+            })
+            .unwrap_or(0)
+    };
+    let mismatch_before = state_mismatch();
+    let expected_bytes: usize = 256 * 1024;
+    let listener = std::net::TcpListener::bind((net.gateway(), 0)).unwrap();
+    let gw_port = listener.local_addr().unwrap().port();
+    let srv = std::thread::spawn(move || {
+        use std::io::Read;
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut total = 0usize;
+        let mut buf = [0u8; 16384];
+        loop {
+            let n = stream.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            total += n;
+        }
+        total
+    });
+    let (ok, out) = sh(&format!(
+        "jexec {a} sh -c 'dd if=/dev/zero bs=1024 count=256 2>/dev/null | nc -N -w 5 {} {gw_port}'",
+        net.gateway()
+    ));
+    assert!(ok, "256 KiB to gateway failed: {out}");
+    assert_eq!(
+        srv.join().unwrap(),
+        expected_bytes,
+        "256 KiB to gateway truncated"
+    );
+    let vip_out = format!("/tmp/lpol-vip-bytes-{pid}");
+    sh(&format!(
+        "jexec {b} sh -c 'rm -f {vip_out}; (nc -4 -l 8081 | wc -c > {vip_out}) </dev/null >/dev/null 2>&1 &'"
+    ));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let (ok, out) = sh(&format!(
+        "jexec {a} sh -c 'dd if=/dev/zero bs=1024 count=256 2>/dev/null | nc -N -w 5 {vip} 81'"
+    ));
+    assert!(ok, "256 KiB through VIP failed: {out}");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let (_, vip_got) = sh(&format!("jexec {b} cat {vip_out}"));
+    assert_eq!(
+        vip_got.trim().parse::<usize>().ok(),
+        Some(expected_bytes),
+        "256 KiB through VIP truncated (got {vip_got:?}): {}",
+        sh("pfctl -si").1
+    );
+    assert_eq!(
+        state_mismatch(),
+        mismatch_before,
+        "pf state-mismatch incremented on asymmetric outbound transfers:\n{}",
+        sh("pfctl -si").1
     );
     // An address that is not a's own is refused, though allowed at b.
     let fake = Ipv4Addr::new(10, 200, 8, 50);
