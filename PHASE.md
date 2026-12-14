@@ -1693,3 +1693,12 @@ protocol 11). Highlights:
   `placement.maxReplicasPerNode`, in-place `legion node rename`, leadership
   handover on stop / preservation on `service legion restart`, and partition
   stability (`Dispatcher.Standing`).
+
+### v0.4.1
+
+v0.4.1, tagged on 2026-12-14, is a patch release over v0.4.0 (protocol 11)
+fixing FreeBSD `if_bridge` + `pf` asymmetric TCP `state-mismatch` /
+`Connection reset by peer (os error 54)` drops on outbound pod connections
+past 64 KiB (`flags any keep state (if-bound, sloppy)` on `in on lp…`,
+explicit `keep state (floating)` on `legion0`/`wg0`, and a live VNET
+regression test in `legion-net`).

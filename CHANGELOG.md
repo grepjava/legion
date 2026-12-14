@@ -9,7 +9,12 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
-- **Fixed FreeBSD `pf` `state-mismatch` / `Connection reset by peer` (os error 54) on outbound pod TCP traffic.** `legion/policy` rules for traffic leaving a pod (`in on lp…`) now use `flags any keep state (if-bound, sloppy)` (and `keep state (if-bound, sloppy)` for UDP) because FreeBSD's `if_bridge` sends host-routed replies (NAT, VIP hairpin/rdr, WireGuard, gateway) out the member unfiltered, which previously left strict TCP states half-open (`CLOSED:SYN_SENT`) and dropped outbound packets past the initial 64 KiB window. Floating states on `legion0` and `wg0` now also explicitly specify `keep state (floating)` so `set state-policy if-bound` in `/etc/pf.conf` cannot override them.
+## 0.4.1 (2026-12-14)
+
+Patch release over 0.4.0 (same protocol 11; drop-in upgrade in any order).
+
+- **Fixed FreeBSD `pf` `state-mismatch` / `Connection reset by peer` (os error 54) on outbound pod TCP traffic.** `legion/policy` rules for traffic leaving a pod (`in on lp…`) now use `flags any keep state (if-bound, sloppy)` (and `keep state (if-bound, sloppy)` for UDP) because FreeBSD's `if_bridge` sends host-routed replies (NAT, VIP hairpin/rdr, WireGuard, gateway) out the member unfiltered, which previously left strict TCP states half-open (`CLOSED:SYN_SENT`) and dropped outbound packets past the initial 64 KiB window.
+- **Hardened floating states on `legion0` and `wg0`.** Mesh and bridge rules in `legion/policy` now explicitly specify `keep state (floating)` (including `in on wg0` for open pods with an `egress` policy), so host `/etc/pf.conf` settings such as `set state-policy if-bound` or `pass all no state` cannot break cross-node return traffic. Added a live FreeBSD VNET regression test in `legion-net` verifying 256 KiB outbound TCP transfers to both the gateway and a hairpinned VIP complete with zero `state-mismatch` drops.
 
 ## 0.4.0 (2026-12-10)
 
