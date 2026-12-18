@@ -9,6 +9,10 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
+## 0.4.2 (2026-12-18)
+
+Patch release over 0.4.1 (same protocol 11; drop-in upgrade in any order).
+
 - **On-demand ZFS pool scrubs ("Scrub now") across CLI, TUI, and Web Console.** Added `Node.spec.scrubRequests` (carried over `HeartbeatResponse.scrub_requests`) so operators can trigger immediate scrubs without changing the recurring schedule: `legion node scrub <node> --now [--pool <pool>]`, key **`n`** (*Scrub now*) on a Node in `legion top`, and per-pool **Scrub now** + **Scrub all now** buttons on a node's **Host** tab in the Web Console. Agents run `zpool scrub` on healthy idle pools whose last scrub started before the request timestamp.
 
 ## 0.4.1 (2026-12-14)

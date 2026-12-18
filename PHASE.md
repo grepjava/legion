@@ -1702,3 +1702,11 @@ fixing FreeBSD `if_bridge` + `pf` asymmetric TCP `state-mismatch` /
 past 64 KiB (`flags any keep state (if-bound, sloppy)` on `in on lp…`,
 explicit `keep state (floating)` on `legion0`/`wg0`, and a live VNET
 regression test in `legion-net`).
+
+### v0.4.2
+
+v0.4.2, tagged on 2026-12-18, is a patch release over v0.4.1 (protocol 11)
+adding on-demand ZFS pool scrubbing (`Node.spec.scrubRequests`,
+`HeartbeatResponse.scrub_requests`) across CLI (`legion node scrub <node>
+--now [--pool <pool>]`), TUI (`legion top` key `n`), and Web Console
+(per-pool **Scrub now** and **Scrub all now** buttons on a node's Host tab).
