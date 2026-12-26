@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
 
-# The emulated aarch64 job takes about an hour; a newer push to the same
+# The emulated aarch64 job takes hours; a newer push to the same
 # branch or pull request replaces the run in progress.
 concurrency:
   group: ci-${{ github.ref }}
@@ -49,7 +49,7 @@ jobs:
   freebsd:
     name: test (FreeBSD 15.1 ${{ matrix.arch }})
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -67,4 +67,7 @@ jobs:
           run: |
             freebsd-version
             rustc --version
+            # Most of the emulated job goes to compiling and linking, and
+            # nothing here reads the debug information.
+            export CARGO_PROFILE_DEV_DEBUG=0
             cargo test --workspace
