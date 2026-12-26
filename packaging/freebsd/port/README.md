@@ -25,6 +25,8 @@ tagged, so between releases it lags `Cargo.lock`.
    (sysutils/legion, committed from bug 300441), so an update is a new
    report, "sysutils/legion: Update to X.Y.Z", with a `git format-patch`
    of the change against ports main and the testport log attached.
+   `packaging/freebsd/submit-port.py` files it over Bugzilla's API, or says
+   what it would file without `--send`.
 
 Without root, point the ports framework at directories of your own:
 `PORTSDIR`, `DISTDIR`, `WRKDIRPREFIX` and `PORT_DBDIR`, with `BATCH=yes`.
