@@ -1710,3 +1710,10 @@ adding on-demand ZFS pool scrubbing (`Node.spec.scrubRequests`,
 `HeartbeatResponse.scrub_requests`) across CLI (`legion node scrub <node>
 --now [--pool <pool>]`), TUI (`legion top` key `n`), and Web Console
 (per-pool **Scrub now** and **Scrub all now** buttons on a node's Host tab).
+
+### v0.4.3
+
+v0.4.3, not tagged yet, is a patch release over v0.4.2 (protocol 11):
+containers of `legion local run` get a `resolv.conf`, images no longer
+depend on the builder's umask, and `age` 0.12 drops `proc-macro-error2`,
+which a future Rust will refuse to build.
