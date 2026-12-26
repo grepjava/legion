@@ -11,6 +11,7 @@ New work goes under **Unreleased** as it lands on `main`.
 
 - **`legion local run` containers can resolve names.** A container whose image has no `/etc/resolv.conf` (or an empty one, or a link) now gets one: the host's on the host's network, and on the bridge the host's without name servers a pod cannot reach (loopback and link-local ones). Before, only build steps were lent the host's, and such a container found no names. An image's own file is kept, and `--network none` gets none.
 - **Images no longer depend on the builder's umask.** Directories that `legion build` makes itself (for `WORKDIR` and `COPY`/`ADD` destinations, and those an archive or a layer only implies) are 0755 under any umask, as BuildKit's are; under 002 they were 0775, and under 077 only their owner could enter them. What runs in a jail, `RUN` steps included, is given umask 022 rather than the caller's. A build step already cached keeps the modes it was made with: rebuild with `--no-cache` to correct it.
+- **`age` 0.12**, which no longer brings in `proc-macro-error2`, code a future Rust will refuse to build. Files encrypted before still decrypt: the format is the same.
 
 ## 0.4.2 (2026-12-18)
 
