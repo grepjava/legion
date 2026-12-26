@@ -722,8 +722,13 @@ mod imp {
             argv.push(std::ptr::null());
             let mut env: Vec<*const libc::c_char> = self.env.iter().map(|a| a.as_ptr()).collect();
             env.push(std::ptr::null());
+            // The umask is said, as it would be that of whoever ran Legion,
+            // and what a build step makes would depend on it.
             // SAFETY: NUL-terminated arrays of valid C strings.
-            unsafe { libc::execve(self.path.as_ptr(), argv.as_ptr(), env.as_ptr()) };
+            unsafe {
+                libc::umask(0o022);
+                libc::execve(self.path.as_ptr(), argv.as_ptr(), env.as_ptr());
+            }
         }
     }
 

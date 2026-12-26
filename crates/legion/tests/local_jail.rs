@@ -557,6 +557,13 @@ CMD ["default-arg"]
     assert_eq!(resolv("host"), hosts);
     assert_eq!(resolv("none"), "");
 
+    // A container's umask is 022, not that of whoever runs it.
+    // SAFETY: umask(2) cannot fail; each test has a process of its own.
+    let old = unsafe { libc::umask(0o077) };
+    let inside = cmd(&[&["run"][..], &shell, &["umask"]].concat());
+    unsafe { libc::umask(old) };
+    assert_eq!(inside.trim(), "0022");
+
     // --cpuset-cpus holds a container, and a build's RUN steps, to its CPUs.
     assert_eq!(
         cmd(&[&["run", "--cpuset-cpus", "0"][..], &shell, &["/bin/nproc"]].concat()),
