@@ -543,6 +543,20 @@ CMD ["default-arg"]
     .concat());
     assert_eq!(vnet, "lo0\n1\n");
 
+    // On the host's network a container has the host's name servers; with no
+    // network it has none.
+    let resolv = |network: &str| {
+        cmd(&[
+            &["run", "--network", network][..],
+            &shell,
+            &["test ! -s /etc/resolv.conf || cat /etc/resolv.conf"],
+        ]
+        .concat())
+    };
+    let hosts = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+    assert_eq!(resolv("host"), hosts);
+    assert_eq!(resolv("none"), "");
+
     // --cpuset-cpus holds a container, and a build's RUN steps, to its CPUs.
     assert_eq!(
         cmd(&[&["run", "--cpuset-cpus", "0"][..], &shell, &["/bin/nproc"]].concat()),

@@ -430,7 +430,23 @@ mod containers {
             Ok((id, starting))
         };
         match made.await {
-            Ok(made) => Ok(made),
+            Ok(made) => {
+                // Without it a container still runs, but finds no name.
+                match crate::dns::resolv_conf(spec.network) {
+                    Some(text) => {
+                        if let Some(root) = rt.root(&made.0).await.ok().flatten()
+                            && let Err(e) = crate::dns::write(&root, &text)
+                        {
+                            tracing::warn!("{}: writing /etc/resolv.conf: {e}", spec.name);
+                        }
+                    }
+                    None if spec.network != Network::None && spec.vm.is_none() => {
+                        tracing::warn!("{}: the host has no name server it can use", spec.name);
+                    }
+                    None => {}
+                }
+                Ok(made)
+            }
             Err(e) => {
                 if let Some(p) = pod {
                     // Its published ports must not reach whoever takes its

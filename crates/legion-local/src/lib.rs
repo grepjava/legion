@@ -2,6 +2,8 @@
 //! bridge networking, registry auth, and host checks.
 
 pub mod auth;
+#[cfg(unix)]
+mod dns;
 pub mod doctor;
 pub mod migrate;
 pub mod net;
