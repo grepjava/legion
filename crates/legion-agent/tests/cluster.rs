@@ -140,7 +140,10 @@ async fn serve_manager(
     heartbeat: Duration,
 ) -> (oneshot::Sender<()>, JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-    let mut config = ManagerConfig::new(dir.join("manager"), addr);
+    // The address the manager gives its agents, which follow sessions from it
+    // within seconds and turn to it when theirs does not answer. The real
+    // one would take them round a cut link; this one refuses.
+    let mut config = ManagerConfig::new(dir.join("manager"), "127.0.0.1:1");
     config.heartbeat = heartbeat;
     let manager = Manager::open(config).await.unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
