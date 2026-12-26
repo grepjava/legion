@@ -1713,7 +1713,8 @@ adding on-demand ZFS pool scrubbing (`Node.spec.scrubRequests`,
 
 ### v0.4.3
 
-v0.4.3, not tagged yet, is a patch release over v0.4.2 (protocol 11):
+v0.4.3, tagged on 2026-12-27, is a patch release over v0.4.2 (protocol 11):
 containers of `legion local run` get a `resolv.conf`, images no longer
-depend on the builder's umask, and `age` 0.12 drops `proc-macro-error2`,
-which a future Rust will refuse to build.
+depend on the builder's umask, a paused task is not reported ready while
+its agent restarts, and `age` 0.12 drops `proc-macro-error2`, which a
+future Rust will refuse to build.

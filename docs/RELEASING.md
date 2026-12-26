@@ -15,9 +15,9 @@ release rather than assume it. Replace `X.Y.Z` throughout.
 | 7. Write the notes | required | manual |
 | 8. Publish | required | manual |
 
-CI runs the unit tests on Linux, and on FreeBSD 15.1 amd64 and emulated arm64,
-for every push. It runs none of the privileged tests, so a green CI is not a
-qualification.
+CI runs the unit tests on Linux, and on FreeBSD 15.1 amd64, for every push to
+`main` and every pull request; not on arm64. It runs none of the privileged
+tests, so a green CI is not a qualification.
 
 ## 1. Bump the version
 

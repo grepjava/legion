@@ -9,7 +9,7 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
-## 0.4.3 (not tagged yet)
+## 0.4.3 (2026-12-27)
 
 Patch release over 0.4.2 (same protocol 11; drop-in upgrade in any order).
 
