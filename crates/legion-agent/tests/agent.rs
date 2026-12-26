@@ -1593,8 +1593,13 @@ async fn a_paused_task_stays_paused_over_an_agent_restart() {
 
     h.stop_agent().await;
     h.start_agent();
-    // Adopted, not made again, and paused as before.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Adopted, not made again, and paused as before; at no time is it said
+    // to be ready, which would send it traffic.
+    let until = tokio::time::Instant::now() + Duration::from_millis(500);
+    while tokio::time::Instant::now() < until {
+        assert!(!h.status(&key).ready, "ready while paused");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
     assert_eq!(h.rt.created(), created, "no container recreated");
     eventually("still paused", || {
         h.status(&key).paused && h.rt.paused("shop_web-1_app")
