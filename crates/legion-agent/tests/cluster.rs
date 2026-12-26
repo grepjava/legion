@@ -140,10 +140,7 @@ async fn serve_manager(
     heartbeat: Duration,
 ) -> (oneshot::Sender<()>, JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-    // The address the manager gives its agents, which follow sessions from it
-    // within seconds and turn to it when theirs does not answer. The real
-    // one would take them round a cut link; this one refuses.
-    let mut config = ManagerConfig::new(dir.join("manager"), "127.0.0.1:1");
+    let mut config = ManagerConfig::new(dir.join("manager"), addr);
     config.heartbeat = heartbeat;
     let manager = Manager::open(config).await.unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
@@ -246,7 +243,11 @@ impl Cluster {
             nat: false,
             relay: false,
         });
-        let control = GrpcControl::new(&node.name, vec![node.link.addr.clone()], None).unwrap();
+        // The manager's own address, which its heartbeats give, would take
+        // the agent round its link when that is cut.
+        let control = GrpcControl::new(&node.name, vec![node.link.addr.clone()], None)
+            .unwrap()
+            .keep_managers();
         let agent = Agent::new(
             config,
             node.rt.clone(),
