@@ -5,7 +5,7 @@ CATEGORIES=	sysutils
 
 MAINTAINER=	grepjava@gmail.com
 COMMENT=	Container orchestrator built on jails, ZFS, pf and WireGuard
-WWW=		https://github.com/grepjava/legion
+WWW=		https://github.com/grepjava/legion/
 
 LICENSE=	BSD2CLAUSE
 LICENSE_FILE=	${WRKSRC}/LICENSE
@@ -41,18 +41,11 @@ post-install:
 		${STAGEDIR}${PREFIX}/etc/newsyslog.conf.d/legion.conf
 	${MKDIR} ${STAGEDIR}${PREFIX}/libexec/legion/volume
 	${MKDIR} ${STAGEDIR}${PREFIX}/libexec/legion/replication
-	${MV} ${STAGEDIR}${PREFIX}/bin/legion-replication-postgres \
-		${STAGEDIR}${PREFIX}/libexec/legion/replication/postgres
-	${STRIP_CMD} ${STAGEDIR}${PREFIX}/libexec/legion/replication/postgres
-	${MV} ${STAGEDIR}${PREFIX}/bin/legion-replication-mysql \
-		${STAGEDIR}${PREFIX}/libexec/legion/replication/mysql
-	${STRIP_CMD} ${STAGEDIR}${PREFIX}/libexec/legion/replication/mysql
-	${MV} ${STAGEDIR}${PREFIX}/bin/legion-replication-mariadb \
-		${STAGEDIR}${PREFIX}/libexec/legion/replication/mariadb
-	${STRIP_CMD} ${STAGEDIR}${PREFIX}/libexec/legion/replication/mariadb
-	${MV} ${STAGEDIR}${PREFIX}/bin/legion-replication-redis \
-		${STAGEDIR}${PREFIX}/libexec/legion/replication/redis
-	${STRIP_CMD} ${STAGEDIR}${PREFIX}/libexec/legion/replication/redis
+.for dbtype in postgres mysql mariadb redis
+	${MV} ${STAGEDIR}${PREFIX}/bin/legion-replication-${dbtype} \
+		${STAGEDIR}${PREFIX}/libexec/legion/replication/${dbtype}
+	${STRIP_CMD} ${STAGEDIR}${PREFIX}/libexec/legion/replication/${dbtype}
+.endfor
 	${INSTALL_MAN} ${WRKSRC}/man/legion.1 ${STAGEDIR}${PREFIX}/share/man/man1/legion.1
 
 post-install-EXAMPLES-on:
