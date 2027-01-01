@@ -7,7 +7,8 @@
 Opens "sysutils/legion: Update to X.Y.Z" with the comment, the patch (`git
 format-patch` against ports main, maintainer-approval set) and the log of
 `poudriere testport`. With --bug it adds them to that report instead, and
-marks the attachments there obsolete. Without --send it only says what it
+marks your earlier attachments there obsolete; only their owner can do that
+to a committer's. Without --send it only says what it
 would do.
 
 The API key (Preferences, API Keys, on that site) is read from the
@@ -121,11 +122,8 @@ def main():
         return
 
     key = api_key()
-    bug, old = args.bug, []
-    if bug:
-        listed = call("GET", f"/bug/{bug}/attachment?exclude_fields=data")["bugs"][str(bug)]
-        old = [a["id"] for a in listed if not a["is_obsolete"]]
-    else:
+    bug, new = args.bug, []
+    if not bug:
         bug = call("POST", "/bug", {
             "product": "Ports & Packages", "component": "Individual Port(s)",
             "version": "Latest", "op_sys": "Any", "platform": "Any",
@@ -134,15 +132,23 @@ def main():
         print(f"opened {bug}")
     for f in files:
         ids = call("POST", f"/bug/{bug}/attachment", {"ids": [bug], **f}, key)["ids"]
+        new += [int(i) for i in ids]
         print(f"attached {f['file_name']}: {ids}")
     if args.bug:
-        for a in old:
-            call("PUT", f"/bug/attachment/{a}", {"ids": [a], "is_obsolete": True}, key)
-            print(f"obsolete: {a}")
         change = {"summary": summary, "comment": {"body": comment}}
         if args.cc:
             change["cc"] = {"add": args.cc}
         call("PUT", f"/bug/{bug}", change, key)
+        listed = call("GET", f"/bug/{bug}/attachment?exclude_fields=data")["bugs"][str(bug)]
+        mine = {a["creator"] for a in listed if a["id"] in new}
+        for a in listed:
+            if a["is_obsolete"] or a["id"] in new:
+                continue
+            if a["creator"] not in mine:
+                print(f"left as it is, {a['creator']}'s: {a['id']}")
+                continue
+            call("PUT", f"/bug/attachment/{a['id']}", {"ids": [a["id"]], "is_obsolete": True}, key)
+            print(f"obsolete: {a['id']}")
     print(f"https://bugs.freebsd.org/bugzilla/show_bug.cgi?id={bug}")
 
 

@@ -54,8 +54,7 @@ issue saying how it goes.
 
 On FreeBSD 15, from a release tarball (amd64; or one made with
 `packaging/freebsd/release.sh`, which also builds on arm64, though arm64
-is not qualified yet; a port for both is in `packaging/freebsd/port`), as
-root:
+is not qualified yet), as root:
 
 ```sh
 tar -xf legion-<version>-freebsd15-amd64.tar.xz --strip-components 1 -C /usr/local
@@ -71,6 +70,13 @@ below): `legion doctor --fix pf`, as root, does both, after showing what it
 changes and asking; `legion init` and `legion join` offer it. The daemon logs to
 `/var/log/legion.log`, which newsyslog rotates; `service legion stop`
 leaves the pods running, and the next start takes them over.
+
+Legion is also in the FreeBSD ports tree, as `sysutils/legion`:
+`make -C /usr/ports/sysutils/legion install clean` takes the place of the
+`tar` line above. The ports tree can be behind the newest release:
+updates go through FreeBSD's committers (0.4.4 is filed in
+[bug 302565](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=302565)).
+The port for the newest release is in `packaging/freebsd/port`.
 
 ## Build
 

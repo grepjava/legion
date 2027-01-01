@@ -3113,6 +3113,7 @@ WireGuard and bridge, with tasks as VNET jails attached to the node bridges.
    aarch64) last passed `poudriere testport` on 15.1 amd64 at v0.4.4, and
    v0.2.0 built and passed its unit tests on 15.1 arm64. It is in the ports
    tree since v0.2.0 (FreeBSD bug 300441), updated to v0.3.0 in bug 301441,
-   to v0.4.2 in bug 301730; its `distinfo` is made for v0.4.4.
+   to v0.4.2 in bug 301730; v0.4.4 is filed in bug 302565, which was
+   opened for v0.4.3.
 3. ~~Licence~~ Decided: BSD-2-Clause, which fits the FreeBSD ecosystem.
 4. ~~Manage the system Podman's containers~~ Decided: no; Legion runs its own jails and leaves other runtimes alone.
