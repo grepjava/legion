@@ -9,6 +9,10 @@ New work goes under **Unreleased** as it lands on `main`.
 
 ## Unreleased
 
+## 0.4.4 (2027-01-01)
+
+Patch release over 0.4.3 (same protocol 11; drop-in upgrade in any order).
+
 - **The host reaches ports published by `legion local run -p`.** Only other machines could: the host's own connections, to 127.0.0.1 or to its other addresses, got no answer, and `-p 127.0.0.1:HOST:CONTAINER` could not be reached at all. They were redirected to the container, but its answers came back without passing `lo0`, where pf undoes the redirect. They now leave with the bridge's address, and `reply-to` sends the answers back over `lo0`. `set skip on lo0` in `pf.conf` still keeps the host from them.
 
 ## 0.4.3 (2026-12-27)

@@ -1718,3 +1718,9 @@ containers of `legion local run` get a `resolv.conf`, images no longer
 depend on the builder's umask, a paused task is not reported ready while
 its agent restarts, and `age` 0.12 drops `proc-macro-error2`, which a
 future Rust will refuse to build.
+
+### v0.4.4
+
+v0.4.4, tagged on 2027-01-01, is a patch release over v0.4.3 (protocol 11):
+the host reaches the ports `legion local run -p` publishes, on 127.0.0.1
+and on its own addresses, its answers sent back over `lo0` by pf.
