@@ -121,6 +121,12 @@ rdr-anchor "legion-local/*"
 anchor "legion-local/*"
 ```
 
+A port published with no address (`-p 8080:80`) answers on all of the host's
+IPv4 addresses, 127.0.0.1 included; `-p 127.0.0.1:8080:80` answers only the
+host itself. The host's own connections pass pf on `lo0`, so with `set skip on
+lo0` in `pf.conf` they do not reach a published port, while other machines'
+still do. They reach the container from the bridge's address, 10.77.0.1.
+
 A host that ran jailer, which `legion local` was before it was merged
 into Legion, has its state moved from `/var/db/jailer` (or
 `~/.local/share/jailer`) and `zroot/jailer` on first use, when no

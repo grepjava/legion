@@ -44,8 +44,8 @@ fn nc_context(dir: &Path, from: &str) {
 }
 
 /// A jail on an epair of its own, at 10.99.0.2 with the host at 10.99.0.1,
-/// standing in for another machine: the host's own connections to its
-/// addresses go through lo0, where pf cannot send them on.
+/// standing in for another machine: the host's own connections go over lo0
+/// and have pf rules of their own.
 struct ClientJail(String);
 
 impl ClientJail {
@@ -2287,7 +2287,7 @@ fn a_port_given_no_address_answers_on_the_hosts_own_addresses() {
     nc_context(&context, "docker.io/freebsd/freebsd-runtime:15.1");
     succeeded(local_in(&state).args(["build", "-t", "nc:1", context.to_str().unwrap()]));
 
-    let _remove = RemoveAll(&state, &["open"]);
+    let _remove = RemoveAll(&state, &["open", "loopback"]);
     let client = ClientJail::new();
     succeeded(local_in(&state).args([
         "run",
@@ -2318,10 +2318,51 @@ fn a_port_given_no_address_answers_on_the_hosts_own_addresses() {
         .unwrap_or_else(|| panic!("{egress} has no address: {inet}"));
     assert_eq!(client.read(own, "18083"), "hello\n", "on {own}");
 
-    succeeded(local_in(&state).args(["rm", "-f", "open"]));
+    // The host itself, whose connections go over lo0: both ways to publish,
+    // and the one on the loopback stays there.
+    succeeded(local_in(&state).args([
+        "run",
+        "-d",
+        "--name",
+        "loopback",
+        "-p",
+        "127.0.0.1:18084:8080",
+        "--entrypoint",
+        "/bin/sh",
+        "nc:1",
+        "-c",
+        "while :; do echo hello | /usr/bin/nc -N -l 8080; done",
+    ]));
+    for (address, port) in [
+        ("127.0.0.1", "18083"),
+        (own, "18083"),
+        ("127.0.0.1", "18084"),
+    ] {
+        let mut got = String::new();
+        for _ in 0..20 {
+            let out = Command::new("nc")
+                .args(["-w", "2", address, port])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            got = String::from_utf8_lossy(&out.stdout).into_owned();
+            if !got.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        assert_eq!(got, "hello\n", "{address}:{port}, from the host");
+    }
+    let outside = client.exec(&["sh", "-c", "nc -w 2 10.99.0.1 18084 || true"]);
+    assert_eq!(outside, "", "a port on the loopback, from outside");
+
+    succeeded(local_in(&state).args(["rm", "-f", "open", "loopback"]));
     for anchor in host(&["pfctl", "-a", "legion-local", "-sA"]).split_whitespace() {
         let rules = host(&["pfctl", "-a", anchor, "-sn"]);
-        assert!(!rules.contains("18083"), "{anchor}: {rules}");
+        assert!(
+            !rules.contains("18083") && !rules.contains("18084"),
+            "{anchor}: {rules}"
+        );
     }
 }
 

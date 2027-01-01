@@ -8,6 +8,13 @@
 //! published ports are pf rules in anchors under `legion-local/`, which the
 //! host's pf.conf must call.
 //!
+//! The host reaches a published port on its own addresses too, 127.0.0.1
+//! with them. What it sends to itself goes over lo0, so a redirect there
+//! brings the connection to the pod, but the pod's answers come in on the
+//! bridge and never pass lo0, where the redirect would be undone. So
+//! [`rdr_rules`] gives such a connection the bridge's address, and sends its
+//! answers back over lo0 with `reply-to`.
+//!
 //! Addresses are the host's, whatever state directory a container's is
 //! in: each one taken is a file in [`LEASES`] naming the pod's jail, and
 //! an address whose jail is gone is free again.
@@ -65,6 +72,10 @@ pub const HOOKS: [&str; 3] = [
     "anchor \"legion-local/*\"",
 ];
 const NAT_ANCHOR: &str = "legion-local/nat";
+/// pf tags on the host's own connections to a published port: as redirected
+/// on lo0, and as they leave on the bridge with its address.
+const HOST_TAG: &str = "LLHOST";
+const HOST_NAT_TAG: &str = "LLHOSTNAT";
 
 /// The local mode's bridge, as Legion's pod network code makes it.
 pub fn network() -> PodNetwork {
@@ -232,19 +243,32 @@ pub fn nat_rules(egress: &str) -> String {
 /// given, a port is published on the host's own addresses, as Docker
 /// does: `(self)` follows them as they change. A host that routes
 /// does not hand a pod what is on its way to another machine.
+///
+/// The host's own connections have their own rules, and come first, as the
+/// first redirect that matches is taken.
 pub fn rdr_rules(ip: Ipv4Addr, ports: &[Port]) -> String {
-    ports
-        .iter()
-        .map(|p| {
-            format!(
-                "rdr pass on ! {BRIDGE} inet proto {} from any to {} port {} -> {ip} port {}\n",
+    let bridge_addr = gateway();
+    let mut rules = format!(
+        "nat on {BRIDGE} inet from any to {ip} tag {HOST_NAT_TAG} tagged {HOST_TAG} -> {bridge_addr}\n"
+    );
+    for (on, tag) in [
+        ("lo0".to_owned(), format!("tag {HOST_TAG} ")),
+        (format!("! {BRIDGE}"), String::new()),
+    ] {
+        for p in ports {
+            rules.push_str(&format!(
+                "rdr pass on {on} inet proto {} from any to {} port {} {tag}-> {ip} port {}\n",
                 p.proto.as_str(),
                 p.host_ip.map_or("(self)".to_owned(), |a| a.to_string()),
                 p.host,
                 p.container
-            )
-        })
-        .collect()
+            ));
+        }
+    }
+    rules.push_str(&format!(
+        "pass out quick on {BRIDGE} reply-to (lo0 127.0.0.1) inet from any to {ip} tagged {HOST_NAT_TAG} keep state\n"
+    ));
+    rules
 }
 
 /// The host end of a pod's epair: `jp` and the last 12 characters of its
@@ -580,7 +604,10 @@ mod tests {
         );
         assert_eq!(
             sys.anchor("legion-local/89abcdef0123").unwrap(),
-            "rdr pass on ! legionlocal0 inet proto tcp from any to (self) port 8080 -> 10.77.0.2 port 80\n"
+            "nat on legionlocal0 inet from any to 10.77.0.2 tag LLHOSTNAT tagged LLHOST -> 10.77.0.1\n\
+             rdr pass on lo0 inet proto tcp from any to (self) port 8080 tag LLHOST -> 10.77.0.2 port 80\n\
+             rdr pass on ! legionlocal0 inet proto tcp from any to (self) port 8080 -> 10.77.0.2 port 80\n\
+             pass out quick on legionlocal0 reply-to (lo0 127.0.0.1) inet from any to 10.77.0.2 tagged LLHOSTNAT keep state\n"
         );
 
         // The next pod gets the next address, and not the same port.
