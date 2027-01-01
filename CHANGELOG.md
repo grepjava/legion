@@ -13,6 +13,7 @@ New work goes under **Unreleased** as it lands on `main`.
 
 Patch release over 0.4.3 (same protocol 11; drop-in upgrade in any order).
 
+- **A build survives other `legion local` commands.** `legion build` worked in the image store's `tmp`, where the next process to open the store, any `legion local ps` or `run` among them, took its files for leftovers and removed them. The build then ended at its next step with `No such file or directory`. Builds, `legion local check` of an image and its SBOM now work in the open store's own area, which others leave alone.
 - **The host reaches ports published by `legion local run -p`.** Only other machines could: the host's own connections, to 127.0.0.1 or to its other addresses, got no answer, and `-p 127.0.0.1:HOST:CONTAINER` could not be reached at all. They were redirected to the container, but its answers came back without passing `lo0`, where pf undoes the redirect. They now leave with the bridge's address, and `reply-to` sends the answers back over `lo0`. `set skip on lo0` in `pf.conf` still keeps the host from them.
 
 ## 0.4.3 (2026-12-27)

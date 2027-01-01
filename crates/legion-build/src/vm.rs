@@ -45,10 +45,9 @@ pub async fn build_vm(store: &Store, opts: VmBuildOptions) -> Result<Image, Erro
         ));
     }
 
-    std::fs::create_dir_all(store.dir().join("tmp"))?;
     let build_tmp = tempfile::Builder::new()
         .prefix("vm-build-")
-        .tempdir_in(store.dir().join("tmp"))?;
+        .tempdir_in(store.tmp_dir())?;
     let root = build_tmp.path().join("root");
     std::fs::create_dir_all(&root)?;
     let disk_dest = root.join("disk.img");

@@ -1723,4 +1723,6 @@ future Rust will refuse to build.
 
 v0.4.4, tagged on 2027-01-01, is a patch release over v0.4.3 (protocol 11):
 the host reaches the ports `legion local run -p` publishes, on 127.0.0.1
-and on its own addresses, its answers sent back over `lo0` by pf.
+and on its own addresses, its answers sent back over `lo0` by pf,
+and a build is no longer broken by another `legion local` command removing
+its work from the store's `tmp`.
